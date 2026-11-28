@@ -1,0 +1,1342 @@
+diff --git a/Makefile b/Makefile
+index cfac1e8..da3b8bd 100644
+--- a/Makefile
++++ b/Makefile
+@@ -19,6 +19,11 @@ DEFINES :=
+ TARGET_N64 ?= 0
+ # Build for Emscripten/WebGL
+ TARGET_WEB ?= 0
++# Build for PrismOS: software rasteriser (src/pc/gfx/gfx_prism.c), keyboard
++# only, no audio output.  CC=... and PRISM_PLATFORM=os|host select the cross
++# compiler and the platform layer.
++TARGET_PRISM ?= 0
++PRISM_PLATFORM ?= host
+ # Compiler to use (ido or gcc)
+ 
+ 
+@@ -36,7 +41,10 @@ ifeq ($(TARGET_N64),0)
+   NON_MATCHING := 1
+   GRUCODE := f3dex2e
+   TARGET_WINDOWS := 0
+-  ifeq ($(TARGET_WEB),0)
++  ifeq ($(TARGET_PRISM),1)
++    TARGET_LINUX := 0
++    ENABLE_OPENGL := 0
++  else ifeq ($(TARGET_WEB),0)
+     ifeq ($(OS),Windows_NT)
+       TARGET_WINDOWS := 1
+     else
+@@ -45,7 +53,9 @@ ifeq ($(TARGET_N64),0)
+     endif
+   endif
+ 
+-  ifeq ($(TARGET_WINDOWS),1)
++  ifeq ($(TARGET_PRISM),1)
++    # software rasteriser only
++  else ifeq ($(TARGET_WINDOWS),1)
+     # On Windows, default to DirectX 11
+     ifneq ($(ENABLE_OPENGL),1)
+       ifneq ($(ENABLE_DX12),1)
+@@ -339,6 +349,15 @@ ifneq ($(TARGET_N64),1)
+   ULTRA_C_FILES := $(addprefix lib/src/,$(ULTRA_C_FILES))
+ endif
+ 
++ifeq ($(TARGET_PRISM),1)
++  C_FILES := $(filter-out src/pc/gfx/gfx_glx.c src/pc/gfx/gfx_sdl2.c src/pc/gfx/gfx_opengl.c \
++    src/pc/audio/audio_alsa.c src/pc/audio/audio_pulse.c src/pc/audio/audio_sdl.c \
++    src/pc/controller/controller_sdl.c src/pc/controller/controller_wup.c src/pc/controller/wup.c \
++    src/pc/gfx/prism_platform_host.c src/pc/gfx/prism_platform_os.c,$(C_FILES))
++  CXX_FILES := $(filter-out src/pc/gfx/%.cpp src/pc/audio/%.cpp,$(CXX_FILES))
++  C_FILES += src/pc/gfx/prism_platform_$(PRISM_PLATFORM).c
++endif
++
+ # Sound files
+ SOUND_BANK_FILES    := $(wildcard sound/sound_banks/*.json)
+ SOUND_SAMPLE_DIRS   := $(wildcard sound/samples/*)
+@@ -481,6 +500,10 @@ ifeq ($(TARGET_LINUX),1)
+   PLATFORM_CFLAGS  := -DTARGET_LINUX `pkg-config --cflags libusb-1.0`
+   PLATFORM_LDFLAGS := -lm -lpthread `pkg-config --libs libusb-1.0` -lasound -lpulse -no-pie
+ endif
++ifeq ($(TARGET_PRISM),1)
++  PLATFORM_CFLAGS  := -DTARGET_PRISM
++  PLATFORM_LDFLAGS := -lm
++endif
+ ifeq ($(TARGET_WEB),1)
+   PLATFORM_CFLAGS  := -DTARGET_WEB
+   PLATFORM_LDFLAGS := -lm -no-pie -s TOTAL_MEMORY=20MB -g4 --source-map-base http://localhost:8080/ -s "EXTRA_EXPORTED_RUNTIME_METHODS=['callMain']"
+@@ -514,15 +537,30 @@ ifeq ($(ENABLE_DX12),1)
+   PLATFORM_LDFLAGS += -lgdi32 -static
+ endif
+ 
+-GFX_CFLAGS += -DWIDESCREEN
++ifeq ($(TARGET_PRISM),1)
++  GFX_CFLAGS := -DENABLE_GFX_PRISM
++else
++  GFX_CFLAGS += -DWIDESCREEN
++endif
+ 
+ CC_CHECK := $(CC) -fsyntax-only -fsigned-char -Wall -Wextra -Wno-format-security -D_LANGUAGE_C $(DEF_INC_CFLAGS) $(PLATFORM_CFLAGS) $(GFX_CFLAGS)
+-CFLAGS := $(OPT_FLAGS) -D_LANGUAGE_C $(DEF_INC_CFLAGS) $(PLATFORM_CFLAGS) $(GFX_CFLAGS) -fno-strict-aliasing -fwrapv -march=native
++CFLAGS := $(OPT_FLAGS) -D_LANGUAGE_C $(DEF_INC_CFLAGS) $(PLATFORM_CFLAGS) $(GFX_CFLAGS) -fno-strict-aliasing -fwrapv $(if $(filter 1,$(TARGET_PRISM)),$(PRISM_ARCH_FLAGS),-march=native)
+ 
+ ASFLAGS := -I include -I $(BUILD_DIR) $(foreach d,$(DEFINES),--defsym $(d))
+ 
+ LDFLAGS := $(PLATFORM_LDFLAGS) $(GFX_LDFLAGS)
+ 
++# Cross build for PrismOS (pkg/sm64/Makefile drives this): the game is
++# compiled by x86_64-prismos-gcc and linked as the static PIE the kernel's
++# loader expects.  Host tools (mio0, n64graphics, ...) keep the host cc.
++ifneq ($(PRISM_CC),)
++  CC := $(PRISM_CC)
++  LD := $(PRISM_LD)
++  # CC_CHECK was expanded above with the host gcc and the host's headers;
++  # it is only a syntax pre-check, so skip it when cross compiling.
++  CC_CHECK := true
++endif
++
+ endif
+ 
+ # Prefer clang as C preprocessor if installed on the system
+@@ -940,8 +978,12 @@ $(BUILD_DIR)/$(TARGET).objdump: $(ELF)
+ 
+ else
+ $(EXE): $(O_FILES) $(MIO0_FILES:.mio0=.o) $(ULTRA_O_FILES) $(GODDARD_O_FILES)
++ifneq ($(PRISM_CC),)
++	$(LD) $(PRISM_LDFLAGS) -o $@ $(O_FILES) $(ULTRA_O_FILES) $(GODDARD_O_FILES) $(PRISM_LDTAIL)
++else
+ 	$(LD) -L $(BUILD_DIR) -o $@ $(O_FILES) $(ULTRA_O_FILES) $(GODDARD_O_FILES) $(LDFLAGS)
+ endif
++endif
+ 
+ 
+ 
+diff --git a/src/pc/controller/controller_entry_point.c b/src/pc/controller/controller_entry_point.c
+index f86cf0d..e233b7f 100644
+--- a/src/pc/controller/controller_entry_point.c
++++ b/src/pc/controller/controller_entry_point.c
+@@ -6,24 +6,27 @@
+ #include "controller_recorded_tas.h"
+ #include "controller_keyboard.h"
+ 
+-#if defined(_WIN32) || defined(_WIN64)
++#if defined(TARGET_PRISM)
++/* keyboard only */
++#elif defined(_WIN32) || defined(_WIN64)
+ #include "controller_xinput.h"
+ #else
+ #include "controller_sdl.h"
+ #endif
+ 
+-#ifdef __linux__
++#if defined(__linux__) && !defined(TARGET_PRISM)
+ #include "controller_wup.h"
+ #endif
+ 
+ static struct ControllerAPI *controller_implementations[] = {
+     &controller_recorded_tas,
+-#if defined(_WIN32) || defined(_WIN64)
++#if defined(TARGET_PRISM)
++#elif defined(_WIN32) || defined(_WIN64)
+     &controller_xinput,
+ #else
+     &controller_sdl,
+ #endif
+-#ifdef __linux__
++#if defined(__linux__) && !defined(TARGET_PRISM)
+     &controller_wup,
+ #endif
+     &controller_keyboard,
+diff --git a/src/pc/gfx/gfx_prism.c b/src/pc/gfx/gfx_prism.c
+new file mode 100644
+index 0000000..40f714b
+--- /dev/null
++++ b/src/pc/gfx/gfx_prism.c
+@@ -0,0 +1,654 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++ *
++ * gfx_prism.c -- a CPU rasteriser for the sm64-port renderer API.
++ *
++ * gfx_pc.c turns the N64's F3DEX2 display lists into batches of clip-space
++ * triangles plus a "shader id" (the combiner setup).  The OpenGL backend
++ * compiles that id to GLSL; this one interprets it per pixel instead, so
++ * the game runs where there is no GPU, no OpenGL and no SDL -- just a
++ * linear framebuffer.
++ *
++ * Rendering is done at a fixed PRISM_W x PRISM_H into a BGRA buffer that
++ * the platform layer (prism_platform.h) scales and blits.
++ */
++#ifdef ENABLE_GFX_PRISM
++
++#include <stdint.h>
++#include <stdbool.h>
++#include <stdlib.h>
++#include <string.h>
++#include <math.h>
++
++#include "gfx_cc.h"
++#include "gfx_rendering_api.h"
++#include "gfx_window_manager_api.h"
++#include "prism_platform.h"
++
++#define TX_MIRROR 0x1
++#define TX_CLAMP  0x2
++
++#define MAX_ATTRS 24
++#define MAX_SHADERS 128
++
++/* ------------------------------------------------------------------ */
++/* State                                                              */
++/* ------------------------------------------------------------------ */
++
++struct Tex {
++    uint8_t *rgba;
++    int w, h;
++    bool linear;
++    uint32_t cms, cmt;
++};
++
++struct ShaderProgram {
++    uint32_t shader_id;
++    struct CCFeatures cc;
++    int num_floats;     /* floats per vertex, position included */
++    int tex_off;        /* offset in the attribute block, -1 if unused */
++    int fog_off;
++    int in_off[4];
++    int in_size;
++};
++
++static uint32_t fb[PRISM_W * PRISM_H];
++static float zb[PRISM_W * PRISM_H];
++
++static struct Tex *textures;
++static uint32_t num_textures;
++static uint32_t cap_textures;
++static uint32_t bound[2];
++static int active_tile;
++
++static struct ShaderProgram shaders[MAX_SHADERS];
++static int num_shaders;
++static struct ShaderProgram *cur;
++
++static bool depth_test, depth_mask = true, decal, use_alpha;
++static int vp_x, vp_y, vp_w = PRISM_W, vp_h = PRISM_H;
++static int sc_x0, sc_y0, sc_x1 = PRISM_W, sc_y1 = PRISM_H; /* top-left rows */
++static uint32_t frame_count;
++
++/* ------------------------------------------------------------------ */
++/* Textures                                                           */
++/* ------------------------------------------------------------------ */
++
++static uint32_t prism_new_texture(void) {
++    if (num_textures == 0) {
++        /* id 0 is "no texture", like in GL */
++        cap_textures = 64;
++        textures = calloc(cap_textures, sizeof(struct Tex));
++        num_textures = 1;
++    }
++    if (num_textures == cap_textures) {
++        cap_textures *= 2;
++        textures = realloc(textures, cap_textures * sizeof(struct Tex));
++        memset(&textures[num_textures], 0, (cap_textures - num_textures) * sizeof(struct Tex));
++    }
++    return num_textures++;
++}
++
++static void prism_select_texture(int tile, uint32_t id) {
++    active_tile = tile;
++    bound[tile] = id;
++}
++
++static void prism_upload_texture(const uint8_t *rgba32_buf, int width, int height) {
++    struct Tex *t = &textures[bound[active_tile]];
++    size_t sz = (size_t) width * height * 4;
++    if (sz > (size_t) t->w * t->h * 4 || t->rgba == NULL) {
++        free(t->rgba);
++        t->rgba = malloc(sz);
++    }
++    memcpy(t->rgba, rgba32_buf, sz);
++    t->w = width;
++    t->h = height;
++}
++
++static void prism_set_sampler_parameters(int tile, bool linear_filter, uint32_t cms, uint32_t cmt) {
++    struct Tex *t = &textures[bound[tile]];
++    t->linear = linear_filter;
++    t->cms = cms;
++    t->cmt = cmt;
++}
++
++static inline int wrap_coord(int i, int n, uint32_t mode) {
++    if (mode & TX_CLAMP) {
++        return i < 0 ? 0 : (i >= n ? n - 1 : i);
++    }
++    if (mode & TX_MIRROR) {
++        int p = i % (2 * n);
++        if (p < 0) p += 2 * n;
++        return p < n ? p : 2 * n - 1 - p;
++    }
++    i %= n;
++    return i < 0 ? i + n : i;
++}
++
++static inline void texel_at(const struct Tex *t, int x, int y, float out[4]) {
++    const uint8_t *p = t->rgba + ((size_t) wrap_coord(y, t->h, t->cmt) * t->w + wrap_coord(x, t->w, t->cms)) * 4;
++    out[0] = p[0] * (1.0f / 255.0f);
++    out[1] = p[1] * (1.0f / 255.0f);
++    out[2] = p[2] * (1.0f / 255.0f);
++    out[3] = p[3] * (1.0f / 255.0f);
++}
++
++static void sample(const struct Tex *t, float u, float v, float out[4]) {
++    if (t->rgba == NULL) {
++        out[0] = out[1] = out[2] = out[3] = 1.0f;
++        return;
++    }
++    float x = u * t->w, y = v * t->h;
++    if (!t->linear) {
++        texel_at(t, (int) floorf(x), (int) floorf(y), out);
++        return;
++    }
++    x -= 0.5f;
++    y -= 0.5f;
++    float fx = floorf(x), fy = floorf(y);
++    int ix = (int) fx, iy = (int) fy;
++    float ax = x - fx, ay = y - fy;
++    float a[4], b[4], c[4], d[4];
++    texel_at(t, ix, iy, a);
++    texel_at(t, ix + 1, iy, b);
++    texel_at(t, ix, iy + 1, c);
++    texel_at(t, ix + 1, iy + 1, d);
++    for (int i = 0; i < 4; i++) {
++        float top = a[i] + (b[i] - a[i]) * ax;
++        float bot = c[i] + (d[i] - c[i]) * ax;
++        out[i] = top + (bot - top) * ay;
++    }
++}
++
++/* ------------------------------------------------------------------ */
++/* Shaders                                                            */
++/* ------------------------------------------------------------------ */
++
++static bool prism_z_is_from_0_to_1(void) {
++    return false;
++}
++
++static void prism_unload_shader(struct ShaderProgram *p) {
++    (void) p;
++}
++
++static void prism_load_shader(struct ShaderProgram *p) {
++    cur = p;
++}
++
++static struct ShaderProgram *prism_create_and_load_new_shader(uint32_t shader_id) {
++    if (num_shaders == MAX_SHADERS) {
++        abort();
++    }
++    struct ShaderProgram *p = &shaders[num_shaders++];
++    p->shader_id = shader_id;
++    gfx_cc_get_features(shader_id, &p->cc);
++    int off = 0;
++    p->tex_off = p->fog_off = -1;
++    if (p->cc.used_textures[0] || p->cc.used_textures[1]) {
++        p->tex_off = off;
++        off += 2;
++    }
++    if (p->cc.opt_fog) {
++        p->fog_off = off;
++        off += 4;
++    }
++    p->in_size = p->cc.opt_alpha ? 4 : 3;
++    for (int i = 0; i < p->cc.num_inputs; i++) {
++        p->in_off[i] = off;
++        off += p->in_size;
++    }
++    p->num_floats = 4 + off;
++    cur = p;
++    return p;
++}
++
++static struct ShaderProgram *prism_lookup_shader(uint32_t shader_id) {
++    for (int i = 0; i < num_shaders; i++) {
++        if (shaders[i].shader_id == shader_id) {
++            return &shaders[i];
++        }
++    }
++    return NULL;
++}
++
++static void prism_shader_get_info(struct ShaderProgram *p, uint8_t *num_inputs, bool used_textures[2]) {
++    *num_inputs = p->cc.num_inputs;
++    used_textures[0] = p->cc.used_textures[0];
++    used_textures[1] = p->cc.used_textures[1];
++}
++
++/* ------------------------------------------------------------------ */
++/* Pixel shading                                                      */
++/* ------------------------------------------------------------------ */
++
++struct Frag {
++    float in[4][4];
++    float t0[4], t1[4];
++};
++
++static inline float item_val(const struct Frag *f, uint8_t it, int ch) {
++    switch (it) {
++        case SHADER_0:        return 0.0f;
++        case SHADER_INPUT_1:  return f->in[0][ch];
++        case SHADER_INPUT_2:  return f->in[1][ch];
++        case SHADER_INPUT_3:  return f->in[2][ch];
++        case SHADER_INPUT_4:  return f->in[3][ch];
++        case SHADER_TEXEL0:   return f->t0[ch];
++        case SHADER_TEXEL0A:  return f->t0[3];
++        case SHADER_TEXEL1:   return f->t1[ch];
++    }
++    return 0.0f;
++}
++
++static inline float formula(const struct Frag *f, const uint8_t c[4], bool single, bool multiply, bool mix, int ch) {
++    if (single) {
++        return item_val(f, c[3], ch);
++    }
++    if (multiply) {
++        return item_val(f, c[0], ch) * item_val(f, c[2], ch);
++    }
++    if (mix) {
++        float m = item_val(f, c[2], ch);
++        float a = item_val(f, c[1], ch), b = item_val(f, c[0], ch);
++        return a + (b - a) * m;
++    }
++    return (item_val(f, c[0], ch) - item_val(f, c[1], ch)) * item_val(f, c[2], ch) + item_val(f, c[3], ch);
++}
++
++static inline float clamp01(float x) {
++    return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x);
++}
++
++/* Returns false when the fragment is discarded. */
++static bool shade(const struct ShaderProgram *p, const float *attr, int px, int py, float out[4]) {
++    const struct CCFeatures *cc = &p->cc;
++    struct Frag f;
++    float uv[2] = {0, 0};
++
++    if (p->tex_off >= 0) {
++        uv[0] = attr[p->tex_off];
++        uv[1] = attr[p->tex_off + 1];
++    }
++    if (cc->used_textures[0]) {
++        sample(&textures[bound[0]], uv[0], uv[1], f.t0);
++    }
++    if (cc->used_textures[1]) {
++        sample(&textures[bound[1]], uv[0], uv[1], f.t1);
++    }
++    for (int i = 0; i < cc->num_inputs; i++) {
++        const float *s = attr + p->in_off[i];
++        f.in[i][0] = s[0];
++        f.in[i][1] = s[1];
++        f.in[i][2] = s[2];
++        f.in[i][3] = cc->opt_alpha ? s[3] : 1.0f;
++    }
++
++    float r[4];
++    if (cc->color_alpha_same || !cc->opt_alpha) {
++        for (int ch = 0; ch < (cc->opt_alpha ? 4 : 3); ch++) {
++            r[ch] = formula(&f, cc->c[0], cc->do_single[0], cc->do_multiply[0], cc->do_mix[0], ch);
++        }
++        if (!cc->opt_alpha) {
++            r[3] = 1.0f;
++        }
++    } else {
++        for (int ch = 0; ch < 3; ch++) {
++            r[ch] = formula(&f, cc->c[0], cc->do_single[0], cc->do_multiply[0], cc->do_mix[0], ch);
++        }
++        r[3] = formula(&f, cc->c[1], cc->do_single[1], cc->do_multiply[1], cc->do_mix[1], 3);
++    }
++
++    if (cc->opt_texture_edge && cc->opt_alpha) {
++        if (r[3] > 0.3f) {
++            r[3] = 1.0f;
++        } else {
++            return false;
++        }
++    }
++    if (cc->opt_fog) {
++        const float *fg = attr + p->fog_off;
++        for (int ch = 0; ch < 3; ch++) {
++            r[ch] = r[ch] + (fg[ch] - r[ch]) * fg[3];
++        }
++    }
++    if (cc->opt_alpha && cc->opt_noise) {
++        uint32_t h = (uint32_t) px * 73856093u ^ (uint32_t) py * 19349663u ^ frame_count * 83492791u;
++        h ^= h >> 13;
++        h *= 0x5bd1e995u;
++        h ^= h >> 15;
++        if (h & 1) {
++            r[3] = 0.0f;
++        }
++    }
++    out[0] = clamp01(r[0]);
++    out[1] = clamp01(r[1]);
++    out[2] = clamp01(r[2]);
++    out[3] = clamp01(r[3]);
++    return true;
++}
++
++/* ------------------------------------------------------------------ */
++/* Rasteriser                                                         */
++/* ------------------------------------------------------------------ */
++
++struct Vtx {
++    float x, y, z, w;
++    float a[MAX_ATTRS];
++};
++
++static inline float edge(float ax, float ay, float bx, float by, float px, float py) {
++    return (bx - ax) * (py - ay) - (by - ay) * (px - ax);
++}
++
++static void raster_tri(const struct ShaderProgram *p, int na, const struct Vtx *v0, const struct Vtx *v1, const struct Vtx *v2) {
++    /* Perspective divide, viewport transform. */
++    const struct Vtx *v[3] = {v0, v1, v2};
++    float sx[3], sy[3], sz[3], iw[3];
++    for (int i = 0; i < 3; i++) {
++        float inv = 1.0f / v[i]->w;
++        iw[i] = inv;
++        sz[i] = v[i]->z * inv;
++        sx[i] = vp_x + (v[i]->x * inv * 0.5f + 0.5f) * vp_w;
++        sy[i] = PRISM_H - (vp_y + (v[i]->y * inv * 0.5f + 0.5f) * vp_h);
++    }
++
++    float area = edge(sx[0], sy[0], sx[1], sy[1], sx[2], sy[2]);
++    if (fabsf(area) < 1e-6f) {
++        return;
++    }
++    float inv_area = 1.0f / area;
++
++    float minx = fminf(sx[0], fminf(sx[1], sx[2]));
++    float maxx = fmaxf(sx[0], fmaxf(sx[1], sx[2]));
++    float miny = fminf(sy[0], fminf(sy[1], sy[2]));
++    float maxy = fmaxf(sy[0], fmaxf(sy[1], sy[2]));
++    int x0 = (int) floorf(minx), x1 = (int) ceilf(maxx);
++    int y0 = (int) floorf(miny), y1 = (int) ceilf(maxy);
++    if (x0 < sc_x0) x0 = sc_x0;
++    if (y0 < sc_y0) y0 = sc_y0;
++    if (x1 > sc_x1) x1 = sc_x1;
++    if (y1 > sc_y1) y1 = sc_y1;
++
++    float bias = decal ? 2e-4f : 0.0f;
++
++    /* Attributes pre-multiplied by 1/w for perspective-correct interpolation. */
++    float pa[3][MAX_ATTRS];
++    for (int i = 0; i < 3; i++) {
++        for (int k = 0; k < na; k++) {
++            pa[i][k] = v[i]->a[k] * iw[i];
++        }
++    }
++
++    float attr[MAX_ATTRS];
++    float col[4];
++    for (int y = y0; y < y1; y++) {
++        float py = y + 0.5f;
++        for (int x = x0; x < x1; x++) {
++            float px = x + 0.5f;
++            float w0 = edge(sx[1], sy[1], sx[2], sy[2], px, py) * inv_area;
++            float w1 = edge(sx[2], sy[2], sx[0], sy[0], px, py) * inv_area;
++            float w2 = 1.0f - w0 - w1;
++            if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) {
++                continue;
++            }
++            float z = w0 * sz[0] + w1 * sz[1] + w2 * sz[2] - bias;
++            if (z < -1.0f || z > 1.0f) {
++                continue;
++            }
++            int idx = y * PRISM_W + x;
++            if (depth_test && z > zb[idx]) {
++                continue;
++            }
++            float pw = w0 * iw[0] + w1 * iw[1] + w2 * iw[2];
++            float ipw = 1.0f / pw;
++            for (int k = 0; k < na; k++) {
++                attr[k] = (w0 * pa[0][k] + w1 * pa[1][k] + w2 * pa[2][k]) * ipw;
++            }
++            if (!shade(p, attr, x, y, col)) {
++                continue;
++            }
++            if (depth_test && depth_mask) {
++                zb[idx] = z;
++            }
++            uint32_t r, g, b;
++            if (use_alpha && col[3] < 1.0f) {
++                uint32_t d = fb[idx];
++                float a = col[3], ia = 1.0f - a;
++                r = (uint32_t) (col[0] * 255.0f * a + ((d >> 16) & 0xff) * ia + 0.5f);
++                g = (uint32_t) (col[1] * 255.0f * a + ((d >> 8) & 0xff) * ia + 0.5f);
++                b = (uint32_t) (col[2] * 255.0f * a + (d & 0xff) * ia + 0.5f);
++            } else {
++                r = (uint32_t) (col[0] * 255.0f + 0.5f);
++                g = (uint32_t) (col[1] * 255.0f + 0.5f);
++                b = (uint32_t) (col[2] * 255.0f + 0.5f);
++            }
++            fb[idx] = 0xff000000u | (r << 16) | (g << 8) | b;
++        }
++    }
++}
++
++static inline void lerp_vtx(struct Vtx *o, const struct Vtx *a, const struct Vtx *b, float t, int na) {
++    o->x = a->x + (b->x - a->x) * t;
++    o->y = a->y + (b->y - a->y) * t;
++    o->z = a->z + (b->z - a->z) * t;
++    o->w = a->w + (b->w - a->w) * t;
++    for (int k = 0; k < na; k++) {
++        o->a[k] = a->a[k] + (b->a[k] - a->a[k]) * t;
++    }
++}
++
++/* Clip a polygon against one plane (dist >= 0 is inside). */
++static int clip_plane(struct Vtx *in, int n, struct Vtx *out, int na, int plane) {
++    int m = 0;
++    for (int i = 0; i < n; i++) {
++        const struct Vtx *a = &in[i], *b = &in[(i + 1) % n];
++        float da = plane == 0 ? a->z + a->w : a->w - a->z;
++        float db = plane == 0 ? b->z + b->w : b->w - b->z;
++        if (da >= 0.0f) {
++            out[m++] = *a;
++        }
++        if ((da >= 0.0f) != (db >= 0.0f)) {
++            float t = da / (da - db);
++            lerp_vtx(&out[m++], a, b, t, na);
++        }
++    }
++    return m;
++}
++
++static void prism_draw_triangles(float buf_vbo[], size_t buf_vbo_len, size_t buf_vbo_num_tris) {
++    (void) buf_vbo_len;
++    const struct ShaderProgram *p = cur;
++    if (p == NULL) {
++        return;
++    }
++    int nf = p->num_floats;
++    int na = nf - 4;
++    if (na > MAX_ATTRS) {
++        return;
++    }
++
++    for (size_t t = 0; t < buf_vbo_num_tris; t++) {
++        struct Vtx tri[3];
++        bool all_in = true;
++        for (int i = 0; i < 3; i++) {
++            const float *s = buf_vbo + (t * 3 + i) * nf;
++            tri[i].x = s[0];
++            tri[i].y = s[1];
++            tri[i].z = s[2];
++            tri[i].w = s[3];
++            memcpy(tri[i].a, s + 4, na * sizeof(float));
++            if (!(tri[i].w > 1e-6f && tri[i].z >= -tri[i].w && tri[i].z <= tri[i].w)) {
++                all_in = false;
++            }
++        }
++        if (all_in) {
++            raster_tri(p, na, &tri[0], &tri[1], &tri[2]);
++            continue;
++        }
++
++        struct Vtx a[8], b[8];
++        memcpy(a, tri, sizeof(tri));
++        int n = clip_plane(a, 3, b, na, 0);
++        if (n < 3) continue;
++        n = clip_plane(b, n, a, na, 1);
++        if (n < 3) continue;
++        for (int i = 1; i + 1 < n; i++) {
++            if (a[0].w > 1e-6f && a[i].w > 1e-6f && a[i + 1].w > 1e-6f) {
++                raster_tri(p, na, &a[0], &a[i], &a[i + 1]);
++            }
++        }
++    }
++}
++
++/* ------------------------------------------------------------------ */
++/* Renderer state hooks                                               */
++/* ------------------------------------------------------------------ */
++
++static void prism_set_depth_test(bool v) { depth_test = v; }
++static void prism_set_depth_mask(bool v) { depth_mask = v; }
++static void prism_set_zmode_decal(bool v) { decal = v; }
++static void prism_set_use_alpha(bool v) { use_alpha = v; }
++
++static void prism_set_viewport(int x, int y, int width, int height) {
++    vp_x = x;
++    vp_y = y;
++    vp_w = width;
++    vp_h = height;
++}
++
++static void prism_set_scissor(int x, int y, int width, int height) {
++    sc_x0 = x < 0 ? 0 : x;
++    sc_x1 = x + width > PRISM_W ? PRISM_W : x + width;
++    sc_y0 = PRISM_H - (y + height);
++    sc_y1 = PRISM_H - y;
++    if (sc_y0 < 0) sc_y0 = 0;
++    if (sc_y1 > PRISM_H) sc_y1 = PRISM_H;
++}
++
++static void prism_init(void) {
++}
++
++static void prism_on_resize(void) {
++}
++
++static void prism_start_frame(void) {
++    frame_count++;
++    memset(fb, 0, sizeof(fb));
++    for (int i = 0; i < PRISM_W * PRISM_H; i++) {
++        zb[i] = 2.0f;
++    }
++    sc_x0 = 0;
++    sc_y0 = 0;
++    sc_x1 = PRISM_W;
++    sc_y1 = PRISM_H;
++    depth_mask = true;
++}
++
++static void prism_end_frame(void) {
++}
++
++static void prism_finish_render(void) {
++}
++
++struct GfxRenderingAPI gfx_prism_renderer_api = {
++    prism_z_is_from_0_to_1,
++    prism_unload_shader,
++    prism_load_shader,
++    prism_create_and_load_new_shader,
++    prism_lookup_shader,
++    prism_shader_get_info,
++    prism_new_texture,
++    prism_select_texture,
++    prism_upload_texture,
++    prism_set_sampler_parameters,
++    prism_set_depth_test,
++    prism_set_depth_mask,
++    prism_set_zmode_decal,
++    prism_set_viewport,
++    prism_set_scissor,
++    prism_set_use_alpha,
++    prism_draw_triangles,
++    prism_init,
++    prism_on_resize,
++    prism_start_frame,
++    prism_end_frame,
++    prism_finish_render,
++};
++
++/* ------------------------------------------------------------------ */
++/* Window manager                                                     */
++/* ------------------------------------------------------------------ */
++
++static bool (*key_down_cb)(int);
++static bool (*key_up_cb)(int);
++static void (*all_up_cb)(void);
++
++static void wm_init(const char *game_name, bool start_in_fullscreen) {
++    (void) game_name;
++    (void) start_in_fullscreen;
++    prism_plat_init(PRISM_W, PRISM_H);
++}
++
++static void wm_set_keyboard_callbacks(bool (*on_key_down)(int), bool (*on_key_up)(int), void (*on_all_keys_up)(void)) {
++    key_down_cb = on_key_down;
++    key_up_cb = on_key_up;
++    all_up_cb = on_all_keys_up;
++}
++
++static void wm_set_fullscreen_changed_callback(void (*cb)(bool)) {
++    (void) cb;
++}
++
++static void wm_set_fullscreen(bool enable) {
++    (void) enable;
++}
++
++static void wm_main_loop(void (*run_one_game_iter)(void)) {
++    for (;;) {
++        run_one_game_iter();
++    }
++}
++
++static void wm_get_dimensions(uint32_t *width, uint32_t *height) {
++    *width = PRISM_W;
++    *height = PRISM_H;
++}
++
++static void wm_handle_events(void) {
++    prism_plat_poll(key_down_cb, key_up_cb, all_up_cb);
++}
++
++static bool wm_start_frame(void) {
++    return true;
++}
++
++static void wm_swap_buffers_begin(void) {
++    prism_plat_present(fb, PRISM_W, PRISM_H);
++}
++
++/* The game logic runs at 30 fps: the platform sleeps out what is left of
++ * the frame. */
++static void wm_swap_buffers_end(void) {
++    prism_plat_frame_end();
++}
++
++static double wm_get_time(void) {
++    return 0.0;
++}
++
++struct GfxWindowManagerAPI gfx_prism_wm_api = {
++    wm_init,
++    wm_set_keyboard_callbacks,
++    wm_set_fullscreen_changed_callback,
++    wm_set_fullscreen,
++    wm_main_loop,
++    wm_get_dimensions,
++    wm_handle_events,
++    wm_start_frame,
++    wm_swap_buffers_begin,
++    wm_swap_buffers_end,
++    wm_get_time,
++};
++
++#endif
+diff --git a/src/pc/gfx/gfx_prism.h b/src/pc/gfx/gfx_prism.h
+new file mode 100644
+index 0000000..3d2be2f
+--- /dev/null
++++ b/src/pc/gfx/gfx_prism.h
+@@ -0,0 +1,10 @@
++#ifndef GFX_PRISM_H
++#define GFX_PRISM_H
++
++#include "gfx_rendering_api.h"
++#include "gfx_window_manager_api.h"
++
++extern struct GfxRenderingAPI gfx_prism_renderer_api;
++extern struct GfxWindowManagerAPI gfx_prism_wm_api;
++
++#endif
+diff --git a/src/pc/gfx/prism_platform.h b/src/pc/gfx/prism_platform.h
+new file mode 100644
+index 0000000..6ec67fd
+--- /dev/null
++++ b/src/pc/gfx/prism_platform.h
+@@ -0,0 +1,22 @@
++#ifndef PRISM_PLATFORM_H
++#define PRISM_PLATFORM_H
++
++#include <stdint.h>
++#include <stdbool.h>
++
++/* Internal render resolution. */
++#define PRISM_W 320
++#define PRISM_H 240
++
++/* Implemented by prism_platform_host.c (PPM dumps, for testing on a
++ * development machine) or prism_platform_os.c (PrismOS console). */
++void prism_plat_init(int w, int h);
++/* Reports keys as PC set-1 scancodes (0x148 etc. for extended keys),
++ * which is what configfile.c's defaults use. */
++void prism_plat_poll(bool (*down)(int), bool (*up)(int), void (*all_up)(void));
++/* bgra: w*h pixels, 0xAARRGGBB. */
++void prism_plat_present(const uint32_t *bgra, int w, int h);
++/* Called once per frame after present: sleep so frames come 1/30 s apart. */
++void prism_plat_frame_end(void);
++
++#endif
+diff --git a/src/pc/gfx/prism_platform_host.c b/src/pc/gfx/prism_platform_host.c
+new file mode 100644
+index 0000000..057f3a0
+--- /dev/null
++++ b/src/pc/gfx/prism_platform_host.c
+@@ -0,0 +1,97 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++ *
++ * Platform layer for developing on a normal machine: no window, no input.
++ * With SM64_DUMP_DIR set, every SM64_DUMP_EVERY'th frame (default 30) is
++ * written there as a PPM.  SM64_PRESS_START=<frame> presses Start for a
++ * few frames from that frame on, to get past the title screen.
++ */
++#ifdef ENABLE_GFX_PRISM
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <stdint.h>
++#include <stdbool.h>
++#include <time.h>
++#include <errno.h>
++
++#include "prism_platform.h"
++
++static unsigned frame;
++static const char *dump_dir;
++static unsigned dump_every = 30;
++static long press_start = -1;
++static unsigned max_frames;
++
++/* SM64_KEYS="frame:scancode:frames,..." scripted key presses. */
++struct Press { unsigned start, code, len; };
++static struct Press presses[256];
++static int num_presses;
++
++void prism_plat_init(int w, int h) {
++    (void) w;
++    (void) h;
++    dump_dir = getenv("SM64_DUMP_DIR");
++    if (getenv("SM64_DUMP_EVERY")) dump_every = atoi(getenv("SM64_DUMP_EVERY"));
++    if (getenv("SM64_PRESS_START")) press_start = atol(getenv("SM64_PRESS_START"));
++    if (getenv("SM64_MAX_FRAMES")) max_frames = atoi(getenv("SM64_MAX_FRAMES"));
++    if (dump_every == 0) dump_every = 1;
++    const char *k = getenv("SM64_KEYS");
++    while (k && *k && num_presses < 256) {
++        unsigned a, b, c;
++        int n = 0;
++        if (sscanf(k, "%u:%x:%u%n", &a, &b, &c, &n) != 3) break;
++        presses[num_presses++] = (struct Press){a, b, c};
++        k += n;
++        if (*k == ',') k++;
++    }
++}
++
++void prism_plat_poll(bool (*down)(int), bool (*up)(int), void (*all_up)(void)) {
++    (void) all_up;
++    for (int i = 0; i < num_presses; i++) {
++        if (frame == presses[i].start) down(presses[i].code);
++        if (frame == presses[i].start + presses[i].len) up(presses[i].code);
++    }
++    if (press_start >= 0) {
++        if ((long) frame == press_start) down(0x39);
++        if ((long) frame == press_start + 3) up(0x39);
++    }
++}
++
++void prism_plat_present(const uint32_t *px, int w, int h) {
++    frame++;
++    if (dump_dir && frame % dump_every == 0) {
++        char path[512];
++        snprintf(path, sizeof(path), "%s/frame_%05u.ppm", dump_dir, frame);
++        FILE *f = fopen(path, "wb");
++        if (f) {
++            fprintf(f, "P6\n%d %d\n255\n", w, h);
++            for (int i = 0; i < w * h; i++) {
++                unsigned char rgb[3] = {(px[i] >> 16) & 0xff, (px[i] >> 8) & 0xff, px[i] & 0xff};
++                fwrite(rgb, 1, 3, f);
++            }
++            fclose(f);
++        }
++    }
++    if (max_frames && frame >= max_frames) {
++        exit(0);
++    }
++}
++
++void prism_plat_frame_end(void) {
++    static struct timespec prev;
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    long long d = (long long) (now.tv_sec - prev.tv_sec) * 1000000000LL + (now.tv_nsec - prev.tv_nsec);
++    const long long frame_ns = 1000000000LL / 30;
++    if (d >= 0 && d < frame_ns) {
++        struct timespec left = {0, (long) (frame_ns - d)};
++        while (nanosleep(&left, &left) == -1 && errno == EINTR) {
++        }
++        clock_gettime(CLOCK_MONOTONIC, &prev);
++    } else {
++        prev = now;
++    }
++}
++
++#endif
+diff --git a/src/pc/gfx/prism_platform_os.c b/src/pc/gfx/prism_platform_os.c
+new file mode 100644
+index 0000000..f38a87b
+--- /dev/null
++++ b/src/pc/gfx/prism_platform_os.c
+@@ -0,0 +1,342 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++ *
++ * Platform layer for PrismOS: the console framebuffer and the console
++ * keyboard, the way pkg/doom talks to them.
++ *
++ *   screen    fb_info (44) gives the geometry and pixel packing, fb_blit
++ *             (45) copies a rectangle of packed pixels onto the screen.
++ *             The 320x240 render buffer is scaled by the largest integer
++ *             factor that fits (capped at 4, or SM64_SCALE) and centred.
++ *   keyboard  fd 0, the tty the game was launched on, made raw.  On the
++ *             console K_MEDIUMRAW delivers one byte per key event --
++ *             the Linux keycode, bit 7 set on release -- which is a real
++ *             "key is down / went up".  On a serial line, where that
++ *             ioctl answers -ENOTTY, text bytes are turned into short
++ *             key presses instead.
++ *   quit      Esc.  The terminal is given back on every way out.
++ *
++ * Keys are reported as PC set-1 scancodes, which is what the port's
++ * default key bindings (configfile.c) are written in.  Linux keycodes
++ * below 0x80 are the same numbers; only the arrows differ (the 0xE0
++ * extended keys, reported as 0x100 | code).
++ *
++ * Default bindings (physical keys, so the same on QWERTY and AZERTY):
++ *   W A S D  analog stick     L  A (jump)      ,  B (attack)
++ *   K        Z (crouch)       Space  Start     Right Shift  R
++ *   arrows   C buttons        Esc  quit
++ */
++#ifdef ENABLE_GFX_PRISM
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <stdint.h>
++#include <stdbool.h>
++#include <signal.h>
++#include <termios.h>
++#include <unistd.h>
++#include <fcntl.h>
++
++#include "prism_platform.h"
++#include "prism_raw.h"
++
++#define PRISM_KDGKBMODE 0x4B44
++#define PRISM_KDSKBMODE 0x4B45
++#define PRISM_K_UNICODE 3
++#define PRISM_K_MEDIUMRAW 2
++
++#define KEY_ESC 1
++
++/* ------------------------------------------------------------------ */
++/* Screen                                                             */
++/* ------------------------------------------------------------------ */
++
++static struct prism_fb_info FB;
++static uint32_t *scaled;
++static uint32_t scr_w, scr_h;
++static int scale = 1;
++static int off_x, off_y;
++static bool native_pack; /* the framebuffer is 0x00RRGGBB, like our buffer */
++
++static uint32_t rgb_pack(uint32_t px) {
++    uint8_t r = (px >> 16) & 0xff, g = (px >> 8) & 0xff, b = px & 0xff;
++    uint32_t v = 0;
++    if (FB.r_bits && FB.r_bits <= 8) v |= (uint32_t) (r >> (8 - FB.r_bits)) << FB.r_shift;
++    if (FB.g_bits && FB.g_bits <= 8) v |= (uint32_t) (g >> (8 - FB.g_bits)) << FB.g_shift;
++    if (FB.b_bits && FB.b_bits <= 8) v |= (uint32_t) (b >> (8 - FB.b_bits)) << FB.b_shift;
++    return v;
++}
++
++/* ------------------------------------------------------------------ */
++/* Keyboard                                                           */
++/* ------------------------------------------------------------------ */
++
++static int kbd_fd = -1;
++static struct termios kbd_saved;
++static int kbd_fl;
++static unsigned kbd_mode_saved = PRISM_K_UNICODE;
++static bool kbd_medium;
++
++static bool (*cb_down)(int);
++static bool (*cb_up)(int);
++static void (*cb_all_up)(void);
++
++static void kbd_restore(void) {
++    if (kbd_fd >= 0) {
++        if (kbd_medium) {
++            prism_ioctl(kbd_fd, PRISM_KDSKBMODE, (void *) (long) kbd_mode_saved);
++            kbd_medium = false;
++        }
++        tcsetattr(kbd_fd, TCSANOW, &kbd_saved);
++        fcntl(kbd_fd, F_SETFL, kbd_fl);
++        kbd_fd = -1;
++    }
++}
++
++static void kbd_on_signal(int sig) {
++    (void) sig;
++    kbd_restore();
++    _exit(2);
++}
++
++static int kbd_init(void) {
++    struct termios raw;
++
++    kbd_fd = 0;
++    if (tcgetattr(kbd_fd, &kbd_saved) != 0) {
++        kbd_fd = -1;
++        return -1;
++    }
++    int fl = fcntl(kbd_fd, F_GETFL);
++    kbd_fl = fl >= 0 ? fl : 0;
++    atexit(kbd_restore);
++    signal(SIGINT, kbd_on_signal);
++    signal(SIGTERM, kbd_on_signal);
++
++    raw = kbd_saved;
++    raw.c_iflag &= ~(unsigned) (IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
++    raw.c_lflag &= ~(unsigned) (ECHO | ECHONL | ICANON | ISIG | IEXTEN);
++    raw.c_cflag &= ~(unsigned) (CSIZE | PARENB);
++    raw.c_cflag |= CS8;
++    tcsetattr(kbd_fd, TCSANOW, &raw);
++    fcntl(kbd_fd, F_SETFL, kbd_fl | O_NONBLOCK);
++
++    unsigned mode = PRISM_K_UNICODE;
++    if (prism_ioctl(kbd_fd, PRISM_KDGKBMODE, &mode) == 0 &&
++        prism_ioctl(kbd_fd, PRISM_KDSKBMODE, (void *) (long) PRISM_K_MEDIUMRAW) == 0) {
++        kbd_mode_saved = mode;
++        kbd_medium = true;
++    }
++    return 0;
++}
++
++/* Linux keycode -> set-1 scancode (what configfile.c's defaults use). */
++static int keycode_to_scancode(int kc) {
++    switch (kc) {
++        case 103: return 0x148; /* up */
++        case 108: return 0x150; /* down */
++        case 105: return 0x14B; /* left */
++        case 106: return 0x14D; /* right */
++        default:  return kc;
++    }
++}
++
++/* Text-byte model (serial line): a byte holds its key down for a while. */
++#define HOLD_MS 120
++#define MAX_HELD 16
++static struct {
++    int code;
++    long until;
++} held[MAX_HELD];
++
++static void hold_key(int code) {
++    long now = prism_uptime_ms();
++    for (int i = 0; i < MAX_HELD; i++) {
++        if (held[i].code == code) {
++            held[i].until = now + HOLD_MS;
++            return;
++        }
++    }
++    for (int i = 0; i < MAX_HELD; i++) {
++        if (held[i].code == 0) {
++            held[i].code = code;
++            held[i].until = now + HOLD_MS;
++            cb_down(code);
++            return;
++        }
++    }
++}
++
++static void release_expired(void) {
++    long now = prism_uptime_ms();
++    for (int i = 0; i < MAX_HELD; i++) {
++        if (held[i].code && now >= held[i].until) {
++            cb_up(held[i].code);
++            held[i].code = 0;
++        }
++    }
++}
++
++static int text_byte_to_scancode(int c) {
++    switch (c) {
++        case 'w': case 'W': return 0x11;
++        case 'a': case 'A': return 0x1E;
++        case 's': case 'S': return 0x1F;
++        case 'd': case 'D': return 0x20;
++        case 'l': case 'L': return 0x26;
++        case ',': return 0x33;
++        case 'k': case 'K': return 0x25;
++        case ' ': return 0x39;
++        case '.': return 0x36;
++        default:  return 0;
++    }
++}
++
++static void handle_text(const uint8_t *buf, int n) {
++    for (int i = 0; i < n; i++) {
++        if (buf[i] == 0x1b) {
++            if (i + 2 < n && buf[i + 1] == '[') {
++                int code = 0;
++                switch (buf[i + 2]) {
++                    case 'A': code = 0x148; break;
++                    case 'B': code = 0x150; break;
++                    case 'C': code = 0x14D; break;
++                    case 'D': code = 0x14B; break;
++                }
++                if (code) hold_key(code);
++                i += 2;
++            } else if (i + 1 >= n) {
++                exit(0); /* a lone Esc */
++            }
++            continue;
++        }
++        int sc = text_byte_to_scancode(buf[i]);
++        if (sc) hold_key(sc);
++    }
++}
++
++static void handle_medium(const uint8_t *buf, int n) {
++    for (int i = 0; i < n; i++) {
++        uint8_t b = buf[i];
++        if ((b & 0x7f) == 0) {
++            i += 2; /* keycodes >= 128 come as 0, hi, lo: none are bound */
++            continue;
++        }
++        int kc = b & 0x7f;
++        bool release = (b & 0x80) != 0;
++        if (kc == KEY_ESC && !release) {
++            exit(0);
++        }
++        int sc = keycode_to_scancode(kc);
++        if (release) cb_up(sc); else cb_down(sc);
++    }
++}
++
++/* ------------------------------------------------------------------ */
++/* The platform interface                                             */
++/* ------------------------------------------------------------------ */
++
++void prism_plat_init(int w, int h) {
++    if (prism_fb_info(&FB) != 0) {
++        printf("sm64: fb_info failed: no framebuffer to draw on\n");
++        exit(1);
++    }
++    scale = (int) (FB.w / (uint32_t) w);
++    if ((int) (FB.h / (uint32_t) h) < scale) scale = (int) (FB.h / (uint32_t) h);
++    if (scale > 4) scale = 4;
++    const char *s = getenv("SM64_SCALE");
++    if (s && atoi(s) >= 1 && atoi(s) <= scale) scale = atoi(s);
++    if (scale < 1) scale = 1;
++
++    scr_w = (uint32_t) (w * scale);
++    scr_h = (uint32_t) (h * scale);
++    off_x = (int) (FB.w - scr_w) / 2;
++    off_y = (int) (FB.h - scr_h) / 2;
++    scaled = malloc(sizeof(uint32_t) * scr_w * scr_h);
++    if (!scaled) {
++        printf("sm64: no memory for the screen buffer\n");
++        exit(1);
++    }
++    native_pack = FB.r_shift == 16 && FB.r_bits == 8 && FB.g_shift == 8 && FB.g_bits == 8 &&
++                  FB.b_shift == 0 && FB.b_bits == 8;
++    printf("sm64: %ux%u framebuffer, %dx%d screen scaled x%d\n", FB.w, FB.h, w, h, scale);
++
++    /* Black out the console text around the picture, once. */
++    if (FB.w > scr_w || FB.h > scr_h) {
++        const uint32_t band_h = 32;
++        uint32_t *band = calloc((size_t) FB.w * band_h, sizeof(uint32_t));
++        if (band) {
++            for (uint32_t y = 0; y < FB.h; y += band_h) {
++                prism_fb_blit(band, FB.w, band_h, FB.w * 4, 0, (int32_t) y);
++            }
++            free(band);
++        }
++    }
++
++    if (kbd_init() != 0) {
++        printf("sm64: no keyboard (the game plays blind)\n");
++    }
++}
++
++void prism_plat_poll(bool (*down)(int), bool (*up)(int), void (*all_up)(void)) {
++    cb_down = down;
++    cb_up = up;
++    cb_all_up = all_up;
++    if (kbd_fd < 0) {
++        return;
++    }
++    uint8_t buf[64];
++    for (;;) {
++        ssize_t n = read(kbd_fd, buf, sizeof(buf));
++        if (n <= 0) {
++            break;
++        }
++        if (kbd_medium) {
++            handle_medium(buf, (int) n);
++        } else {
++            handle_text(buf, (int) n);
++        }
++        if (n < (ssize_t) sizeof(buf)) {
++            break;
++        }
++    }
++    if (!kbd_medium) {
++        release_expired();
++    }
++}
++
++void prism_plat_present(const uint32_t *px, int w, int h) {
++    uint32_t *dst = scaled;
++    for (int y = 0; y < h; y++) {
++        const uint32_t *row = px + (size_t) y * w;
++        uint32_t *first = dst;
++        for (int x = 0; x < w; x++) {
++            uint32_t v = native_pack ? (row[x] & 0x00ffffffu) : rgb_pack(row[x]);
++            for (int k = 0; k < scale; k++) {
++                *dst++ = v;
++            }
++        }
++        for (int k = 1; k < scale; k++) {
++            memcpy(dst, first, sizeof(uint32_t) * scr_w);
++            dst += scr_w;
++        }
++    }
++    prism_fb_blit(scaled, scr_w, scr_h, scr_w * 4, off_x, off_y);
++}
++
++/* 30 frames a second. */
++void prism_plat_frame_end(void) {
++    static long next;
++    long now = prism_uptime_ms();
++    if (next == 0 || now - next > 100) {
++        next = now;
++    }
++    next += 33;
++    if (next > now) {
++        prism_sleep_ms(next - now);
++    } else {
++        prism_yield();
++    }
++}
++
++#endif
+diff --git a/src/pc/pc_main.c b/src/pc/pc_main.c
+index 89aa1fa..3af15d2 100644
+--- a/src/pc/pc_main.c
++++ b/src/pc/pc_main.c
+@@ -18,6 +18,7 @@
+ #include "gfx/gfx_glx.h"
+ #include "gfx/gfx_sdl.h"
+ #include "gfx/gfx_dummy.h"
++#include "gfx/gfx_prism.h"
+ 
+ #include "audio/audio_api.h"
+ #include "audio/audio_wasapi.h"
+@@ -158,7 +159,10 @@ void main_func(void) {
+     request_anim_frame(on_anim_frame);
+ #endif
+ 
+-#if defined(ENABLE_DX12)
++#if defined(ENABLE_GFX_PRISM)
++    rendering_api = &gfx_prism_renderer_api;
++    wm_api = &gfx_prism_wm_api;
++#elif defined(ENABLE_DX12)
+     rendering_api = &gfx_direct3d12_api;
+     wm_api = &gfx_dxgi_api;
+ #elif defined(ENABLE_DX11)
+@@ -186,12 +190,12 @@ void main_func(void) {
+         audio_api = &audio_wasapi;
+     }
+ #endif
+-#if HAVE_PULSE_AUDIO
++#if HAVE_PULSE_AUDIO && !defined(TARGET_PRISM)
+     if (audio_api == NULL && audio_pulse.init()) {
+         audio_api = &audio_pulse;
+     }
+ #endif
+-#if HAVE_ALSA
++#if HAVE_ALSA && !defined(TARGET_PRISM)
+     if (audio_api == NULL && audio_alsa.init()) {
+         audio_api = &audio_alsa;
+     }

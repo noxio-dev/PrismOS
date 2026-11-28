@@ -15,3 +15,4 @@ tests/fstest/target/
 __pycache__/
 
 rootfs/usr/share/games/doom/doom1.wad
+pkg/sm64/rom
