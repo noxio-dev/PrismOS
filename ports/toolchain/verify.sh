@@ -326,7 +326,7 @@ EOF
                         && ok "$nrel R_X86_64_RELATIVE relocations (the data image)" \
                         || bad "no R_X86_64_RELATIVE relocations"
                 for s in $DSO_SYMBOLS; do
-                        $READELF --dyn-syms -W "$DSO" | awk -v sym="$s" '$8 == sym { found = 1 } END { exit !found }' \
+                        $READELF --dyn-syms -W "$DSO" | awk -v sym="$s" '{ n = $8; sub(/@.*/, "", n) } n == sym { found = 1 } END { exit !found }' \
                                 && ok "the DSO exports $s" || bad "the DSO does not export $s"
                 done
         fi

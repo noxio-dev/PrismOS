@@ -11,7 +11,7 @@
  	     | uxpv* | beos* | mpeix* | udk* | moxiebox* \
 --- a/gcc/config.gcc	2024-08-01 08:17:14.000000000 +0000
 +++ b/gcc/config.gcc	2026-10-20 08:24:13.427802326 +0000
-@@ -1932,8 +1932,20 @@
+@@ -1932,8 +1932,40 @@
  i[34567]86-*-elf*)
  	tm_file="${tm_file} i386/unix.h i386/att.h elfos.h newlib-stdint.h i386/i386elf.h"
  	;;
@@ -26,6 +26,26 @@
 +	# ever noticed until the dynamic library step), mlibc's ld.so as the
 +	# dynamic linker (i386/prismos.h), and __cxa_atexit registration.
 +	default_use_cxa_atexit=yes
++	# The driver options of a GNU userspace (-pthread, -shared-libgcc,
++	# -static-libgcc ...): libstdc++'s configure compiles with -pthread,
++	# and g++'s default link asks for the shared libgcc.
++	extra_options="${extra_options} gnu-user.opt"
++	# The DRIVER's half of the shared libgcc: gcc/config/t-slibgcc sets
++	# SHLIB, which gcc/Makefile.in turns into -DENABLE_SHARED_LIBGCC.
++	# Without it the driver's libgcc spec is "-lgcc" alone -- no -lgcc_s,
++	# and a default g++ link would drag a static libgcc_eh in: a second
++	# unwinder next to libgcc_s.so.1's, and a libstdc++.so with no
++	# DT_NEEDED libgcc_s.so.1.  (libgcc/config.host's t-slibgcc is the
++	# other half: it BUILDS libgcc_s.so.1.)
++	tmake_file="${tmake_file} t-slibgcc"
++	# Phase 4.3, threads: the POSIX model -- libgcc's gthr-default.h is
++	# gthr-posix.h, over the pthreads of mlibc (pthread_create / futex
++	# since phase 4.2) -- the choice config.gcc's *-*-linux* block makes
++	# for GNU/Linux.  libstdc++ (<thread>, <mutex>, the guard variables
++	# of function-local statics) follows the compiler's thread model.
++	case ${enable_threads} in
++	  "" | yes | posix) thread_file='posix' ;;
++	esac
 +	;;
  x86_64-*-elf*)
 -	tm_file="${tm_file} i386/unix.h i386/att.h elfos.h newlib-stdint.h i386/i386elf.h i386/x86-64.h"
@@ -35,7 +55,7 @@
  	tm_file="${tm_file} i386/unix.h i386/att.h elfos.h newlib-stdint.h i386/i386elf.h i386/x86-64.h i386/rtemself.h rtems.h"
 --- a/libgcc/config.host	2024-08-01 08:17:17.000000000 +0000
 +++ b/libgcc/config.host	2026-10-20 08:22:32.972379302 +0000
-@@ -741,12 +741,15 @@
+@@ -741,12 +741,23 @@
  i[34567]86-*-elf*)
  	tmake_file="$tmake_file i386/t-crtstuff t-crtstuff-pic t-libgcc-pic"
  	;;
@@ -48,6 +68,14 @@
  	    ;;
 +	  x86_64-*-prismos*)
 +	    extra_parts="$extra_parts crtbegin.o crtend.o crtbeginS.o crtendS.o crtbeginT.o"
++	    # Phase 4.3: the shared libgcc.  libgcc_s.so.1 (SONAME, a GNU ld
++	    # version script made from libgcc-std.ver) is what a C++
++	    # program's exceptions unwind through: ONE copy of the unwinder
++	    # and its frame registry, shared by the executable, libstdc++.so
++	    # and every plug-in -- the crtbeginS.o / crtendS.o of each object
++	    # register its .eh_frame with it.  t-slibgcc's SHLIB_LC puts -lc
++	    # on the link line (libc.so, the sysroot's shared half).
++	    tmake_file="$tmake_file t-slibgcc t-slibgcc-gld t-slibgcc-elf-ver"
 +	    ;;
  	esac
  	;;

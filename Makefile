@@ -86,7 +86,7 @@ EFI_OBJS  := $(patsubst %.c,$B/efi/%.o,$(COMMON_SRCS) boot/loader/ext4.c $(wildc
 
 # ---- default target ----------------------------------------------------
 
-.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest pkgs binutils busybox busyboxtest nano xorg libdrm
+.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest pkgs binutils busybox busyboxtest nano xorg libdrm cxx cxxprep
 all: $B/$(NAME).img
 
 # ---- compile rules -------------------------------------------------------
@@ -267,6 +267,41 @@ $B/nano.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(NANO_PORT_FILES)
 	@mkdir -p $(@D)
 	sh ports/nano/build.sh
 	@touch $@
+
+# ---- phase 4.3: C++ -- libstdc++ with threads, the shared libgcc ---------------
+# ports/libstdcxx is the "gcc pass 2": a second gcc build, after mlibc,
+# that the bootstrap compiler of ports/toolchain could not be -- it has
+# headers to compile against, the posix thread model (mlibc's pthreads,
+# phase 4.2), and the shared libgcc.  It installs libgcc_s.so.1 and
+# libstdc++.so.6 into the toolchain, then builds /usr/bin/cxxtest (iostream,
+# exceptions, std::thread: the roadmap's hello.cpp) as a dynamic PIE and
+# verifies the three: the thread model, the ELF shape, every DT_NEEDED
+# shipped, and the symbol closure -- a gap in libc.so is named at build
+# time, not found at boot.  The triplet patch and the port's own build
+# script are dependencies: an edited patch rebuilds the compiler, and this
+# stamp follows.  Needs the REAL cross toolchain (`sh
+# ports/toolchain/build.sh`) -- not the bootstrap wrappers -- and the
+# toolchain's dynamic half (libc.so).
+#
+#   make cxx         build/cxx-out/{libstdc++.so.6,libgcc_s.so.1,cxxtest},
+#                    verified (the long one: a second gcc build)
+#   make cxxprep     the host-side self-test of ports/libstdcxx/prep.py (no
+#                    toolchain, no network): the anchors of the libstdc++
+#                    configure edits, against fixtures
+#   make root        installs the three into the image: /usr/bin/cxxtest,
+#                    the two libraries beside libc.so in /usr/lib
+
+CXX_PORT_FILES := $(shell find ports/libstdcxx -type f | sort)
+
+cxx: $B/cxx.stamp
+$B/cxx.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(CXX_PORT_FILES) \
+		ports/toolchain/patches/gcc-14.2.0-prismos.patch ports/toolchain/verify.sh
+	@mkdir -p $(@D)
+	sh ports/libstdcxx/build.sh
+	@touch $@
+
+cxxprep:
+	$(PYTHON) -I ports/libstdcxx/prep.py --selftest
 
 # ---- Xorg, step 1: util-macros, xorgproto, xtrans -----------------------------
 # ports/xorg installs the three architecture-independent packages every
@@ -466,7 +501,7 @@ $B/root.wad: FORCE
 FORCE:
 
 $B/root.stamp: $B/kernel $(wildcard boot/lua/*.lua) $(wildcard boot/conf/*) \
-	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp \
+	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp $B/cxx.stamp \
 	$(DOOM_WAD) $B/root.wad $(ROOTFS_FILES)
 	rm -rf $B/root
 	mkdir -p $B/root/boot/lua $B/root/boot/defaults $B/root/boot/kernel \
@@ -514,6 +549,14 @@ $B/root.stamp: $B/kernel $(wildcard boot/lua/*.lua) $(wildcard boot/conf/*) \
 	# exactly the SONAME its DT_NEEDED record says.  The terminfo entry
 	# (TERM=prism) travels beside it: ncurses looks the console up in
 	# /usr/share/terminfo/<letter>/<name>.
+	# Phase 4.3: C++.  cxxtest is a dynamic PIE needing three DSOs, all
+	# in /usr/lib where the rtld's default paths look -- each file named
+	# exactly the SONAME its DT_NEEDED record says: libstdc++.so.6 (the
+	# C++ runtime, threads included), libgcc_s.so.1 (the ONE unwinder,
+	# shared by the program and libstdc++ so exceptions cross them) and
+	# libc.so beside them already.
+	cp $B/cxx-out/cxxtest $B/root/usr/bin/cxxtest
+	cp $B/cxx-out/libstdc++.so.6 $B/cxx-out/libgcc_s.so.1 $B/cxx-out/libm.so $B/root/usr/lib/
 	cp $B/nano-out/nano $B/root/usr/bin/nano
 	cp $B/nano-out/libncursesw.so.6 $B/root/usr/lib/libncursesw.so.6
 	mkdir -p $B/root/usr/share/terminfo/p
