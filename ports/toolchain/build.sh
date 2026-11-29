@@ -372,6 +372,10 @@ do_dyn() {
 # it depends on before it returns.
 do_dl() {
         do_dyn
+        # the checks below grep readelf's English wording ("Requesting
+        # program interpreter: ..."): a localised binutils (fr_FR, ...)
+        # translates it and a perfectly good link reads as malformed
+        export LC_ALL=C
         CC=$PREFIX/bin/x86_64-prismos-gcc
         LD=$PREFIX/bin/x86_64-prismos-ld
         READELF=$PREFIX/bin/x86_64-prismos-readelf

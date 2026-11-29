@@ -732,7 +732,8 @@ def main():
           ("answer=42", "for i in 1 2 3; do echo line $i; done | wc -l | sed 's/^/lines=/'\r"),
           ("lines=3", "busybox uname -s\r"),
           ("PrismOS", "ash -c 'echo subshell $((40 + 2))'\r"),
-          ("subshell 42", "dltest\r")],
+          ("subshell 42", "dltest\r"),
+          ("dltest: 16/16 checks passed", "cxxtest\r")],
          [("count", "tmpfs: 37/37 checks passed", 2),
           "tmpfs: 37/37 checks passed",
           "fork: all 10 passed",
@@ -748,7 +749,14 @@ def main():
           "dltest: ok   dlopen(path, RTLD_NOW)",
           "dltest: ok   plug-in calls the host's exported symbol",
           "dltest: ok   plug-in thread-local (general dynamic)",
-          "dltest: 16/16 checks passed"], 300))
+          "dltest: 16/16 checks passed",
+          # phase 4.3: C++ -- iostream, exceptions, std::thread over
+          # libstdc++.so.6 + the shared libgcc_s.so.1
+          "cxxtest: ok   exceptions: destructors run in unwinding order across four frames",
+          "cxxtest: ok   std::mutex + std::atomic: 4 threads x 2000 increments, none lost",
+          "cxxtest: ok   std::async: an exception crosses the thread boundary through the future",
+          "cxxtest: 25/25 checks passed",
+          ("not", "cxxtest: FAIL")], 300))
 
     # ash as a shell around real software: find over the tree, a tar round
     # trip, redirections into /tmp, umask + chmod + ls -l, grep, and a su

@@ -80,7 +80,11 @@ Phase 4 — toolchain (phase 3.2 already ships cross binutils 2.44 and gcc 14.2.
 - [x] Phase 4.2 — threads: `clone` (`CLONE_VM`, `CLONE_THREAD`, `set_tid_address`), per-thread TLS, `pthread_create` in the mlibc port (`futex` is already there)
   - [x] kernel: syscalls 104..108, thread groups (tgid, shared address space and fd table, group exit/kill/exec), pure logic in `user/thread_core.rs` with 14 host tests (`make threadtest`)
   - [x] mlibc: Clone / PrepareStack / ThreadExit / Tgkill sysdeps, trampoline; compiles against mlibc v7.0.0
-- [ ] Phase 4.3 — C++: cross-built libstdc++ (with threads), a `hello.cpp` test (iostream, exceptions, `std::thread`), shared libgcc
+- [x] Phase 4.3 — C++: cross-built libstdc++ (with threads), a `hello.cpp` test (iostream, exceptions, `std::thread`), shared libgcc
+  - [x] written: `ports/libstdcxx` — gcc "pass 2" (`build.sh`: prep → gcc → stage → test → verify) after mlibc, `--enable-threads=posix --enable-shared`; the gcc patch gained `thread_file='posix'`, `gnu-user.opt` and the shared libgcc (`t-slibgcc*`); `prep.py` teaches libstdc++'s generated `configure` the triplet with asserted anchors (self-tested by `make cxxprep`)
+  - [x] `cxxtest.cpp` (25 checks: iostream, exceptions/RTTI, thread/mutex/condvar/thread_local/call_once/async); passes 25/25 against the host's libstdc++; wired into `make cxx`, `make root` (`/usr/bin/cxxtest`, `libstdc++.so.6`, `libgcc_s.so.1` in `/usr/lib`) and `tests/boot_test.py`
+  - [x] built and run: `make cxx` verifies the runtime (thread model, ELF shape, symbol closure, shared `libgcc_s` known to the driver, `libm.so` stub shipped); `/usr/bin/cxxtest` passes 25/25 on the kernel in QEMU (exceptions across threads, `thread_local` destructors, `std::async`, condition variables)
+  - [ ] `make test` (the `boot_test.py` cxxtest scenario) not yet run
 - [ ] Phase 4.4 — build the userspace with the PrismOS toolchain: `make`, coreutils, diffutils, findutils, pkg-config
 - [ ] Phase 4.5 — a "dev" image: the sysroot embedded in the boot image, preparing phase 5
 
