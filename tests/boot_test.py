@@ -685,12 +685,12 @@ def main():
           ("disk0p3 / ext4 rw 0 0", "ls /proc\r"),
           ("uptime", "cat /proc/version\r"),
           ("PrismOS version", "cat /proc/meminfo\r"),
-          ("MemTotal:", "ls -l /\r"),
+          ("MemTotal:", "ls --color=never -l /\r"),
           ("-> usr/bin", "df\r"),
           ("Filesystem", "cat /etc/passwd\r"),
           ("root::0:0:root:/:/usr/bin/sh", "id\r"),
           ("uid=0(root)", "hello info\r"),
-          ("hello from an ELF program", "ls -l /etc/passwd /etc/motd\r"),
+          ("hello from an ELF program", "ls --color=never -l /etc/passwd /etc/motd\r"),
           ("/etc/passwd", "head -n 3 /proc/cpuinfo\r")],
          kernel_brief
          + ["tmpfs /tmp tmpfs rw 0 0",       # S00mounts' four mounts
@@ -701,6 +701,10 @@ def main():
             "MemTotal:", "MemFree:", "MemAvailable:",
             "processor\t: 0",                 # /proc/cpuinfo's first line
             # the usr-merge (ls -l /): the four links plus lost+found
+            # (/usr/bin/ls is GNU's since 4.4 and the profile aliases it with
+            # --color=auto: the tests ask --color=never so the escape codes
+            # do not cut `bin -> usr/bin`; GNU pads owner columns with one
+            # space, hence `root root`)
             "bin -> usr/bin", "lib -> usr/lib", "sbin -> usr/sbin",
             "lost+found",
             "Filesystem",                     # busybox df's header
@@ -713,7 +717,7 @@ def main():
             # docstring) -- today they print as `user     user`.  Pinned as
             # one ls -l row: the mode, the root owner and the file name on
             # the same line (other root-owned files must not satisfy it).
-            ("line", "-rw-r--r--", "root     root", "/etc/passwd")], 300))
+            ("line", "-rw-r--r--", "root root", "/etc/passwd")], 300))
 
     # The busybox applets the session leans on, in ash: the tmpfs package
     # (twice -- a good /tmp citizen leaves the tree clean), fork, the
@@ -767,12 +771,12 @@ def main():
           ("/etc/init.d/rcS", "tar cf /tmp/a.tar /etc/passwd && tar tf /tmp/a.tar\r"),
           ("removing leading '/'", "echo shell-write > /tmp/s.txt && cat /tmp/s.txt\r"),
           ("shell-write", "umask\r"),
-          ("0022", "touch /tmp/u && chmod 644 /tmp/u && ls -l /tmp/u\r"),
+          ("0022", "touch /tmp/u && chmod 644 /tmp/u && ls --color=never -l /tmp/u\r"),
           ("-rw-r--r--", "grep root /etc/passwd\r"),
           ("root::0:0:root:/:/usr/bin/sh", "su user\r"),
           (SHELL_PROMPT, "id\r", 1.2),
           ("uid=1000(user) gid=1000(user) groups=1000(user),10(wheel)", "umask\r"),
-          ("0022", "touch /tmp/w && chmod 644 /tmp/w && ls -l /tmp/w\r"),
+          ("0022", "touch /tmp/w && chmod 644 /tmp/w && ls --color=never -l /tmp/w\r"),
           ("-rw-r--r--", "exit\r"),
           (SHELL_PROMPT, "echo back-to-root\r")],
          ["/etc/init.d/rcS", "/etc/rc",

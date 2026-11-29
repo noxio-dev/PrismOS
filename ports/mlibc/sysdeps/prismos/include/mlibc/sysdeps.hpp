@@ -35,6 +35,9 @@ struct PrismOSSysdepTags :
 
         /* the rest of what the kernel serves */
         Isatty,
+        /* prctl(): the kernel has none -- an explicit ENOSYS, so callers (GNU
+         * coreutils asks at start-up) get -1/ENOSYS instead of a panic message */
+        Prctl,
         Stat,
         /* the file-test pair the stat-backed check serves (ar and the
          * other binutils tools ask access() on every invocation); the

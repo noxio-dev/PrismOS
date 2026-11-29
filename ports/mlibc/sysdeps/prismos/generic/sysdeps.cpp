@@ -367,6 +367,12 @@ int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *arg, int *re
         return 0;
 }
 
+/* prctl: the kernel has no such syscall.  Declared so that the generic layer
+ * answers a quiet ENOSYS rather than __ensure-failing on a missing tag. */
+int Sysdeps<Prctl>::operator()(int, va_list, int *) {
+        return ENOSYS;
+}
+
 int Sysdeps<Isatty>::operator()(int fd) {
         struct termios attrs;
         auto ret = sys(PRISM_SYS_IOCTL, fd, TCGETS, &attrs);
