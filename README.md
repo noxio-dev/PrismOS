@@ -33,7 +33,8 @@ build PrismOS itself.
 | 4.1 | Cross binutils in the image (`ar`, `ranlib`, `nm`, `objdump`, `strip`) | done |
 | 4.2 | Threads (clone, futex, TLS, thread lifecycle) | done |
 | 4.3 | C++: libstdc++ with threads, shared libgcc, `cxxtest` (iostream, exceptions, `std::thread`) | done |
-| 4.4 – 4.5 | building userspace with the PrismOS toolchain, dev image | todo |
+| 4.4 | building userspace with the PrismOS toolchain: `make`, coreutils, diffutils, findutils, pkg-config (everything in `/usr/bin`) | done |
+| 4.5 | dev image (the sysroot embedded in the boot image) | todo |
 | 5 | Self-hosting (native binutils, gcc, build tools, full bootstrap) | todo |
 
 The detailed checklist, with the notes behind every step, lives in

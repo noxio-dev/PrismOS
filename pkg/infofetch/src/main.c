@@ -1,3 +1,4 @@
+
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (c) 2026 noxio-dev
  *
@@ -19,8 +20,13 @@
 #define WHITE   "\033[37m"
 #define GRAY    "\033[90m"
 
-#define WIDTH     64
-#define LOGO_WIDTH 14
+#define WIDTH       64
+#define LOGO_WIDTH  14
+
+#define PCI_IDS_PATH "/usr/share/hwdata/pci.ids"
+
+#define GPU_SIZE 128
+#define MAX_GPUS 4
 
 static const char *logo[] = {
     "      /\\",
@@ -29,6 +35,10 @@ static const char *logo[] = {
     "   / /  \\ \\",
     "  /_/____\\_\\"
 };
+
+/* ---------------------------------------------------------
+ * Display
+ * --------------------------------------------------------- */
 
 static void print_border(const char *left,
                          const char *fill,
@@ -47,6 +57,7 @@ static void print_center(const char *text, size_t len)
     size_t padding = len < WIDTH ? (WIDTH - len) / 2 : 0;
 
     printf("│");
+
     for (size_t i = 0; i < padding; i++)
         putchar(' ');
 
@@ -58,6 +69,10 @@ static void print_center(const char *text, size_t len)
     printf("│\n");
 }
 
+/* ---------------------------------------------------------
+ * System information
+ * --------------------------------------------------------- */
+
 static void print_uptime(char *buffer, size_t size)
 {
     FILE *fp = fopen("/proc/uptime", "r");
@@ -66,6 +81,7 @@ static void print_uptime(char *buffer, size_t size)
     if (fp) {
         if (fscanf(fp, "%lf", &value) != 1)
             value = 0.0;
+
         fclose(fp);
     }
 
@@ -86,6 +102,7 @@ static void print_uptime(char *buffer, size_t size)
 static void print_memory(char *buffer, size_t size)
 {
     FILE *fp = fopen("/proc/meminfo", "r");
+
     unsigned long total = 0;
     unsigned long available = 0;
 
@@ -119,46 +136,6 @@ static void print_memory(char *buffer, size_t size)
              used * 100 / total);
 }
 
-static const char *gpu_vendor(unsigned vendor)
-{
-    switch (vendor) {
-    case 0x10de: return "NVIDIA";
-    case 0x1002: return "AMD";
-    case 0x8086: return "Intel";
-    case 0x1af4: return "Red Hat virtio";
-    case 0x1234: return "QEMU";
-    case 0x15ad: return "VMware";
-    default:     return "Unknown vendor";
-    }
-}
-
-/* Display controllers (PCI class 03) from /proc/pci; up to max entries. */
-static int find_gpus(char gpus[][64], int max)
-{
-    FILE *fp = fopen("/proc/pci", "r");
-    char line[128];
-    int n = 0;
-
-    if (!fp)
-        return 0;
-
-    while (n < max && fgets(line, sizeof(line), fp)) {
-        unsigned bus, dev, func, cls, ven, did;
-
-        if (sscanf(line, "%x:%x.%u %x %x:%x",
-                   &bus, &dev, &func, &cls, &ven, &did) != 6)
-            continue;
-        if ((cls >> 8) != 0x03)
-            continue;
-
-        snprintf(gpus[n], 64, "%s [%04x:%04x]", gpu_vendor(ven), ven, did);
-        n++;
-    }
-
-    fclose(fp);
-    return n;
-}
-
 static void print_cpu(char *buffer, size_t size)
 {
     FILE *fp = fopen("/proc/cpuinfo", "r");
@@ -174,6 +151,7 @@ static void print_cpu(char *buffer, size_t size)
     while (fgets(line, sizeof(line), fp)) {
         if (strncmp(line, "model name", 10) == 0 ||
             strncmp(line, "Hardware", 8) == 0) {
+
             char *colon = strchr(line, ':');
 
             if (colon) {
@@ -183,6 +161,7 @@ static void print_cpu(char *buffer, size_t size)
                     colon++;
 
                 colon[strcspn(colon, "\r\n")] = '\0';
+
                 snprintf(buffer, size, "%s", colon);
                 found = 1;
                 break;
@@ -195,6 +174,159 @@ static void print_cpu(char *buffer, size_t size)
     if (!found)
         snprintf(buffer, size, "Unknown");
 }
+
+/* ---------------------------------------------------------
+ * PCI database
+ * --------------------------------------------------------- */
+
+static const char *gpu_vendor(unsigned vendor)
+{
+    switch (vendor) {
+    case 0x10de: return "NVIDIA";
+    case 0x1002: return "AMD";
+    case 0x8086: return "Intel";
+    case 0x1af4: return "Red Hat virtio";
+    case 0x1234: return "QEMU";
+    case 0x15ad: return "VMware";
+    default:     return "Unknown vendor";
+    }
+}
+
+/*
+ * Search a PCI device in pci.ids.
+ *
+ * Example:
+ *
+ * 10de  NVIDIA Corporation
+ *     2684  AD102 [GeForce RTX 4090]
+ */
+
+static int pci_device_name(unsigned vendor,
+                           unsigned device,
+                           char *name,
+                           size_t size)
+{
+    FILE *fp = fopen(PCI_IDS_PATH, "r");
+
+    if (!fp)
+        return 0;
+
+    char line[512];
+    int in_vendor = 0;
+
+    while (fgets(line, sizeof(line), fp)) {
+
+        if (line[0] == '#' || line[0] == '\n')
+            continue;
+
+        /* Vendor */
+        if (line[0] != '\t') {
+            unsigned id;
+            char *end;
+
+            id = (unsigned)strtoul(line, &end, 16);
+
+            if (end == line ||
+                (*end != ' ' && *end != '\t')) {
+                in_vendor = 0;
+                continue;
+            }
+
+            in_vendor = (id == vendor);
+            continue;
+        }
+
+        /* Device (one tab, not two) */
+        if (in_vendor && line[1] != '\t') {
+            unsigned id;
+            char *p = line + 1;
+            char *end;
+
+            id = (unsigned)strtoul(p, &end, 16);
+
+            if (end == p ||
+                (*end != ' ' && *end != '\t'))
+                continue;
+
+            if (id != device)
+                continue;
+
+            p = end;
+
+            while (*p == ' ' || *p == '\t')
+                p++;
+
+            p[strcspn(p, "\r\n")] = '\0';
+
+            snprintf(name, size, "%s", p);
+
+            fclose(fp);
+            return 1;
+        }
+    }
+
+    fclose(fp);
+    return 0;
+}
+
+/* ---------------------------------------------------------
+ * GPU detection
+ * --------------------------------------------------------- */
+
+static int find_gpus(char gpus[][GPU_SIZE], int max)
+{
+    FILE *fp = fopen("/proc/pci", "r");
+
+    if (!fp)
+        return 0;
+
+    char line[256];
+    int count = 0;
+
+    while (count < max && fgets(line, sizeof(line), fp)) {
+        unsigned bus, dev, func, cls, vendor, device;
+
+        if (sscanf(line, "%x:%x.%u %x %x:%x",
+                   &bus, &dev, &func, &cls,
+                   &vendor, &device) != 6)
+            continue;
+
+        /* PCI display controller */
+        if ((cls >> 8) != 0x03)
+            continue;
+
+        char model[96];
+
+        if (pci_device_name(vendor, device,
+                            model, sizeof(model))) {
+
+            if (vendor == 0x10de) {
+                snprintf(gpus[count], GPU_SIZE,
+                         "NVIDIA %s", model);
+            } else {
+                snprintf(gpus[count], GPU_SIZE,
+                         "%s %s",
+                         gpu_vendor(vendor), model);
+            }
+
+        } else {
+            snprintf(gpus[count], GPU_SIZE,
+                     "%s [%04x:%04x]",
+                     gpu_vendor(vendor),
+                     vendor, device);
+        }
+
+        count++;
+    }
+
+    fclose(fp);
+
+    return count;
+}
+
+/* ---------------------------------------------------------
+ * Output
+ * --------------------------------------------------------- */
 
 static void print_row(const char *logo_line,
                       const char *logo_color,
@@ -230,7 +362,8 @@ static void print_fetch(const char *user,
                         const char *uptime,
                         const char *cpu,
                         const char *memory,
-                        char gpus[][64], int gpu_count)
+                        char gpus[][GPU_SIZE],
+                        int gpu_count)
 {
     char identity[128];
 
@@ -256,8 +389,13 @@ static void print_fetch(const char *user,
     print_row(logo[4], PURPLE, "Uptime", uptime);
     print_row(NULL, NULL, "Arch", uts->machine);
     print_row(NULL, NULL, "CPU", cpu);
+
+    if (gpu_count == 0)
+        print_row(NULL, NULL, "GPU", "Not detected");
+
     for (int i = 0; i < gpu_count; i++)
         print_row(NULL, NULL, "GPU", gpus[i]);
+
     print_row(NULL, NULL, "RAM", memory);
 
     printf("│%*s│\n", WIDTH, "");
@@ -267,6 +405,10 @@ static void print_fetch(const char *user,
     printf("\n");
 }
 
+/* ---------------------------------------------------------
+ * Main
+ * --------------------------------------------------------- */
+
 int main(void)
 {
     struct utsname uts;
@@ -274,8 +416,10 @@ int main(void)
     char uptime[96];
     char memory[96];
     char cpu[256];
-    char gpus[4][64];
+
+    char gpus[MAX_GPUS][GPU_SIZE];
     int gpu_count;
+
     char hostname[128] = "prismos";
 
     const char *user = getenv("USER");
@@ -289,16 +433,21 @@ int main(void)
         strcpy(uts.sysname, "PrismOS");
         strcpy(uts.release, "Unknown");
         strcpy(uts.machine, "Unknown");
+
     } else if (uts.nodename[0]) {
-        snprintf(hostname, sizeof(hostname), "%s", uts.nodename);
+        snprintf(hostname, sizeof(hostname),
+                 "%s", uts.nodename);
     }
 
     print_uptime(uptime, sizeof(uptime));
     print_memory(memory, sizeof(memory));
     print_cpu(cpu, sizeof(cpu));
-    gpu_count = find_gpus(gpus, 4);
 
-    print_fetch(user, hostname, &uts, uptime, cpu, memory, gpus, gpu_count);
+    gpu_count = find_gpus(gpus, MAX_GPUS);
+
+    print_fetch(user, hostname, &uts,
+                uptime, cpu, memory,
+                gpus, gpu_count);
 
     return 0;
 }

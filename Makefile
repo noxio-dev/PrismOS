@@ -86,7 +86,7 @@ EFI_OBJS  := $(patsubst %.c,$B/efi/%.o,$(COMMON_SRCS) boot/loader/ext4.c $(wildc
 
 # ---- default target ----------------------------------------------------
 
-.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest pkgs binutils busybox busyboxtest nano xorg libdrm cxx cxxprep
+.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest pkgs binutils busybox busyboxtest nano xorg libdrm cxx cxxprep userland
 all: $B/$(NAME).img
 
 # ---- compile rules -------------------------------------------------------
@@ -201,6 +201,25 @@ binutils: $B/binutils.stamp
 $B/binutils.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(BINUTILS_PORT_FILES)
 	@mkdir -p $(@D)
 	sh ports/binutils/build.sh
+	@touch $@
+
+# ---- phase 4.4: the userspace built with the PrismOS toolchain ----------------
+# ports/userland cross-builds GNU make, coreutils (one binary, symlinked per
+# program), diffutils, findutils and pkg-config for x86_64-prismos, the way
+# ports/binutils does (prism-cc driver, static PIEs under the loader's 4 MiB
+# cap).  Everything installs in /usr/bin, as on Linux; BusyBox is still built
+# whole (`busybox ls` works) but the root rule links an applet only where no
+# GNU program already owns the name.
+#
+#   make userland   build/userland-out, verified
+#   make root       installs them into the image below
+
+USERLAND_PORT_FILES := $(shell find ports/userland -type f | sort)
+
+userland: $B/userland.stamp
+$B/userland.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(USERLAND_PORT_FILES)
+	@mkdir -p $(@D)
+	sh ports/userland/build.sh
 	@touch $@
 
 # ---- phase 3.4: BusyBox and a userspace shell ------------------------------
@@ -501,7 +520,7 @@ $B/root.wad: FORCE
 FORCE:
 
 $B/root.stamp: $B/kernel $(wildcard boot/lua/*.lua) $(wildcard boot/conf/*) \
-	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp $B/cxx.stamp \
+	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp $B/cxx.stamp $B/userland.stamp \
 	$(DOOM_WAD) $B/root.wad $(ROOTFS_FILES)
 	rm -rf $B/root
 	mkdir -p $B/root/boot/lua $B/root/boot/defaults $B/root/boot/kernel \
@@ -534,13 +553,22 @@ $B/root.stamp: $B/kernel $(wildcard boot/lua/*.lua) $(wildcard boot/conf/*) \
 	# strip did it at staging (the kernel reads whole files, 4 MiB cap).
 	cp $B/binutils-out/ar $B/binutils-out/ranlib $B/binutils-out/nm \
 	   $B/binutils-out/objdump $B/binutils-out/strip $B/root/usr/bin/
+	# Phase 4.4: the build tools, straight into /usr/bin like on Linux: make,
+	# pkg-config, the GNU diffutils / findutils, and coreutils as one binary
+	# + a symlink per program.  They land BEFORE the busybox links below,
+	# which skip every name already taken.
+	cp $B/userland-out/make $B/userland-out/pkg-config $B/root/usr/bin/
+	cp $B/userland-out/gnu/* $B/root/usr/bin/
+	for a in $$(cat $B/userland-out/coreutils.list); do \
+		ln -sf coreutils $B/root/usr/bin/$$a; \
+	done
 	# Phase 3.4: busybox, one static PIE, and the applets as symlinks --
 	# `sh` among them, the name ash owns now (pkg/sh stays as the
 	# /usr/bin/minish test rig).  argv[0] is the whole dispatch: a
 	# symlink called `ls` runs ls, one called `sh` runs ash.
 	cp $B/busybox-out/busybox $B/root/usr/bin/busybox
 	for a in $(BUSYBOX_APPLETS); do \
-		ln -s busybox $B/root/usr/bin/$$a; \
+		[ -e $B/root/usr/bin/$$a ] || ln -s busybox $B/root/usr/bin/$$a; \
 	done
 	# Phase 4.2: nano on ncurses, the image's full-screen editor -- a
 	# dynamic PIE: the curses layer travels with it as /usr/lib/

@@ -2,3 +2,7 @@ PATH=/usr/bin:/bin
 export PATH
 
 PS1='[$USER@$(hostname) $PWD]$ '
+
+LS_COLORS='rs=0:di=01;34:ln=01;36:ex=01;32:so=01;35:pi=33:bd=01;33:cd=01;33:su=37;41:sg=30;43:tw=30;42:ow=34;42'
+export LS_COLORS
+alias ls='ls --color=auto'
