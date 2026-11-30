@@ -6,9 +6,13 @@
 
 /* PrismOS open() flags: the eight the kernel understands are its own O_*
  * values (sys/kern/src/fs/vfs.rs), not Linux's octal encodings; the
- * kernel refuses unknown bits (-EINVAL, user/fd.rs), so the rest of the
- * POSIX names below are reference constants for generic library code --
- * an open() carrying one answers EINVAL, honestly. */
+ * kernel refuses unknown bits (-EINVAL, user/fd.rs), so the POSIX names
+ * below that it does not honour are reference constants for generic
+ * library code -- an open() carrying one answers EINVAL, honestly.
+ * Phase 4.4 (GNU find: gnulib's fts opens every directory with several of
+ * them) taught the kernel five more: O_NOFOLLOW and O_PATH (= O_SEARCH,
+ * O_EXEC) are honoured, O_NOCTTY / O_LARGEFILE / O_NOATIME are accepted
+ * and ignored (sys/kern/src/user/open_flags_core.rs). */
 
 #define O_RDONLY   01
 #define O_WRONLY   02
@@ -26,15 +30,20 @@
 /* The kernel's own: ENOTDIR unless the path is a directory. */
 #define O_DIRECTORY  0x2000
 
-/* Reference constants (refused by the kernel if actually passed). */
+/* Accepted by the kernel (phase 4.4): O_NOFOLLOW and O_PATH are honoured
+ * (ELOOP on a final symlink; a path-only description), the other three are
+ * no-ops -- opening a terminal never claims it here, offsets are 64-bit,
+ * there is no atime to spare. */
 #define O_NOCTTY      0x100
-#define O_SYNC        0x200
-#define O_ASYNC       0x400
-#define O_DIRECT      0x800
 #define O_LARGEFILE  0x1000
 #define O_NOFOLLOW   0x4000
 #define O_NOATIME    0x8000
 #define O_PATH      0x10000
+
+/* Reference constants (refused by the kernel if actually passed). */
+#define O_SYNC        0x200
+#define O_ASYNC       0x400
+#define O_DIRECT      0x800
 #define O_TMPFILE   0x20000
 #define O_DSYNC     0x40000
 #define O_RSYNC     O_SYNC

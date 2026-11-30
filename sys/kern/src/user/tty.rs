@@ -100,6 +100,9 @@ struct Tty {
     raw: VecDeque<u8>,
     /// The foreground process group (TIOCSPGRP): who a ^C is for.
     fg: AtomicU64,
+    /// The size TIOCSWINSZ stored (user/winsize_core.rs `pack`); 0 = none,
+    /// TIOCGWINSZ then reports the console's own text grid.
+    winsz: AtomicU64,
     /// The process parked in a read of this tty, if any (the ^C fallback
     /// when nobody claimed the foreground).
     reader: AtomicU64,
@@ -132,6 +135,7 @@ impl Tty {
             lines: VecDeque::new(),
             raw: VecDeque::new(),
             fg: AtomicU64::new(0),
+            winsz: AtomicU64::new(0),
             reader: AtomicU64::new(0),
             echo_utf8: Vec::new(),
             echo_width: 1,
@@ -652,6 +656,23 @@ pub fn set_termios(which: Term, bytes: &[u8; TERMIOS_LEN]) {
     }
     // SAFETY: as cli_save.
     unsafe { crate::arch::io::restore_flags(flags) };
+}
+
+/// The size TIOCGWINSZ reports for `which`: what TIOCSWINSZ stored, else
+/// the text grid below (user/winsize_core.rs).
+pub fn winsize(which: Term) -> crate::user::winsize_core::Winsize {
+    let (cols, rows) = text_dims(which);
+    // SAFETY: atomic load of a static.
+    let stored = unsafe { tty_of(which).winsz.load(Ordering::Relaxed) };
+    crate::user::winsize_core::resolve(stored, cols, rows)
+}
+
+/// TIOCSWINSZ: remember a size for `which` (all zeros = forget it).
+/// Deviation: Linux also sends SIGWINCH to the foreground group when the
+/// size changes; the kernel has no group-signal path for that yet.
+pub fn set_winsize(which: Term, ws: crate::user::winsize_core::Winsize) {
+    // SAFETY: atomic store on a static.
+    unsafe { tty_of(which).winsz.store(crate::user::winsize_core::pack(ws), Ordering::Relaxed) };
 }
 
 /// Text grid of a terminal (TIOCGWINSZ): the framebuffer's own geometry,

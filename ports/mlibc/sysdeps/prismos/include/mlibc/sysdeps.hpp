@@ -79,6 +79,7 @@ struct PrismOSSysdepTags :
         ReadEntries,
         Tcgetattr,
         Tcgetwinsize,
+        Tcsetwinsize,
         Ttyname,
         SetUid,
         SetEuid,
@@ -141,6 +142,7 @@ struct PrismOSSysdepTags :
         Statfs,
         Statvfs,
         SetHostname,
+        GetHostname,
         SetItimer,
         GetItimer,
 

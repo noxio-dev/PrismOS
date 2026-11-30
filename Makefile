@@ -853,6 +853,23 @@ threadtest:
 	rustc --edition 2021 --test tests/thread_host.rs -o $(B)/thread_host
 	$(B)/thread_host --test-threads=1
 
+# Host-side tests of the open(2) flags gnulib's fts needs (O_PATH / O_SEARCH,
+# O_NOFOLLOW, the no-op O_NOCTTY...) against the real VFS on a tmpfs (phase
+# 4.4: GNU find died on EINVAL without them; no QEMU needed).
+.PHONY: openflagstest
+openflagstest:
+	mkdir -p $(B)
+	rustc --edition 2021 --test tests/open_flags_host.rs -o $(B)/open_flags_host
+	$(B)/open_flags_host --test-threads=1
+
+# Host-side tests of the terminal window size logic behind TIOCGWINSZ /
+# TIOCSWINSZ (phase 4.4: bash's tcsetwinsize; no QEMU needed).
+.PHONY: winsizetest
+winsizetest:
+	mkdir -p $(B)
+	rustc --edition 2021 --test tests/winsize_host.rs -o $(B)/winsize_host
+	$(B)/winsize_host --test-threads=1
+
 # Host-side tests of the DRM/KMS ABI and driver (no QEMU needed).
 .PHONY: drmtest
 drmtest:
