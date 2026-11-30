@@ -73,6 +73,8 @@ enum {                                  /* prismos/syscall.h */
         P_GETPPID = 49, P_GETUID = 50, P_GETGID = 51, P_UNAME = 35,
         P_MKDIR = 31, P_RMDIR = 32, P_LINK = 34, P_SYMLINK = 46,
         P_READLINK = 47, P_CHMOD = 64, P_FCHMOD = 65, P_UTIMENSAT = 68,
+        P_GETPGID = 61, P_GETEUID = 76, P_GETEGID = 77,
+        P_GETRESUID = 82, P_GETRESGID = 83, P_GETGROUPS = 84,
 };
 
 struct prism_fb_info {                  /* prism_raw.h, packed the same */
@@ -436,6 +438,16 @@ static void serve_entry(struct user_regs_struct *r) {
         case P_GETPPID:    r->orig_rax = 110; break;   /* getppid() */
         case P_GETUID:     r->orig_rax = 102; break;   /* getuid() */
         case P_GETGID:     r->orig_rax = 104; break;   /* getgid() */
+        /* the identity family bash asks for at start-up (uidget(): the
+         * real / effective / saved triple).  The host's ids are not the
+         * guest's, but the shapes are the same, which is all the shell
+         * reads here. */
+        case P_GETEUID:    r->orig_rax = 107; break;   /* geteuid() */
+        case P_GETEGID:    r->orig_rax = 108; break;   /* getegid() */
+        case P_GETRESUID:  r->orig_rax = 118; break;   /* getresuid() */
+        case P_GETRESGID:  r->orig_rax = 120; break;   /* getresgid() */
+        case P_GETGROUPS:  r->orig_rax = 115; break;   /* getgroups() */
+        case P_GETPGID:    r->orig_rax = 121; break;   /* getpgid(pid) */
         /* the stat pair (and lstat): the x86-64 Linux struct stat is what
          * the kernel fills and the ABI's abi-bits/stat.h asserts */
         case P_STAT:       r->orig_rax = 4;   break;   /* stat(path, buf) */

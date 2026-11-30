@@ -103,6 +103,7 @@ Phase 5 — self-hosting
 - [ ] Phase 5.6 — full bootstrap: PrismOS builds PrismOS, with a test comparing the produced binaries
 
 Beyond (nice to have)
+- [x] bash 5.3 (`ports/bash`): readline and bash's bundled termcap welded into one static PIE, `/usr/bin/bash` + `/etc/termcap` in the image; the port also filled mlibc's `getresuid` / `getresgid` / `gethostname` gaps; `make bashtest` is the host-side proof, the QEMU scenario runs a bash script in the session
 - [ ] hidden kernel prerequisites that the phases above keep running into: file-backed `MAP_SHARED` with a page cache, `epoll`, move them before 4.2 / 5.2 when they block
   - [x] no more 4 MiB executable cap: the ELF loader keeps only the first 64 KiB of a program (headers, `PT_INTERP`) and streams each `PT_LOAD` segment from the file in 64 KiB steps (`Vfs::file_ref` / `read_ref`), so the file size is bounded by the 64 MiB image span only.  Not yet: mapping segments straight from the file (needs file-backed `mmap` and a page cache), a bigger `MAX_IMAGE_SPAN`
   - [x] `epoll` (syscalls 109-111): `epoll_create1` / `epoll_ctl` / `epoll_wait`, level / `EPOLLET` / `EPOLLONESHOT`, nesting, on top of the `poll` readiness probe; `user/fd/epoll.rs` over the host-tested `user/epoll_core.rs` (`make epolltest`, `/usr/bin/epolltest`).  Not yet: `epoll_pwait` with a signal mask, `signalfd` / `eventfd` / `timerfd` to feed it, true edge detection between waits

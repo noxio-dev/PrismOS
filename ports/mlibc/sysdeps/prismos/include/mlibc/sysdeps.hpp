@@ -99,6 +99,8 @@ struct PrismOSSysdepTags :
         GetEuid,
         GetGid,
         GetEgid,
+        GetResuid,
+        GetResgid,
         Umask,
 
         /* the phase 3.3.4 step: sessions and process groups -- what a

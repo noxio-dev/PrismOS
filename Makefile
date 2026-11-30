@@ -86,7 +86,7 @@ EFI_OBJS  := $(patsubst %.c,$B/efi/%.o,$(COMMON_SRCS) boot/loader/ext4.c $(wildc
 
 # ---- default target ----------------------------------------------------
 
-.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest pkgs binutils busybox busyboxtest nano xorg libdrm cxx cxxprep userland
+.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest pkgs binutils busybox busyboxtest nano xorg libdrm cxx cxxprep userland bash bashtest
 all: $B/$(NAME).img
 
 # ---- compile rules -------------------------------------------------------
@@ -221,6 +221,35 @@ $B/userland.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(USERLAND_PORT_FIL
 	@mkdir -p $(@D)
 	sh ports/userland/build.sh
 	@touch $@
+
+# ---- the bash port: GNU bash 5.3, the real shell ------------------------------
+# ports/bash cross-builds bash 5.3 for x86_64-prismos -- readline and
+# GNU termcap are part of bash's own tree and are welded in, one static
+# PIE under the kernel's 4 MiB whole-file read.  Bash's start-up found
+# three mlibc gaps (getresuid / getresgid / gethostname), so the port
+# grew them in ports/mlibc rather than patching bash.  The image gets
+# /usr/bin/bash and a /etc/termcap entry generated from ports/nano/
+# prism.src by the host tic's -C mode (bash's bundled termcap reads the
+# termcap database; readline's line editor needs it).  /usr/bin/sh stays
+# BusyBox's ash on purpose: the scripts and the boot tests keep the shell
+# they were written against, and `bash` is there when you want it.
+#
+#   make bash         build/bash-out/{bash,termcap}, verified + smoked
+#   make bashtest     the host-side proof: the cross bash under prism_emu
+#                     against the host's own bash, text for text
+#   make root         installs the shell into /usr/bin and the termcap
+#                     into /etc below
+
+BASH_PORT_FILES := $(shell find ports/bash -type f | sort)
+
+bash: $B/bash.stamp
+$B/bash.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(BASH_PORT_FILES)
+	@mkdir -p $(@D)
+	sh ports/bash/build.sh
+	@touch $@
+
+bashtest: $B/bash.stamp
+	$(PYTHON) tests/bash_test.py $B/bash-out/bash
 
 # ---- phase 3.4: BusyBox and a userspace shell ------------------------------
 # ports/busybox cross-builds busybox 1.37.0 (the committed minimal config:
@@ -520,7 +549,7 @@ $B/root.wad: FORCE
 FORCE:
 
 $B/root.stamp: $B/kernel $(wildcard boot/lua/*.lua) $(wildcard boot/conf/*) \
-	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp $B/cxx.stamp $B/userland.stamp \
+	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp $B/cxx.stamp $B/userland.stamp $B/bash.stamp \
 	$(DOOM_WAD) $B/root.wad $(ROOTFS_FILES)
 	rm -rf $B/root
 	mkdir -p $B/root/boot/lua $B/root/boot/defaults $B/root/boot/kernel \
@@ -589,6 +618,11 @@ $B/root.stamp: $B/kernel $(wildcard boot/lua/*.lua) $(wildcard boot/conf/*) \
 	cp $B/nano-out/libncursesw.so.6 $B/root/usr/lib/libncursesw.so.6
 	mkdir -p $B/root/usr/share/terminfo/p
 	cp $B/nano-out/terminfo/p/prism $B/root/usr/share/terminfo/p/prism
+	# The bash port: the real shell in /usr/bin/bash (the login shell
+	# stays ash, /usr/bin/sh), and the termcap database its bundled
+	# readline / termcap link reads for the prism console.
+	cp $B/bash-out/bash $B/root/usr/bin/bash
+	cp $B/bash-out/termcap $B/root/etc/termcap
 	# doom: the game lands in /usr/bin through pkg/doom's manifest; its
 	# data does not ride in the package -- the shareware IWAD is the
 	# user's to supply (see DOOM_WAD above).  The port chdir()s to the

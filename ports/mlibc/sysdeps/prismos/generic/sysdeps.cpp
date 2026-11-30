@@ -1059,6 +1059,20 @@ gid_t Sysdeps<GetEgid>::operator()() {
         return static_cast<gid_t>(sys(PRISM_SYS_GETEGID));
 }
 
+int Sysdeps<GetResuid>::operator()(uid_t *ruid, uid_t *euid, uid_t *suid) {
+        auto ret = sys(PRISM_SYS_GETRESUID, ruid, euid, suid);
+        if(int e = sc_error(ret); e)
+                return e;
+        return 0;
+}
+
+int Sysdeps<GetResgid>::operator()(gid_t *rgid, gid_t *egid, gid_t *sgid) {
+        auto ret = sys(PRISM_SYS_GETRESGID, rgid, egid, sgid);
+        if(int e = sc_error(ret); e)
+                return e;
+        return 0;
+}
+
 int Sysdeps<GetGroups>::operator()(size_t size, gid_t *list, int *ret) {
         /* Phase 3.5: the kernel's supplementary group list (syscall 84). */
         auto r = sys(PRISM_SYS_GETGROUPS, size, list);
