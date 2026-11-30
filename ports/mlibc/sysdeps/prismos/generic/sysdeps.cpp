@@ -479,6 +479,15 @@ int Sysdeps<Tcgetwinsize>::operator()(int fd, struct winsize *winsz) {
         return 0;
 }
 
+int Sysdeps<Tcsetwinsize>::operator()(int fd, const struct winsize *winsz) {
+        /* Phase 4.4 (bash / readline): the kernel's TIOCSWINSZ stores the
+         * size on the terminal, TIOCGWINSZ reads it back. */
+        auto ret = sys(PRISM_SYS_IOCTL, fd, TIOCSWINSZ, winsz);
+        if(int e = sc_error(ret); e)
+                return e;
+        return 0;
+}
+
 int Sysdeps<Tcsetattr>::operator()(int fd, int opts, const struct termios *attr) {
         /* TCSANOW / TCSADRAIN / TCSAFLUSH -- the drain and flush halves
          * are the kernel's TCSETSW / TCSETSF (the output queue never runs
@@ -1004,6 +1013,21 @@ int Sysdeps<Uname>::operator()(struct utsname *buf) {
         auto ret = sys(PRISM_SYS_UNAME, buf);
         if(int e = sc_error(ret); e)
                 return e;
+        return 0;
+}
+
+int Sysdeps<GetHostname>::operator()(char *buffer, size_t bufsize) {
+        /* Phase 4.4 (bash): the node name is uname's, set by sethostname or
+         * the kernel command line's hostname=.  Like glibc: ENAMETOOLONG
+         * when it does not fit with its NUL. */
+        struct utsname u;
+        auto ret = sys(PRISM_SYS_UNAME, &u);
+        if(int e = sc_error(ret); e)
+                return e;
+        size_t n = strlen(u.nodename);
+        if(n >= bufsize)
+                return ENAMETOOLONG;
+        memcpy(buffer, u.nodename, n + 1);
         return 0;
 }
 

@@ -81,10 +81,12 @@ use crate::fs::devfs::{
     DEV_URANDOM, DEV_ZERO, N_EVENT_NODES, N_VT_NODES,
 };
 use crate::fs::vfs::{
-    DirEntry, FsError, FileType, O_APPEND, O_CLOEXEC, O_CREATE, O_DIRECTORY, O_EXCL, O_NONBLOCK, O_READ,
-    O_TRUNC, O_WRITE, Opened, Whence,
+    DirEntry, FsError, FileType, O_APPEND, O_CLOEXEC, O_CREATE, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_NONBLOCK,
+    O_PATH, O_READ, O_TRUNC, O_WRITE, Opened, Whence,
 };
 use crate::mem::vmm::AddressSpace;
+use crate::user::open_flags_core;
+use crate::user::winsize_core;
 use crate::user::process;
 use crate::user::signal;
 use crate::user::tty;
@@ -1091,14 +1093,27 @@ pub fn sys_open(path_p: u64, flags: u64) -> i64 {
 /// `openat(dirfd, path, flags)` (syscall 130): `open` with a relative path
 /// resolved against `dirfd` (see fd/at.rs).
 pub fn sys_openat(dirfd: u64, path_p: u64, flags: u64) -> i64 {
-    const KNOWN: u32 =
-        O_READ | O_WRITE | O_CREATE | O_TRUNC | O_APPEND | O_EXCL | O_NONBLOCK | O_CLOEXEC | O_DIRECTORY;
-    if flags & !(KNOWN as u64) != 0 {
-        return -EINVAL; // unknown bits: refuse rather than guess
-    }
-    let asked = flags as u32 & KNOWN;
+    const KNOWN: u32 = O_READ
+        | O_WRITE
+        | O_CREATE
+        | O_TRUNC
+        | O_APPEND
+        | O_EXCL
+        | O_NONBLOCK
+        | O_CLOEXEC
+        | O_DIRECTORY
+        | O_NOFOLLOW
+        | O_PATH;
+    // The no-op POSIX names (O_NOCTTY, O_LARGEFILE, O_NOATIME) are dropped,
+    // unknown bits are refused rather than guessed (user/open_flags_core.rs).
+    let asked = match open_flags_core::intake(flags, KNOWN) {
+        Ok(i) => i.bits,
+        Err(e) => return e,
+    };
     let cloexec = asked & O_CLOEXEC != 0;
-    let flagbits = asked & !O_CLOEXEC; // description-level flags only
+    // Description-level flags only.  An O_PATH description keeps no access
+    // mode (Linux ignores it there), so read / write answer EBADF.
+    let flagbits = if asked & O_PATH != 0 { asked & (O_PATH | O_DIRECTORY | O_NOFOLLOW) } else { asked & !O_CLOEXEC };
     let abs = match at::user_path_at(dirfd, path_p) {
         Ok(p) => p,
         Err(e) => return e,
@@ -1684,6 +1699,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> i64 {
     const TIOCGPGRP: u64 = 0x540F;
     const TIOCSPGRP: u64 = 0x5410;
     const TIOCGWINSZ: u64 = 0x5413;
+    const TIOCSWINSZ: u64 = 0x5414;
     // A socket answers FIONREAD / FIONBIO (user/fd/unix.rs).
     if let Some(d) = process::current().and_then(|c| c.fds.get(fd as usize)) {
         if let Kind::Unix(s) = &d.kind {
@@ -1804,22 +1820,22 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> i64 {
             // struct winsize { u16 row, col, xpixel, ypixel; } -- the
             // text grid is the console's own geometry; the pixel pair is
             // not tracked separately (0, like many terminals report).
-            let (cols, rows) = tty::text_dims(which);
-            let ws: [u8; 8] = [
-                (rows & 0xFFFF) as u8,
-                (rows >> 8) as u8,
-                (cols & 0xFFFF) as u8,
-                (cols >> 8) as u8,
-                0,
-                0,
-                0,
-                0,
-            ];
+            let ws = winsize_core::to_bytes(tty::winsize(which));
             if arg == 0 || copy_out(arg, 0, &ws) {
                 0
             } else {
                 -EFAULT
             }
+        }
+        TIOCSWINSZ => {
+            // struct winsize in; stored per terminal and read back by
+            // TIOCGWINSZ (bash's tcsetwinsize).  No SIGWINCH yet.
+            let mut b = [0u8; 8];
+            if arg == 0 || !copy_in(arg, 0, &mut b) {
+                return -EFAULT;
+            }
+            tty::set_winsize(which, winsize_core::from_bytes(b));
+            0
         }
         r if crate::user::vt::is_vt_request(r) && matches!(which, tty::Term::Console) => {
             crate::user::vt::ioctl(vtn, r, arg)

@@ -463,6 +463,17 @@ pub const O_CLOEXEC: u32 = 128;
 /// ENOTDIR unless the path is a directory.  A request-time check -- never
 /// stored on the description.
 pub const O_DIRECTORY: u32 = 0x2000;
+/// O_NOFOLLOW (0x4000, abi-bits/fcntl.h's value): a final symlink is not
+/// followed -- ELOOP (phase 4.4; gnulib's `fts` opens directories with it).
+/// A request-time check, never stored on the VFS description.
+pub const O_NOFOLLOW: u32 = 0x4000;
+/// O_PATH (0x10000, abi-bits/fcntl.h's; O_SEARCH and O_EXEC are the same
+/// bit): a path-only description.  Like Linux every other flag but
+/// O_DIRECTORY / O_NOFOLLOW is ignored and no permission on the file itself
+/// is checked (only search permission on the way there).  Deviation: the VFS
+/// slot is stored read-only, so it is the descriptor layer (no O_READ on its
+/// description) that turns read / write into EBADF.
+pub const O_PATH: u32 = 0x10000;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Whence {
@@ -1157,18 +1168,23 @@ impl Vfs {
     /// offset) and its permissions are whatever was asked for.
     pub fn open_desc(&mut self, path: &str, flags: u32) -> FsResult<Opened> {
         Self::check_len(path)?;
-        if flags & (O_READ | O_WRITE) == 0 {
+        let path_only = flags & O_PATH != 0;
+        if !path_only && flags & (O_READ | O_WRITE) == 0 {
             return Err(FsError::Invalid);
         }
+        // O_PATH: everything but O_DIRECTORY / O_NOFOLLOW is ignored (Linux).
+        let flags = if path_only { flags & (O_PATH | O_DIRECTORY | O_NOFOLLOW) } else { flags };
         // Linux: O_DIRECTORY | O_CREAT is EINVAL.
         if flags & O_DIRECTORY != 0 && flags & O_CREATE != 0 {
             return Err(FsError::Invalid);
         }
         let want_dir = flags & O_DIRECTORY != 0;
-        let flags = flags & !O_DIRECTORY; // a request-time check, not stored
+        let nofollow = flags & O_NOFOLLOW != 0;
+        // Request-time checks, not stored; an O_PATH slot is stored read-only.
+        let flags = if path_only { O_READ } else { flags & !(O_DIRECTORY | O_NOFOLLOW) };
         let p = normalize("/", path);
         let mut created = false;
-        let (mi, ino) = match self.walk(&p, true) {
+        let (mi, ino) = match self.walk(&p, !nofollow) {
             Ok(r) => {
                 if flags & O_CREATE != 0 && flags & O_EXCL != 0 {
                     return Err(FsError::Exists);
@@ -1191,9 +1207,16 @@ impl Vfs {
         if want_dir && st.ftype != FileType::Dir {
             return Err(FsError::NotDir);
         }
+        // O_NOFOLLOW: a final symlink is ELOOP (after the O_DIRECTORY check,
+        // which Linux answers ENOTDIR first).  With O_PATH the link itself
+        // is what gets opened.
+        if nofollow && !path_only && st.ftype == FileType::Symlink {
+            return Err(FsError::Loop);
+        }
         // The mode bits against the effective ids (a file we just created
-        // is ours by construction, whatever its mode says).
-        if !created {
+        // is ours by construction, whatever its mode says).  O_PATH asks for
+        // nothing of the file itself: only the walk's search permission.
+        if !created && !path_only {
             let who = cred();
             if who.euid != 0 {
                 let mut want = 0;
@@ -1220,7 +1243,7 @@ impl Vfs {
         if flags & O_WRITE != 0 && self.mounts[mi].fs.read_only() {
             return Err(FsError::ReadOnly);
         }
-        if !is_dir && st.ftype != FileType::Regular {
+        if !is_dir && st.ftype != FileType::Regular && !(path_only && st.ftype == FileType::Symlink) {
             return Err(FsError::Invalid);
         }
         if flags & O_TRUNC != 0 && flags & O_WRITE != 0 && !is_dir {
