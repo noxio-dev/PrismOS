@@ -6,7 +6,7 @@
 [package]
 name = "infofetch"
 version = "0.1.0"
-description = "a fastfetch like"
+description = "a fastfetch-style system information screen"
 
 [build]
 sources = ["src/main.c"]
@@ -20,9 +20,10 @@ sources = ["src/main.c"]
 path = "/usr/bin/infofetch"
 
 # The program's ABI, checked under disassembly: every syscall it makes and
-# a symbol or two those paths live in (verify.sh's reaches).  The scaffold
-# speaks through printf (syscall 1 at flush time) and the raw uptime clock
-# (3); keep the diet honest as you rewrite main.c.
+# a symbol or two those paths live in (verify.sh's reaches).  infofetch
+# reads /proc files (open 14, read 13, close 15), asks uname (35) and
+# statvfs("/") (statfs 48), the parent's pid for the shell name (getppid 49)
+# and prints through printf (write 1 at flush time).
 [verify]
-syscalls = [1]
+syscalls = [1, 13, 14, 15, 35, 48, 49]
 symbols = ["printf"]
