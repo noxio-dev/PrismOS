@@ -93,6 +93,12 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     let verbose = bi.map_or(false, |b| b.cmdline().split_whitespace().any(|o| o == "-v"));
     VERBOSE.store(verbose, Ordering::Relaxed);
 
+    // `splash` shows the logo instead of the boot text (`-v` wins: someone
+    // asking for the log wants to read it).  The serial line is unaffected.
+    if !verbose && bi.map_or(false, |b| b.cmdline().split_whitespace().any(|o| o == "splash")) {
+        console::splash_begin();
+    }
+
     vprintln!("PrismOS {} (Rust, amd64)", env!("CARGO_PKG_VERSION"));
 
     match bi {
@@ -118,6 +124,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
 
     vprintln!();
 
+    console::splash_progress(8);
     // --- CPU / VM detection -----------------------------------------------
     let cpu = cpu::Cpu::detect();
     let brand = cpu.brand();
@@ -147,6 +154,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         None => vprintln!("Hypervisor: none (bare metal)"),
     }
 
+    console::splash_progress(16);
     // --- Interrupt infrastructure -------------------------------------------
     gdt::init();
     vprintln!(
@@ -187,6 +195,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     intr::register_irq(pic::IRQ_KBD, |_f| kbd::on_irq());
     intr::register_irq(pic::IRQ_MOUSE, |_f| kbd::on_irq12());
 
+    console::splash_progress(26);
     // --- Memory management ----------------------------------------------------
     let Some(bi) = bi else {
         kprintln!("fatal: cannot set up memory management without boot info");
@@ -221,6 +230,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         kprintln!("WARNING: heap init failed (no memory for the region)");
     }
 
+    console::splash_progress(40);
     // --- DRM / KMS on the firmware framebuffer ------------------------------
     // Needs the heap (object tables) and the console's back buffer (the
     // console keeps drawing there while a client owns the screen).
@@ -232,6 +242,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         }
     }
 
+    console::splash_progress(50);
     // --- Ring 3 / processes (phase 2) ---------------------------------------
     // Needs the GDT (selector layout), the heap (process stacks) and the
     // VMM (per-process page tables).
@@ -248,6 +259,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         process::KSTACK_SIZE >> 10
     );
 
+    console::splash_progress(58);
     // --- ACPI / APIC ------------------------------------------------------------
     // Needs the direct map (tables above 4 GiB) so it comes after the VMM.
     if acpi::init(bi) {
@@ -264,6 +276,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     } else {
         vprintln!("ACPI: no usable tables, staying on the 8259.");
     }
+    console::splash_progress(66);
     // --- Clock (phase 3.5.1) -----------------------------------------------------
     // The nanosecond clock: the TSC measured against the HPET (or PIT channel
     // 2), the HPET itself, or the tick count.  It needs the ACPI tables (the
@@ -316,6 +329,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         }
     );
 
+    console::splash_progress(74);
     // --- Keyboard ------------------------------------------------------------
     let ks = kbd::init();
     if ks.present {
@@ -343,6 +357,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         vprintln!("  Console input stays on the serial line.");
     }
 
+    console::splash_progress(80);
     // --- Lift off --------------------------------------------------------------
     intr::sti();
     vprintln!("Enabling interrupts.");
@@ -364,6 +379,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         vprintln!("SMP: single cpu (no AP in the MADT or APIC unavailable).");
     }
 
+    console::splash_progress(86);
     // --- PCI / storage (needs the system tick for command time-outs) ----------
     // Run the init *outside* the macro: its arguments are not evaluated
     // when verbose is off.
@@ -423,6 +439,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         }
     }
 
+    console::splash_progress(94);
     // --- VFS / ext4 (phase 1.4) ---------------------------------------------
     fsys::init();
     vprintln!("Mounting local filesystems:.");
@@ -452,6 +469,8 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     vprintln!("Setting hostname: {}.", hostname());
     let mut init = "/sbin/init";
     let mut rescue = false;
+    // Boot is over: the splash makes way for init (or the rescue shell).
+    console::splash_end();
     for opt in cmdline.split_whitespace() {
         if let Some(v) = opt.strip_prefix("init=") {
             if v == "kshell" || v == "none" {
@@ -493,7 +512,6 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     kprintln!();
     kprintln!("PrismOS/amd64 ({}) (console)", hostname());
     kprintln!();
-    kprintln!("rescue login:");
 
     // Defense in depth: the disk paths may only ever sleep with interrupts
     // on, but a leaked IF=0 here would freeze the shell on its first idle

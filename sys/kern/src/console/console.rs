@@ -5,6 +5,7 @@
 
 use core::fmt;
 use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::boot::{BootInfo, FLAG_FB, FLAG_VGATEXT};
 use crate::console::ansi::{self, Action, Out};
@@ -19,6 +20,10 @@ struct Console {
 
 static mut CONSOLE: Console = Console { vga: None, fb: None };
 
+/// True while the boot splash owns the screen: text still goes to the serial
+/// line (and the kernel log) but not to the display.
+static SPLASH: AtomicBool = AtomicBool::new(false);
+
 impl fmt::Write for Console {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         for ch in s.chars() {
@@ -29,6 +34,9 @@ impl fmt::Write for Console {
             let mut buf = [0u8; 4];
             for &b in ch.encode_utf8(&mut buf).as_bytes() {
                 serial::write_byte(b);
+            }
+            if SPLASH.load(Ordering::Relaxed) {
+                continue;
             }
             if let Some(v) = self.vga.as_mut() {
                 v.put_char(ch);
@@ -77,6 +85,8 @@ static PRINT_LOCK: crate::lib::spin::SpinLock<()> = crate::lib::spin::SpinLock::
 /// Call only on a path that never resumes the interrupted code.
 pub unsafe fn break_print_lock() {
     PRINT_LOCK.force_unlock();
+    // A crash report must be readable: take the splash off first.
+    splash_end();
 }
 
 pub fn _print(args: fmt::Arguments) {
@@ -95,8 +105,10 @@ pub fn _print(args: fmt::Arguments) {
     let c = unsafe { &mut *addr_of_mut!(CONSOLE) };
     let _ = c.write_str(buf.as_str());
     // One copy to the screen per print call, not one per character.
-    if let Some(f) = c.fb.as_mut() {
-        f.flush();
+    if !SPLASH.load(Ordering::Relaxed) {
+        if let Some(f) = c.fb.as_mut() {
+            f.flush();
+        }
     }
     // Tee into the ring while the boot log plays (before the shell starts).
     if crate::lib::klog::boot_capturing() {
@@ -521,4 +533,51 @@ pub fn with_surface<R>(f: impl FnOnce(&mut crate::console::gfx::Surface) -> R) -
     let r = f(fbc.surface());
     fbc.flush();
     Some(r)
+}
+
+/// Show the boot splash (`splash` kernel option) and keep the text console
+/// off the screen until `splash_end`.  Needs a framebuffer: returns false
+/// (and changes nothing) on a VGA text boot.
+pub fn splash_begin() -> bool {
+    let _guard = crate::arch::io::IrqGuard::new();
+    // SAFETY: single CPU with IRQs masked, so no print can interleave.
+    let c = unsafe { &mut *addr_of_mut!(CONSOLE) };
+    let Some(f) = c.fb.as_mut() else { return false };
+    f.hide_cursor();
+    crate::console::splash::draw(f.surface());
+    crate::console::splash::bar(f.surface(), 0);
+    f.surface().present();
+    SPLASH.store(true, Ordering::Relaxed);
+    true
+}
+
+/// Move the splash's loading bar to `pct` percent (0..=100).  No-op when no
+/// splash is showing.
+pub fn splash_progress(pct: u32) {
+    if !SPLASH.load(Ordering::Relaxed) {
+        return;
+    }
+    let _guard = crate::arch::io::IrqGuard::new();
+    // SAFETY: single CPU with IRQs masked, so no print can interleave.
+    let c = unsafe { &mut *addr_of_mut!(CONSOLE) };
+    if let Some(f) = c.fb.as_mut() {
+        crate::console::splash::bar(f.surface(), pct);
+        f.surface().present();
+    }
+}
+
+/// Take the splash off and give the screen back to the text console (blank,
+/// cursor home).  Does nothing when no splash is showing.  Takes no lock, so
+/// the panic handler can call it.
+pub fn splash_end() {
+    if !SPLASH.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: called with IRQs masked or from a path that never resumes.
+    let c = unsafe { &mut *addr_of_mut!(CONSOLE) };
+    if let Some(f) = c.fb.as_mut() {
+        f.show_cursor();
+        f.clear();
+        f.flush();
+    }
 }

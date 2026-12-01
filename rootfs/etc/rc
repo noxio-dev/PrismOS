@@ -38,18 +38,11 @@ done
 
 printf '%b\n' "${BOLD}${GREEN}PrismOS${RESET}: startup complete"
 
+clear
+
 if [ -x /etc/keyboard-setup ]; then
     /etc/keyboard-setup
+    clear
 else
     printf '%b\n' "[${RED}Error${RESET}] Cannot run /etc/keyboard-setup"
 fi
-
-printf '\n'
-printf '%b\n\n' "${BOLD}${MAGENTA}Welcome to PrismOS!${RESET}"
-
-printf '%b' "${LIGHT_CYAN}The whole operating system is fully written from scratch in "
-printf '%b\n' "${BOLD}${BLUE}C/Rust${RESET}"
-
-printf '%b\n\n' "${LIGHT_YELLOW}And it can run some things like Busybox or small programs.${RESET}"
-
-printf '%b\n\n' "${BOLD}${LIGHT_GREEN}Enjoy!${RESET}"
