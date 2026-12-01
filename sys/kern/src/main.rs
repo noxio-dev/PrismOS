@@ -15,9 +15,11 @@
 //   -> keyboard (i8042) -> sti -> PCI/AHCI -> VFS (ext4 on the first
 //   volume found) -> shell
 //
-// The boot output doubles as a bring-up check, but it is only shown when
-// the loader's command line contains `-v` (verbose).  Errors and warnings
-// are always printed.
+// The boot log is rc(8)-flavoured ("Starting init: ...", "Mounting local
+// filesystems:.", FreeBSD-style "WARNING:" lines for the failures) and
+// doubles as a bring-up check, but it is only shown when the loader's
+// command line contains `-v` (verbose).  Errors and warnings are always
+// printed.
 
 #![no_std]
 #![no_main]
@@ -91,29 +93,27 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     let verbose = bi.map_or(false, |b| b.cmdline().split_whitespace().any(|o| o == "-v"));
     VERBOSE.store(verbose, Ordering::Relaxed);
 
-    vprintln!("Hello, world!");
-    vprintln!();
-    vprintln!("PrismOS kernel {} (Rust, x86_64)", env!("CARGO_PKG_VERSION"));
+    vprintln!("PrismOS {} (Rust, amd64)", env!("CARGO_PKG_VERSION"));
 
     match bi {
         Some(bi) => {
-            vprintln!("firmware : {}", bi.firmware_name());
-            vprintln!("memory   : {} MiB usable", bi.usable_bytes() >> 20);
+            vprintln!("Firmware: {}.", bi.firmware_name());
+            vprintln!("Real memory: {} MiB usable.", bi.usable_bytes() >> 20);
             vprintln!(
-                "kernel   : {} KiB at phys {:#x}, virt {:#x}",
+                "Kernel: {} KiB at phys {:#x}, virt {:#x}.",
                 bi.kernel_size >> 10,
                 bi.kernel_phys,
                 bi.kernel_virt
             );
             if bi.flags & boot::FLAG_FB != 0 {
-                vprintln!("display  : {}x{} framebuffer", bi.fb.width, bi.fb.height);
+                vprintln!("Display: {}x{} framebuffer.", bi.fb.width, bi.fb.height);
             } else {
-                vprintln!("display  : VGA text 80x25");
+                vprintln!("Display: VGA text 80x25.");
             }
-            vprintln!("modules  : {}", bi.modules().len());
-            vprintln!("cmdline  : \"{}\"", bi.cmdline());
+            vprintln!("Modules: {}.", bi.modules().len());
+            vprintln!("Command line: \"{}\".", bi.cmdline());
         }
-        None => kprintln!("warning: no valid boot info from the loader"),
+        None => kprintln!("WARNING: no valid boot info from the loader"),
     }
 
     vprintln!();
@@ -121,41 +121,46 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     // --- CPU / VM detection -----------------------------------------------
     let cpu = cpu::Cpu::detect();
     let brand = cpu.brand();
-    vprintln!("cpu      : {}", if brand.is_empty() { "unknown" } else { brand });
+    vprintln!("CPU: {}", if brand.is_empty() { "unknown" } else { brand });
     vprintln!(
-        "vendor   : {}, family {} model {} stepping {}",
+        "  Origin=\"{}\"  Family {}  Model {}  Stepping {}",
         cpu.vendor(),
         cpu.family(),
         cpu.model(),
         cpu.stepping()
     );
     let mut feats = [0u8; 256];
-    vprintln!("features : {}", cpu.features_into(&mut feats));
+    vprintln!("  Features={}", cpu.features_into(&mut feats));
 
     match vm::detect() {
         Some(v) => {
             vprintln!(
-                "machine  : {} (sig \"{}\", hv max leaf {:#x})",
+                "Hypervisor: {} (sig \"{}\", hv max leaf {:#x})",
                 v.name(),
                 v.signature_str(),
                 v.max_leaf
             );
             if let Some(pv) = v.kvm_features() {
-                vprintln!("kvm      : paravirt features {:#010x}", pv);
+                vprintln!("  KVM paravirt features: {:#010x}", pv);
             }
         }
-        None => vprintln!("machine  : bare metal"),
+        None => vprintln!("Hypervisor: none (bare metal)"),
     }
 
     // --- Interrupt infrastructure -------------------------------------------
     gdt::init();
-    vprintln!("gdt/tss  : loaded (code {:#x}, data {:#x}, tss {:#x})", gdt::KERNEL_CS, gdt::KERNEL_DS, gdt::TSS_SEL);
+    vprintln!(
+        "Loading GDT: code {:#x}, data {:#x}, tss {:#x}.",
+        gdt::KERNEL_CS,
+        gdt::KERNEL_DS,
+        gdt::TSS_SEL
+    );
     idt::init();
-    vprintln!("idt      : 256 gates, exceptions 0..20 + irqs 0x20..0x2f");
+    vprintln!("Installing IDT: 256 gates, exceptions 0..20 + irqs 0x20..0x2f.");
     pic::init();
-    vprintln!("pic      : 8259 remapped to 0x20..0x2f, all lines masked");
+    vprintln!("Remapping PIC: 8259 to 0x20..0x2f, all lines masked.");
     pit::init();
-    vprintln!("pit      : channel 0 at {} Hz", pit::HZ);
+    vprintln!("Programming PIT: channel 0 at {} Hz.", pit::HZ);
 
     // --- Device IRQs (registered now, unmasked at the end) ------------------
     serial::init();
@@ -164,7 +169,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     // lines is decided after the ACPI/APIC probe (unmasking on the 8259 and
     // then switching leaves a stale INTR request behind).
     vprintln!(
-        "serial   : COM1 115200 8n1, rx on irq{}{}",
+        "Attaching serial: COM1 115200 8n1, rx on irq{}{}.",
         pic::IRQ_COM1,
         if serial::present() { "" } else { " (no UART detected)" }
     );
@@ -189,7 +194,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     };
     let ps = pmm::init(bi);
     vprintln!(
-        "pmm      : {} MiB in {} pages ({} free), bitmap ok",
+        "Probing physical memory: {} MiB in {} pages ({} free), bitmap ok.",
         (ps.top - ps.base) >> 20,
         ps.total_pages,
         ps.free_pages.load(core::sync::atomic::Ordering::Relaxed)
@@ -197,23 +202,23 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
 
     if vmm::init(bi) {
         vprintln!(
-            "vmm      : own pml4 active, direct map at {:#x}, kernel W^X",
+            "Activating page tables: own pml4, direct map at {:#x}, kernel W^X.",
             vmm::DIRECT_MAP_BASE
         );
     } else {
-        kprintln!("vmm      : table build failed -- running on loader tables");
+        kprintln!("WARNING: vmm table build failed -- running on loader tables");
     }
     if console::enable_backbuffer() {
-        vprintln!("display  : back buffer active, text and graphics are double-buffered");
+        vprintln!("Enabling back buffer: text and graphics are double-buffered.");
     }
     if heap::init() {
         vprintln!(
-            "heap     : {} KiB at {:#x} (buddy 4 KiB..4 MiB + slab 32..1024)",
+            "Setting up kernel heap: {} KiB at {:#x} (buddy 4 KiB..4 MiB + slab 32..1024).",
             heap::size() >> 10,
             vmm::HEAP_BASE
         );
     } else {
-        kprintln!("heap     : init failed (no memory for the region)");
+        kprintln!("WARNING: heap init failed (no memory for the region)");
     }
 
     // --- DRM / KMS on the firmware framebuffer ------------------------------
@@ -221,9 +226,9 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     // console keeps drawing there while a client owns the screen).
     if bi.flags & boot::FLAG_FB != 0 && console::is_buffered() {
         if drm::init(bi.fb) {
-            vprintln!("drm      : prismfb, {}x{} -> /dev/dri/card0", bi.fb.width, bi.fb.height);
+            vprintln!("Starting prismfb: {}x{} -> /dev/dri/card0.", bi.fb.width, bi.fb.height);
         } else {
-            vprintln!("drm      : framebuffer not drivable (need 32 bpp), no /dev/dri/card0");
+            vprintln!("prismfb: framebuffer not drivable (need 32 bpp), no /dev/dri/card0.");
         }
     }
 
@@ -232,14 +237,14 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     // VMM (per-process page tables).
     let ui = user::usermode::init();
     vprintln!(
-        "user     : syscall/sysret ready, SMEP {} SMAP {} UMIP {}",
+        "Enabling ring 3: syscall/sysret ready, SMEP {} SMAP {} UMIP {}.",
         yn(ui.smep),
         yn(ui.smap),
         yn(ui.umip)
     );
     process::init();
     vprintln!(
-        "proc     : pcb + {} KiB kernel stacks per process, preemptive priority scheduler",
+        "Starting process table: pcb + {} KiB kernel stacks per process, preemptive priority scheduler.",
         process::KSTACK_SIZE >> 10
     );
 
@@ -248,7 +253,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     if acpi::init(bi) {
         let a = acpi::info().unwrap();
         vprintln!(
-            "acpi     : rev {} ({}), {} tables, {} cpu(s), {} ioapic(s), hpet {}",
+            "Enumerating ACPI: rev {} ({}), {} tables, {} cpu(s), {} ioapic(s), hpet {}.",
             a.rsdp_rev,
             if a.xsdt { "XSDT" } else { "RSDT" },
             a.n_tables,
@@ -257,7 +262,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
             if a.hpet { "yes" } else { "no" }
         );
     } else {
-        vprintln!("acpi     : no usable tables (staying on the 8259)");
+        vprintln!("ACPI: no usable tables, staying on the 8259.");
     }
     // --- Clock (phase 3.5.1) -----------------------------------------------------
     // The nanosecond clock: the TSC measured against the HPET (or PIT channel
@@ -272,9 +277,11 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     }
     let clock_src = clock::init();
     random::init(); // CSPRNG seed: RDSEED / RDRAND + TSC jitter (phase 3.5.2)
+    vprintln!("Setting up harvesting: RDSEED,RDRAND,TSC_JITTER");
+    vprintln!("Feeding entropy: .");
     if apic::init() {
         vprintln!(
-            "apic     : lapic id {} at {:#x} ({}), 8259 masked, timer {} Hz ({} counts/ms via {})",
+            "Starting APIC: lapic id {} at {:#x} ({}), 8259 masked, timer {} Hz ({} counts/ms via {}).",
             apic::lapic_id(),
             apic::lapic_phys(),
             if apic::is_x2apic() { "x2APIC" } else { "xAPIC" },
@@ -284,24 +291,24 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         );
         apic::unmask(pic::IRQ_COM1);
     } else {
-        vprintln!("apic     : unavailable, timer stays on the PIT");
+        vprintln!("APIC: unavailable, timer stays on the PIT.");
         pic::unmask(pic::IRQ_TIMER);
         pic::unmask(pic::IRQ_COM1);
     }
     match clock_src {
         clock::Source::Tsc => vprintln!(
-            "clock    : tsc {}.{:03} MHz (measured on {}, {}{}), nanosecond resolution",
+            "Calibrating clock: tsc {}.{:03} MHz (measured on {}, {}{}), nanosecond resolution.",
             clock::tsc_hz() / 1_000_000,
             (clock::tsc_hz() / 1000) % 1000,
             clock::calibration_ref(),
             if clock::invariant() { "invariant" } else { "NOT invariant" },
             if clock::noisy() { ", noisy samples" } else { "" }
         ),
-        clock::Source::Hpet => vprintln!("clock    : hpet {} Hz (no usable tsc)", hpet::freq_hz()),
-        clock::Source::Pit => vprintln!("clock    : pit tick count, 10 ms resolution"),
+        clock::Source::Hpet => vprintln!("Clock: hpet {} Hz (no usable tsc).", hpet::freq_hz()),
+        clock::Source::Pit => vprintln!("Clock: pit tick count, 10 ms resolution."),
     }
     vprintln!(
-        "timer    : {}",
+        "Setting timers: {}.",
         if apic::oneshot() {
             "lapic one-shot deadlines + 100 Hz scheduler tick"
         } else {
@@ -313,32 +320,32 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     let ks = kbd::init();
     if ks.present {
         vprintln!(
-            "kbd      : i8042 {}{}, scancode set {}, layout {}",
+            "Probing keyboard: i8042 {}{}, scancode set {}, layout {}.",
             if ks.self_test { "self-test ok" } else { "self-test FAILED" },
             if ks.port_test { ", port ok" } else { ", port test FAILED" },
             if ks.set2 { 2 } else { 1 },
             kbd::layout_name()
         );
         if ks.set2 {
-            vprintln!("           translation unavailable: decoding raw set 2");
+            vprintln!("  Translation unavailable: decoding raw set 2.");
         }
         if !ks.acked {
-            kprintln!("           keyboard did not ACK -- it may stay silent");
+            kprintln!("  WARNING: keyboard did not ACK -- it may stay silent");
         }
         irq_unmask(pic::IRQ_KBD);
         if kbd::mouse_present() {
-            vprintln!("mouse    : PS/2 on irq{}, evdev /dev/input/event1", pic::IRQ_MOUSE);
+            vprintln!("Starting PS/2 mouse: irq{}, evdev /dev/input/event1.", pic::IRQ_MOUSE);
             irq_unmask(pic::IRQ_MOUSE);
             kbd::on_irq(); // a byte may already be waiting in the output buffer
         }
     } else {
-        vprintln!("kbd      : no PS/2 controller detected (USB-only machine?)");
-        vprintln!("           console input stays on the serial line");
+        vprintln!("Probing keyboard: no PS/2 controller detected (USB-only machine?).");
+        vprintln!("  Console input stays on the serial line.");
     }
 
     // --- Lift off --------------------------------------------------------------
     intr::sti();
-    vprintln!("interrupts enabled");
+    vprintln!("Enabling interrupts.");
 
     // --- SMP (phase 1.5) --------------------------------------------------------
     // Bring the application processors up through the LAPIC: they run their
@@ -347,25 +354,25 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     if ncpu > 1 {
         let (answered, aps) = smp::ipi_ping_all();
         vprintln!(
-            "smp      : {} cpu(s) online ({} AP up, IPI round-trip {}/{})",
+            "Starting SMP: {} cpu(s) online ({} AP up, IPI round-trip {}/{}).",
             ncpu,
             ncpu - 1,
             answered,
             aps
         );
     } else {
-        vprintln!("smp      : single cpu (no AP in the MADT or APIC unavailable)");
+        vprintln!("SMP: single cpu (no AP in the MADT or APIC unavailable).");
     }
 
     // --- PCI / storage (needs the system tick for command time-outs) ----------
     // Run the init *outside* the macro: its arguments are not evaluated
     // when verbose is off.
     let npci = pci::init();
-    vprintln!("pci      : {} function(s) on the bus", npci);
+    vprintln!("Scanning PCI bus: {} function(s) found.", npci);
     let ndisks = ahci::init();
     match ahci::controller() {
         Some(c) => vprintln!(
-            "ahci     : controller {:02x}:{:02x}.{} AHCI {}.{}, {} port(s), {} slot(s), {} disk(s)",
+            "Attaching ahci: controller {:02x}:{:02x}.{} AHCI {}.{}, {} port(s), {} slot(s), {} disk(s).",
             c.pci.0,
             c.pci.1,
             c.pci.2,
@@ -375,13 +382,13 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
             c.slots,
             ndisks
         ),
-        None => vprintln!("ahci     : no controller"),
+        None => vprintln!("ahci: no controller."),
     }
     for i in 0..ndisks {
         if let Some(d) = ahci::disk(i) {
             use blk::BlockDev;
             vprintln!(
-                "           disk {} (port {}): {} MiB, \"{}\"",
+                "  disk {} (port {}): {} MiB, \"{}\"",
                 i,
                 d.port(),
                 d.sectors() >> 11,
@@ -395,22 +402,30 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     let opt = |name: &str| bi.cmdline().split_whitespace().any(|o| o == name);
     if !opt("nvme=off") {
         let n = nvme::init();
-        vprintln!("nvme     : {} namespace(s)", n);
+        vprintln!("Attaching nvme: {} namespace(s).", n);
     }
     if !opt("xhci=off") {
         let n = xhci::init();
-        vprintln!("xhci     : {} controller(s)", n);
+        vprintln!("Attaching xhci: {} controller(s).", n);
     }
     disk::rescan();
+    vprintln!("Probing disks: {} found.", disk::count());
     for i in 0..disk::count() {
         if let Some(d) = disk::get(i) {
             use blk::BlockDev;
-            vprintln!("disk {:2}  : {} {} MiB, \"{}\"", i, d.bus().name(), d.sectors() >> 11, d.model());
+            vprintln!(
+                "  disk {:2}: {} {} MiB, \"{}\"",
+                i,
+                d.bus().name(),
+                d.sectors() >> 11,
+                d.model()
+            );
         }
     }
 
     // --- VFS / ext4 (phase 1.4) ---------------------------------------------
     fsys::init();
+    vprintln!("Mounting local filesystems:.");
     user::ident::init();
 
     // What /proc says about this boot (phase 3.3): the CPU probe and the
@@ -434,6 +449,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     // boots it, and a missing or crashed init falls back to it.
     let cmdline = bi.cmdline();
     crate::lib::uts::apply_cmdline(cmdline);
+    vprintln!("Setting hostname: {}.", hostname());
     let mut init = "/sbin/init";
     let mut rescue = false;
     for opt in cmdline.split_whitespace() {
@@ -448,20 +464,20 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     if !rescue {
         match spawn_init(init) {
             Ok(pid) => {
-                vprintln!("user     : {} as pid {} -- the userland session", init, pid);
+                vprintln!("Starting init: {} as pid {}.", init, pid);
                 // This is the idle loop of the session era: init waits, the
                 // shell parks on its reads, commands come and go, and this
                 // call returns only when the whole session is dead.
                 process::run_until_idle();
                 process::drain_and_reap();
-                kprintln!("init     : the session is over -- rescue shell");
+                kprintln!("Init: session over -- dropping to the rescue shell.");
             }
             Err(e) => {
-                kprintln!("vfs      : no init at {} ({})", init, e);
+                kprintln!("WARNING: no init at {} ({})", init, e);
             }
         }
     } else {
-        vprintln!("user     : init= is kshell -- rescue mode");
+        vprintln!("Rescue mode: init= is kshell.");
     }
 
     // The rescue kernel shell: the console input belongs to it alone
@@ -469,10 +485,15 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     // /tmp and /proc a session would have mounted (phase 3.3.7: with no
     // init above it, the kernel is the one left holding the mount(2)).
     crate::fs::fsys::mount_proc_and_tmp();
+    vprintln!("Mounting late filesystems:.");
     process::set_init(0);
     tty::reset_input();
-    vprintln!("dropping to the shell");
-    vprintln!();
+
+    // The rescue banner, getty style: always printed, `-v` or not.
+    kprintln!();
+    kprintln!("PrismOS/amd64 ({}) (console)", hostname());
+    kprintln!();
+    kprintln!("rescue login:");
 
     // Defense in depth: the disk paths may only ever sleep with interrupts
     // on, but a leaked IF=0 here would freeze the shell on its first idle
@@ -537,6 +558,14 @@ pub(crate) fn halt() -> ! {
     }
 }
 
+/// Hostname for the "Setting hostname:" line and the rescue banner; the
+/// uts table holds it once `apply_cmdline` has run.  Swap the call if
+/// your getter has another name (or hardcode "prism" until uts grows
+/// one).
+fn hostname() -> String {
+    crate::lib::uts::nodename()
+}
+
 /// Yes/no helper for boot-time log lines.
 fn yn(b: bool) -> &'static str {
     if b { "yes" } else { "no" }
@@ -548,7 +577,7 @@ fn panic(info: &PanicInfo) -> ! {
     // A panic raised while printing would otherwise deadlock on PRINT_LOCK.
     // SAFETY: the panic handler never returns to the interrupted code.
     unsafe { crate::console::break_print_lock() };
-    kprintln!("\nKERNEL PANIC: {}", info);
+    kprintln!("\npanic: {}", info);
     // A proper backtrace: the frame-pointer chain, symbolized through the
     // build-time kallsyms table (phase 1.5).
     crate::lib::kallsyms::backtrace();

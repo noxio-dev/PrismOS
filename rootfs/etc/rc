@@ -28,8 +28,6 @@ LIGHT_WHITE='\033[97m'
 
 printf '%b' "$RESET"
 
-printf '%b\n' "${BOLD}${CYAN}PrismOS${RESET}: system start-up"
-
 # Run package startup scripts
 for script in /etc/rc.d/*; do
     if [ -x "$script" ]; then

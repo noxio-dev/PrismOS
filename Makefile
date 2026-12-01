@@ -86,7 +86,7 @@ EFI_OBJS  := $(patsubst %.c,$B/efi/%.o,$(COMMON_SRCS) boot/loader/ext4.c $(wildc
 
 # ---- default target ----------------------------------------------------
 
-.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest pkgs binutils busybox busyboxtest nano xorg libdrm cxx cxxprep userland bash bashtest
+.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest pkgs binutils busybox busyboxtest nano xorg libdrm pixman cxx cxxprep userland bash bashtest
 all: $B/$(NAME).img
 
 # ---- compile rules -------------------------------------------------------
@@ -392,6 +392,26 @@ libdrm: $B/libdrm.stamp
 $B/libdrm.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(LIBDRM_PORT_FILES)
 	@mkdir -p $(@D)
 	sh ports/libdrm/build.sh
+	@touch $@
+
+# ---- Xorg, step 3: pixman ----------------------------------------------------
+# ports/pixman cross-builds pixman 0.44.2 with meson (no patch needed on
+# x86), through the same prism-cc driver as libdrm.  It installs into the
+# same sysroot as ports/xorg, build/xorg-native/sysroot, and builds
+# build/pixman-out/pixmantest; nothing goes into the image.  The tarball is
+# not fetched through the network if it is already in build/xorg-src.
+#
+#   make pixman       fetch, meson setup / build / install, verify,
+#                     build pixmantest
+#   PIXMAN_LIBRARY=both make pixman   also builds libpixman-1.so
+#   PIXMAN_SIMD=off make pixman       no mmx / sse2 / ssse3
+
+PIXMAN_PORT_FILES := $(shell find ports/pixman -type f | sort) ports/libdrm/prism-cc
+
+pixman: $B/pixman.stamp
+$B/pixman.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(PIXMAN_PORT_FILES)
+	@mkdir -p $(@D)
+	sh ports/pixman/build.sh
 	@touch $@
 
 # The applets the image carries as /usr/bin symlinks to busybox: the
