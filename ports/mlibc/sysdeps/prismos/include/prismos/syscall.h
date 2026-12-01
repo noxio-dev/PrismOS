@@ -174,6 +174,7 @@ enum {
         PRISM_SYS_SHMAT = 142,       /* shmat(id, addr, flg) -> the mapping's address */
         PRISM_SYS_SHMDT = 143,       /* shmdt(addr) */
         PRISM_SYS_SHMCTL = 144,      /* shmctl(id, cmd, buf) */
+        PRISM_SYS_PSELECT = 145,     /* pselect(nfds, r, w, e, &timeval, &sigmask) -- 4th..6th in r10, r8, r9; NULL mask = select */
 };
 
 /* arch_prctl() codes -- the Linux x86-64 values the kernel expects. */

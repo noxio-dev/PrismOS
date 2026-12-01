@@ -98,6 +98,7 @@
 //           (user/fd/signalfd.rs, rules in user/signalfd_core.rs)
 //    141 shmget(key, size, flg)     142 shmat(id, addr, flg) -> address
 //    143 shmdt(addr)                144 shmctl(id, cmd, buf)
+//    145 pselect(nfds, r, w, e, tv, sigmask)
 //           (System V shared memory, user/shm.rs, rules in user/shm_core.rs)
 //
 // Phase 3.4 (the BusyBox step -- the gaps the port revealed):
@@ -506,6 +507,8 @@ pub extern "C" fn dispatch(frame: &mut IsrFrame) {
         142 => crate::user::shm::sys_shmat(a0, a1, a2),
         143 => crate::user::shm::sys_shmdt(a0),
         144 => crate::user::shm::sys_shmctl(a0, a1, a2),
+        // pselect: select with the blocked mask swapped for the call (phase 4.4: readline's rl_getc)
+        145 => fd::sys_pselect(a0, a1, a2, frame.r10, frame.r8, frame.r9),
         _ => -ENOSYS,
     };
     frame.rax = ret as u64;

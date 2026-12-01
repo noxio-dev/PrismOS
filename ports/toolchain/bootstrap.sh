@@ -143,10 +143,27 @@ do_mlibc() {
         fi
         (cd "$MLIBC"
          git checkout -q "$MLIBC_REF"
-         if ! git apply --check "$REPO/ports/mlibc/mlibc-prismos.patch" 2>/dev/null; then
+         PATCH="$REPO/ports/mlibc/mlibc-prismos.patch"
+         # A patch git cannot even read ("corrupt patch": most often an editor
+         # that dropped the final newline) would otherwise look like an older
+         # revision and have its files restored for nothing.
+         if ! git apply --numstat "$PATCH" >/dev/null 2>&1; then
+                say mlibc "error: $PATCH is not a valid patch -- a missing final newline is the usual cause (fix: printf '\\n' >> it)"
+                exit 1
+         fi
+         if git apply --check --reverse "$PATCH" 2>/dev/null; then
                 say mlibc "patch already applied"
          else
-                git apply "$REPO/ports/mlibc/mlibc-prismos.patch"
+                if ! git apply --check "$PATCH" 2>/dev/null; then
+                        # Neither applied nor applicable: an older revision of
+                        # the patch is in the tree (a hunk was added since).
+                        # Put back the files the patch touches, then apply the
+                        # current one -- never claim "already applied" for a
+                        # patch that is only partly there.
+                        say mlibc "patch changed since it was applied: restoring its files"
+                        git apply --numstat "$PATCH" | cut -f3 | xargs git checkout -q --
+                fi
+                git apply "$PATCH"
                 say mlibc "registration patch applied"
          fi
          rm -rf sysdeps/prismos

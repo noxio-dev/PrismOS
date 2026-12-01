@@ -679,3 +679,26 @@ index c7db3e0..feed1cd 100644
  }
  
  int clone(int (*)(void *), void *, int, void *, ...) {
+diff --git a/options/posix/generic/unistd.cpp b/options/posix/generic/unistd.cpp
+index 1810415..17d40d6 100644
+--- a/options/posix/generic/unistd.cpp
++++ b/options/posix/generic/unistd.cpp
+@@ -987,10 +987,17 @@ long sysconf(int number) {
+ 			return NSS_BUFLEN_PASSWD;
+ 		case _SC_GETGR_R_SIZE_MAX:
+ 			return 1024;
+-		case _SC_CHILD_MAX:
++		case _SC_CHILD_MAX: {
++			// Like Linux: the RLIMIT_NPROC soft limit, -1 (errno untouched)
++			// when there is none.  Only a kernel that cannot say gets the
++			// old fallback (and its notice).
++			struct rlimit rl;
++			if (!getrlimit(RLIMIT_NPROC, &rl))
++				return rl.rlim_cur == RLIM_INFINITY ? -1 : static_cast<long>(rl.rlim_cur);
+ 			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_CHILD_MAX) returns fallback value 25\e[39m" << frg::endlog;
+ 			// On linux, it is defined to 25 in most cases, so define it to be 25
+ 			return 25;
++		}
+ 		case _SC_CLK_TCK:
+ 			// TODO: This should be obsolete?
+ 			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_CLK_TCK) is obsolete and returns arbitrary value 1000000\e[39m" << frg::endlog;
