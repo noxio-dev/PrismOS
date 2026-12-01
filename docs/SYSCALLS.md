@@ -17,8 +17,8 @@ Linux-like, x86-64 `syscall` instruction:
 | `rcx`, `r11` | clobbered by the CPU |
 
 * Success returns a value `>= 0`; failure returns `-errno` (Linux numbering).
-* An unknown number returns `-ENOSYS`. Numbers 0..125 are assigned; 126 and up
-  are not.
+* An unknown number returns `-ENOSYS`. Numbers 0..145 are assigned (the tables below
+  list them); 146 and up are not.
 * A pending signal is delivered between the return value and `sysretq`.
 * `exit` never returns. `execve` returns only on failure, and the caller is
   then untouched.
@@ -148,6 +148,7 @@ Implemented in `user/fd/epoll.rs` over the host-tested interest list
 | 142 | `shmat(id, addr, flg)` | returns the mapping's address; `SHM_RDONLY`, `SHM_RND`, `SHM_REMAP`; `SHM_EXEC` is not honoured (shared mappings are never executable) |
 | 143 | `shmdt(addr)` | `addr` must be the start of an attachment |
 | 144 | `shmctl(id, cmd, buf)` | `IPC_RMID` (deferred to the last detach), `IPC_SET`, `IPC_STAT`, `IPC_INFO`, `SHM_INFO`, `SHM_STAT[_ANY]`, `SHM_LOCK/UNLOCK` (root, no-op); Linux x86-64 `shmid64_ds` |
+| 145 | `pselect(nfds, r, w, e, timeval, sigmask)` | 4th..6th arguments in `r10`, `r8`, `r9`; `select` with the blocked mask swapped for `sigmask` (8 bytes, kernel bit order) for the call, restored after the handler on `-EINTR` (like `epoll_pwait`); `sigmask` NULL is plain `select` (42). mlibc turns the timespec into the timeval |
 
 The *at() family (`user/fd/at.rs`): a `dirfd` other than `AT_FDCWD` must be a descriptor of an open
 directory (`-EBADF` if closed, `-ENOTDIR` if not a directory). The base is the path the directory was

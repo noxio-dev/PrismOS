@@ -2633,6 +2633,33 @@ pub fn sys_poll(fds_p: u64, nfds: u64, timeout_ms: u64) -> i64 {
 /// real timeout with a *given* timeval), -EBADF when a watched number is
 /// not open (POSIX), -EINVAL for a bad nfds, -EFAULT for bad pointers.
 /// Bits above nfds are ignored, like everywhere.
+/// `pselect(nfds, r, w, e, tv, sigmask)` (145): `select` with the blocked
+/// mask swapped for `sigmask` (the 8-byte kernel mask, NULL = plain `select`)
+/// for the duration of the call, exactly like `epoll_pwait` (125): when a
+/// signal interrupts the wait the temporary mask stays until the handler has
+/// run and `sigreturn` puts the caller's own back; in every other outcome it
+/// is back before this returns.  The timeout stays a timeval -- mlibc turns
+/// pselect's timespec into one.  Phase 4.4: readline's `rl_getc` calls
+/// pselect with an empty mask before every read, and the sysdep refusing the
+/// mask (ENOSYS) made it read EOF -- bash printed its prompt and exited.
+pub fn sys_pselect(nfds: u64, r_p: u64, w_p: u64, e_p: u64, tv_p: u64, mask_p: u64) -> i64 {
+    if mask_p == 0 {
+        return sys_select(nfds, r_p, w_p, e_p, tv_p);
+    }
+    let mut raw = [0u8; 8];
+    if !copy_in(mask_p, 0, &mut raw) {
+        return -EFAULT;
+    }
+    let Some(old) = signal::swap_mask(u64::from_le_bytes(raw)) else { return -EFAULT };
+    let r = sys_select(nfds, r_p, w_p, e_p, tv_p);
+    if r == -EINTR {
+        signal::restore_mask_after_delivery(old);
+    } else {
+        signal::restore_mask(old);
+    }
+    r
+}
+
 pub fn sys_select(nfds: u64, r_p: u64, w_p: u64, e_p: u64, tv_p: u64) -> i64 {
     if nfds as usize > MAX_POLLFDS {
         return -EINVAL;

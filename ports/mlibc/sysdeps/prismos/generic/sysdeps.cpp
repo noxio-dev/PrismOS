@@ -542,12 +542,6 @@ int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int
 int Sysdeps<Pselect>::operator()(int num_fds, fd_set *read_set, fd_set *write_set,
                 fd_set *except_set, const struct timespec *timeout, const sigset_t *sigmask,
                 int *num_events) {
-        /* pselect's signal-mask argument is not something the kernel keeps
-         * yet (README: "trivial once wanted") -- refuse it rather than
-         * pretend.  plain select() passes a null mask and works. */
-        if(sigmask)
-                return ENOSYS;
-
         /* The kernel's select takes a timeval; translate.  NULL means wait
          * (bounded, the house rule), like everywhere here. */
         struct timeval tv = {};
@@ -560,7 +554,17 @@ int Sysdeps<Pselect>::operator()(int num_fds, fd_set *read_set, fd_set *write_se
                 tvp = &tv;
         }
 
-        auto ret = sys(PRISM_SYS_SELECT, num_fds, read_set, write_set, except_set, tvp);
+        /* Phase 4.4: the mask goes to the kernel (syscall 145 swaps it in for
+         * the wait, like epoll_pwait), shifted to the kernel's bit order.
+         * readline's rl_getc calls pselect with an empty mask before every
+         * read(); refusing it made the read look like an EOF. */
+        uint64_t kmask = 0;
+        if(sigmask) {
+                memcpy(&kmask, sigmask, sizeof(kmask));
+                kmask = mask_to_kernel(kmask);
+        }
+        auto ret = sys(PRISM_SYS_PSELECT, num_fds, read_set, write_set, except_set, tvp,
+                        sigmask ? &kmask : nullptr);
         if(int e = sc_error(ret); e)
                 return e;
         /* Nothing exceptional ever happens on PrismOS, and the kernel does
@@ -577,7 +581,7 @@ int Sysdeps<Pselect>::operator()(int num_fds, fd_set *read_set, fd_set *write_se
  * null mask, which stays the plain epoll_wait (111).  A real mask goes to
  * epoll_pwait (125): the kernel swaps the blocked mask for the wait and puts
  * it back, and the mask crosses the boundary shifted like every other one
- * (mask_to_kernel).  (pselect still refuses a mask: it has no such call.) */
+ * (mask_to_kernel).  (pselect has its own call since phase 4.4: 145.) */
 int Sysdeps<EpollCreate>::operator()(int flags, int *fd) {
         auto ret = sys(PRISM_SYS_EPOLL_CREATE1, flags);
         if(int e = sc_error(ret); e)
