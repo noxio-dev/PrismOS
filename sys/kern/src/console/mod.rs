@@ -11,6 +11,7 @@ pub mod fb;
 pub mod gfx;
 #[allow(dead_code)] // legacy 8x8 font, superseded by unifont
 pub mod font;
+pub mod splash;
 pub mod unifont;
 pub mod vga;
 
