@@ -68,7 +68,11 @@ Suggested build order:
 2. [x] `libdrm` (no GPU drivers, e.g. `-Dintel=disabled` etc.) -- port in `ports/libdrm` (`make libdrm`: meson cross build,
         the `__linux__` branches taken for `__prismos__` by `patches/libdrm-2.4.124-prismos.patch`, static `libdrm.a` into
         `build/xorg-native/sysroot`, `drmtest` for M3); **still to run** against the cross toolchain (needs `make mlibc`)
-3. [ ] `pixman`
+3. [x] `pixman` -- port in `ports/pixman` (`make pixman`: meson cross build of pixman 0.44.2 through libdrm's `prism-cc`,
+        no patch needed on x86, other architectures' SIMD / OpenMP / libpng / GTK off, TLS off by default, static
+        `libpixman-1.a` into `build/xorg-native/sysroot`, `pixmantest` (19 checks) for the first boot); **still to run**
+        against the cross toolchain (needs `make mlibc`).  On the host: `build.sh` option lookup, the 31-symbol `verify`
+        list and `pixmantest` (19/19) checked against a system pixman 0.42.2; the 0.44.2 tarball itself was not fetched
 4. [ ] `freetype`, `libfontenc`, `libXfont2`
 5. [ ] `libxcvt`, `libxkbfile`
 6. [ ] `xkbcomp` + `xkeyboard-config`

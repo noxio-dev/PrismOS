@@ -5,6 +5,9 @@
 // the current directory, disk / GPT partition discovery, mounting and the
 // wall clock feeding the inode timestamps.  The VFS and ext4 code themselves
 // (vfs.rs, ext4/) know nothing about the kernel.
+//
+// The boot-time log lines are rc(8)-flavoured ("Mounting /: ...",
+// "WARNING:" for the failures), matching main.rs.
 
 use crate::hw::disk::{self, Disk};
 use crate::hw::blk::{read_gpt, BlockDev, GptEntry, Partition};
@@ -232,7 +235,7 @@ pub fn init() {
     vfs::set_page_ops(vfs::PageOps { alloc: tmp_page_alloc, free: tmp_page_free, ptr: tmp_page_ptr });
     let found = scan();
     let Some(f) = pick_root(&found) else {
-        crate::kprintln!("vfs      : no ext2/3/4 volume found, nothing mounted");
+        crate::kprintln!("WARNING: no ext2/3/4 volume found, nothing mounted");
         return;
     };
     let f = &f;
@@ -247,7 +250,7 @@ pub fn init() {
             let m = vfs().mounts();
             let st = vfs().statfs("/").unwrap_or_default();
             crate::kprintln!(
-                "vfs      : {} on / ({}), {} MiB, {} MiB free, {}",
+                "Mounting /: {} ({}, {} MiB, {} MiB free, {}).",
                 name(f),
                 m.first().map_or("?", |m| m.fs_name),
                 (st.blocks * st.block_size as u64) >> 20,
@@ -257,7 +260,7 @@ pub fn init() {
             // What /proc/mounts calls the root (the volume's boot-time name).
             crate::fs::procfs::set_root_source(&name(f));
         }
-        Err(e) => crate::kprintln!("vfs      : {} is not mountable: {}", name(f), e.as_str()),
+        Err(e) => crate::kprintln!("WARNING: {} is not mountable: {}", name(f), e.as_str()),
     }
     // /dev holds the device nodes (console, tty, null, zero, full) served
     // by the descriptor layer (user/fd.rs).  It needs an existing /dev
@@ -266,20 +269,20 @@ pub fn init() {
     if vfs().is_mounted() {
         match vfs().mount("/dev", Box::new(DevFs::new())) {
             Ok(()) => {
-                crate::kprintln!("vfs      : devfs on /dev (console, tty, tty0, ttyS0, null, zero, full)");
+                crate::kprintln!("Mounting devfs on /dev (console, tty, tty0, ttyS0, null, zero, full).");
                 // /dev/shm: the POSIX shared memory tmpfs (shm_open,
                 // memfd_create).  Its mount point is a directory devfs
                 // itself provides, so nothing on the root disk is needed.
                 match vfs().mount("/dev/shm", Box::new(TmpFs::with_limits(SHM_BYTES, SHM_FILES))) {
                     Ok(()) => crate::kprintln!(
-                        "vfs      : tmpfs on /dev/shm (RAM, {} MiB / {} files quota)",
+                        "Mounting tmpfs on /dev/shm (RAM, {} MiB / {} files quota).",
                         SHM_BYTES >> 20,
                         SHM_FILES
                     ),
-                    Err(e) => crate::kprintln!("vfs      : cannot mount tmpfs on /dev/shm: {}", e.as_str()),
+                    Err(e) => crate::kprintln!("WARNING: cannot mount tmpfs on /dev/shm: {}", e.as_str()),
                 }
             }
-            Err(e) => crate::kprintln!("vfs      : cannot mount devfs on /dev: {}", e.as_str()),
+            Err(e) => crate::kprintln!("WARNING: cannot mount devfs on /dev: {}", e.as_str()),
         }
     }
     // What the kernel does NOT mount anymore (phase 3.3.7): /tmp and
@@ -308,13 +311,13 @@ pub fn mount_proc_and_tmp() {
         match vfs().mkdir_p("/tmp", 0o1777) {
             Ok(()) => match vfs().mount("/tmp", Box::new(TmpFs::new())) {
                 Ok(()) => crate::kprintln!(
-                    "vfs      : tmpfs on /tmp (RAM, {} MiB / {} files quota)",
+                    "Mounting tmpfs on /tmp (RAM, {} MiB / {} files quota).",
                     MAX_BYTES >> 20,
                     MAX_FILES
                 ),
-                Err(e) => crate::kprintln!("vfs      : cannot mount tmpfs on /tmp: {}", e.as_str()),
+                Err(e) => crate::kprintln!("WARNING: cannot mount tmpfs on /tmp: {}", e.as_str()),
             },
-            Err(e) => crate::kprintln!("vfs      : cannot create /tmp: {}", e.as_str()),
+            Err(e) => crate::kprintln!("WARNING: cannot create /tmp: {}", e.as_str()),
         }
     }
     // /proc is the generated kernel / process state (phase 3.3,
@@ -323,10 +326,10 @@ pub fn mount_proc_and_tmp() {
     if !mounted("/proc") {
         match vfs().mkdir_p("/proc", 0o555) {
             Ok(()) => match vfs().mount("/proc", Box::new(ProcFs::new())) {
-                Ok(()) => crate::kprintln!("vfs      : procfs on /proc (generated, read-only)"),
-                Err(e) => crate::kprintln!("vfs      : cannot mount procfs on /proc: {}", e.as_str()),
+                Ok(()) => crate::kprintln!("Mounting procfs on /proc (generated, read-only)."),
+                Err(e) => crate::kprintln!("WARNING: cannot mount procfs on /proc: {}", e.as_str()),
             },
-            Err(e) => crate::kprintln!("vfs      : cannot create /proc: {}", e.as_str()),
+            Err(e) => crate::kprintln!("WARNING: cannot create /proc: {}", e.as_str()),
         }
     }
     // /sys: the device tree libdrm / X look the DRM card and the input
@@ -334,10 +337,10 @@ pub fn mount_proc_and_tmp() {
     if !mounted("/sys") {
         match vfs().mkdir_p("/sys", 0o555) {
             Ok(()) => match vfs().mount("/sys", Box::new(SysFs::new())) {
-                Ok(()) => crate::kprintln!("vfs      : sysfs on /sys (read-only)"),
-                Err(e) => crate::kprintln!("vfs      : cannot mount sysfs on /sys: {}", e.as_str()),
+                Ok(()) => crate::kprintln!("Mounting sysfs on /sys (read-only)."),
+                Err(e) => crate::kprintln!("WARNING: cannot mount sysfs on /sys: {}", e.as_str()),
             },
-            Err(e) => crate::kprintln!("vfs      : cannot create /sys: {}", e.as_str()),
+            Err(e) => crate::kprintln!("WARNING: cannot create /sys: {}", e.as_str()),
         }
     }
 }
@@ -418,7 +421,7 @@ fn user_str(ptr: u64) -> Result<String, i64> {
 pub fn sync_all() {
     if vfs().is_mounted() {
         if let Err(e) = vfs().sync_all() {
-            crate::kprintln!("vfs: sync failed: {}", e.as_str());
+            crate::kprintln!("WARNING: sync failed: {}", e.as_str());
         }
     }
 }
