@@ -16,3 +16,6 @@ __pycache__/
 
 rootfs/usr/share/games/doom/doom1.wad
 pkg/sm64/rom
+
+# for test prismos with GPU
+boot-prismos-gpu.sh
