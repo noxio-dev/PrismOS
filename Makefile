@@ -30,7 +30,7 @@ QEMU_AHCI := -device ahci,id=ahci0
 QEMU_DATA := -drive id=data,file=$(DATA_IMG),format=raw,if=none -device ide-hd,drive=data,bus=ahci0.1
 # $(call qemu_boot_drive,image) - the bootable disk, AHCI port 0
 qemu_boot_drive = -drive id=boot,file=$(1),format=raw,if=none -device ide-hd,drive=boot,bus=ahci0.0
-QEMUFLAGS ?= -m 2048M $(QEMU_AHCI) $(QEMU_DATA) -smp 2
+QEMUFLAGS ?= -m 256M $(QEMU_AHCI) $(QEMU_DATA) -smp 2
 
 # NOSYSCHECK=1 skips the syscall-diet checks (verify.sh's disassembly, the slow
 # part of building the packages and ports):
@@ -75,7 +75,7 @@ EFI_CFLAGS  := -target x86_64-unknown-windows -fshort-wchar -mno-stack-arg-probe
 LUA_FLAGS   := -w -include boot/loader/lua_prism.h
 
 LIBSA_SRCS  := $(addprefix boot/libsa/,string.c stdlib.c printf.c math.c stdio.c setjmp.c)
-LOADER_SRCS := $(addprefix boot/loader/,boot.c console.c env.c fsutil.c lua_loader.c main.c term.c serial.c)
+LOADER_SRCS := $(addprefix boot/loader/,boot.c console.c env.c fsutil.c kms.c kms_core.c lua_loader.c main.c term.c serial.c)
 LUA_SRCS    := $(wildcard contrib/lua/*.c)
 BIOS_SRCS   := boot/bios/bios.c boot/bios/disk.c boot/loader/fat.c boot/loader/ext4.c
 
@@ -797,6 +797,20 @@ busyboxtest:
 
 clean:
 	rm -rf $B sys/kern/target pkg/*/build
+
+# Host-side tests of the loader's boot-time KMS (no QEMU needed): the policy,
+# EDID and mode-table code run unchanged against a fake firmware (under ASan +
+# UBSan), and the Rust mirror of the display hand-off is checked against the
+# layout the C header pins.
+HOSTCC ?= cc
+.PHONY: kmstest
+kmstest:
+	@mkdir -p $(B)
+	$(HOSTCC) -std=gnu11 -Wall -Wextra -g -fsanitize=address,undefined -I include -I boot/loader \
+	    tests/kms_host.c boot/loader/kms_core.c boot/loader/kms.c -o $(B)/kms_host
+	$(B)/kms_host
+	rustc --edition 2021 --test tests/boot_display_host.rs -o $(B)/boot_display_host
+	$(B)/boot_display_host --test-threads=1
 
 # Host-side test of the keyboard decoder (no QEMU needed).
 .PHONY: keytest

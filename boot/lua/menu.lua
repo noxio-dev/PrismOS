@@ -49,18 +49,56 @@ local function memmap()
     return "redraw"
 end
 
+-- The resolutions the Display item cycles through: auto, native (when the
+-- monitor says what it prefers), every distinct size biggest first, off.
+local function display_choices()
+    local list = { "auto" }
+    local k = loader.kms()
+    if not k then list[#list + 1] = "off" return list end
+    if k.edid and k.edid.pref_w > 0 and k.native then list[#list + 1] = "native" end
+    local seen, sizes = {}, {}
+    for _, m in ipairs(k.modes) do
+        local name = m.width .. "x" .. m.height
+        if m.usable and not seen[name] then
+            seen[name] = true
+            sizes[#sizes + 1] = { name = name, area = m.width * m.height }
+        end
+    end
+    table.sort(sizes, function(x, y) return x.area > y.area end)
+    for _, s in ipairs(sizes) do list[#list + 1] = s.name end
+    list[#list + 1] = "off"
+    return list
+end
+
+local function display_setting()
+    local v = loader.getenv("kms_resolution")
+    if (not v or v == "") and loader.platform == "bios" then v = loader.getenv("vbe_mode") end
+    return (v and v ~= "") and v or "auto"
+end
+
+local function display_next()
+    local list, cur = display_choices(), display_setting():lower()
+    local pick = list[1]
+    for i, v in ipairs(list) do
+        if v:lower() == cur then pick = list[i % #list + 1] break end
+    end
+    loader.setenv("kms_resolution", pick)
+    return "redraw"
+end
+
 local items = {
     { label = "Boot PrismOS [Enter]", key = "1", run = boot },
     { label = function() return "Boot verbose: " .. (menu.options.verbose and "On" or "Off") end,
       key = "2", run = function() menu.options.verbose = not menu.options.verbose return "redraw" end },
     { label = function() return "Boot single user: " .. (menu.options.single and "On" or "Off") end,
       key = "3", run = function() menu.options.single = not menu.options.single return "redraw" end },
-    { label = "Memory map", key = "4", run = memmap },
-    { label = "Escape to loader prompt", key = "5", run = function() return "cli" end },
-    { label = "Reboot", key = "6", run = function() loader.reboot() end },
+    { label = function() return "Display: " .. display_setting() end, key = "4", run = display_next },
+    { label = "Memory map", key = "5", run = memmap },
+    { label = "Escape to loader prompt", key = "6", run = function() return "cli" end },
+    { label = "Reboot", key = "7", run = function() loader.reboot() end },
     {
         label = "Shutdown",
-        key = "7",
+        key = "8",
         run = function()
             out(sgr("0") .. ESC .. "2J" .. ESC .. "H")
             out(sgr("1;37") .. "Shutting down PrismOS..." .. sgr("0") .. "\n")

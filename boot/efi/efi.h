@@ -112,7 +112,8 @@ typedef struct {
     void *get_next_monotonic_count;
     EFI_STATUS (*stall)(UINTN);
     EFI_STATUS (*set_watchdog_timer)(UINTN, uint64_t, UINTN, CHAR16 *);
-    void *connect_controller, *disconnect_controller, *open_protocol, *close_protocol;
+    EFI_STATUS (*connect_controller)(EFI_HANDLE, EFI_HANDLE *, void *, uint8_t);
+    void *disconnect_controller, *open_protocol, *close_protocol;
     void *open_protocol_information, *protocols_per_handle;
     EFI_STATUS (*locate_handle_buffer)(int, EFI_GUID *, void *, UINTN *, EFI_HANDLE **);
     EFI_STATUS (*locate_protocol)(EFI_GUID *, void *, void **);
@@ -217,10 +218,19 @@ typedef struct {
     UINTN frame_buffer_size;
 } EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE;
 
-typedef struct {
-    void *query_mode, *set_mode, *blt;
+typedef struct EFI_GRAPHICS_OUTPUT_PROTOCOL {
+    EFI_STATUS (*query_mode)(struct EFI_GRAPHICS_OUTPUT_PROTOCOL *, uint32_t, UINTN *,
+                             EFI_GRAPHICS_OUTPUT_MODE_INFORMATION **);
+    EFI_STATUS (*set_mode)(struct EFI_GRAPHICS_OUTPUT_PROTOCOL *, uint32_t);
+    void *blt;
     EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *mode;
 } EFI_GRAPHICS_OUTPUT_PROTOCOL;
+
+/* EFI_EDID_ACTIVE_PROTOCOL / EFI_EDID_DISCOVERED_PROTOCOL share this layout */
+typedef struct {
+    uint32_t size_of_edid;
+    uint8_t *edid;
+} EFI_EDID_PROTOCOL;
 
 enum { PixelRedGreenBlueReserved8BitPerColor, PixelBlueGreenRedReserved8BitPerColor,
        PixelBitMask, PixelBltOnly };
@@ -232,6 +242,8 @@ enum { PixelRedGreenBlueReserved8BitPerColor, PixelBlueGreenRedReserved8BitPerCo
 #define GUID_SIMPLE_FS      { 0x964E5B22, 0x6459, 0x11D2, { 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } }
 #define GUID_FILE_INFO      { 0x09576E92, 0x6D3F, 0x11D2, { 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } }
 #define GUID_GOP            { 0x9042A9DE, 0x23DC, 0x4A38, { 0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A } }
+#define GUID_EDID_ACTIVE    { 0xBD8C1056, 0x9F36, 0x44EC, { 0x92, 0xA8, 0xA6, 0x33, 0x7F, 0x81, 0x79, 0x86 } }
+#define GUID_EDID_DISCOVERED { 0x1C0C34F6, 0xD380, 0x41FA, { 0xA0, 0x49, 0x8A, 0xD0, 0x6C, 0x1A, 0x66, 0xAA } }
 #define GUID_ACPI20         { 0x8868E871, 0xE4F1, 0x11D3, { 0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81 } }
 #define GUID_ACPI10         { 0xEB9D2D30, 0x2D88, 0x11D3, { 0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D } }
 #define GUID_SMBIOS         { 0xEB9D2D31, 0x2D88, 0x11D3, { 0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D } }

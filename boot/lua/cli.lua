@@ -241,6 +241,78 @@ define("lsmem", "show the firmware memory map", function()
     page(lines)
 end)
 
+local function mode_name(m) return ("%dx%d"):format(m.width, m.height) end
+
+-- kms: the boot-time display layer (boot/loader/kms.c)
+define("kms", "display: kms [modes|plan [res]|set res|probe]", function(a)
+    local sub = a[1]
+    if sub == "set" then
+        if not a[2] then
+            out("usage: kms set auto|keep|native|max|min|WxH|off\n")
+            return
+        end
+        local plan, used = loader.kms_plan(a[2])
+        if not plan and used ~= "no display" then
+            out(tostring(used) .. "\n")
+            out("expected auto, keep, native, max, min, WxH or off\n")
+            return
+        end
+        loader.setenv("kms_resolution", a[2])
+        out("kms_resolution=" .. a[2] .. "\n")
+        return
+    end
+
+    local k = loader.kms(sub == "probe")
+    if not k then
+        out("no display: the kernel gets " .. (loader.platform == "bios" and "VGA text" or "no framebuffer") .. "\n")
+        return
+    end
+
+    if sub == "modes" then
+        local lines = { "     id     mode         pitch" }
+        for i, m in ipairs(k.modes) do
+            local mark = (m.current and "*" or " ") .. (m.native and "N" or " ")
+            lines[#lines + 1] = ("  %s %-4d 0x%04x  %-11s %6d%s"):format(
+                mark, i, m.id, mode_name(m), m.pitch, m.usable and "" or "  (not offered: too small)")
+        end
+        lines[#lines + 1] = "  * = in use now, N = the monitor's preferred mode (EDID)"
+        page(lines)
+        return
+    end
+
+    if sub == "plan" then
+        local plan, used = loader.kms_plan(a[2])
+        if not plan then out(tostring(used) .. "\n") return end
+        out("policy " .. used .. ", candidates best first:\n")
+        if #plan == 0 then out("  none (no framebuffer for the kernel)\n") end
+        for i, c in ipairs(plan) do
+            if i > 4 then out("  ...\n") break end        -- the loader tries the first four
+            out(("  %d. %dx%d (mode #%d)\n"):format(i, c.width, c.height, c.index))
+        end
+        return
+    end
+
+    if sub and sub ~= "probe" then
+        out("usage: kms [modes | plan [res] | set res | probe]\n")
+        return
+    end
+
+    out(("driver  : %s, %d mode%s\n"):format(k.driver == "gop" and "UEFI GOP" or "VESA VBE", #k.modes, #k.modes == 1 and "" or "s"))
+    out("policy  : " .. k.policy .. "\n")
+    out("now     : " .. (k.current and mode_name(k.modes[k.current]) or "text mode / unknown") .. "\n")
+    local e = k.edid
+    if e then
+        out(("monitor : %s %s%s, EDID %d.%d, %dx%d mm%s\n"):format(
+            e.mfg, e.name ~= "" and e.name or ("#" .. e.product), e.override and " (override)" or "",
+            e.version, e.revision, e.width_mm, e.height_mm,
+            e.pref_w > 0 and (", prefers " .. e.pref_w .. "x" .. e.pref_h) or ""))
+    else
+        out("monitor : no EDID\n")
+    end
+    local plan = loader.kms_plan()
+    if plan and plan[1] then out(("boot    : %dx%d\n"):format(plan[1].width, plan[1].height)) end
+end)
+
 define("load", "load the kernel: load path", function(a)
     if a[1] then loader.setenv("kernel", a[1]) end
     local ok, err = config.load_kernel()

@@ -6,6 +6,7 @@
 #include <string.h>
 #include <prism.inc>
 #include "platform.h"
+#include "kms.h"
 #include "fs.h"
 
 #define MiB2        0x200000ULL
@@ -228,6 +229,7 @@ __asm__(
 #define BD_PDPT_HI  0x12000
 #define BD_PD_K     0x13000
 #define BD_PD_X     0x14000         /* up to 8 extra identity PDs */
+#define BD_KMS      0x1C000         /* display mode table + EDID (KMS_AREA_SIZE) */
 #define BD_MMAP     0x20000
 #define BD_STACK    0x30000
 #define MMAP_MAX    (0x10000 / sizeof(struct prism_mmap_entry))
@@ -307,13 +309,14 @@ int boot_kernel(const char *cmdline, const char **err)
     bi->module_entry_size = sizeof(struct prism_module);
 
     plat_fill_bootinfo(bi);
+    kms_setup(bi, (void *)(bd + BD_KMS), KMS_AREA_SIZE);   /* before build_tables: it maps bi->fb */
     build_tables(bd, bi);
 
     memcpy((void *)(bd + BD_TRAMP), tramp_start, tramp_end - tramp_start);
 
     struct prism_mmap_entry *map = (struct prism_mmap_entry *)(bd + BD_MMAP);
     int n = plat_exit(map, MMAP_MAX);
-    if (n <= 0) { *err = "cannot obtain the memory map"; return -1; }   /* firmware still alive */
+    if (n <= 0) { kms_restore(); *err = "cannot obtain the memory map"; return -1; }   /* firmware still alive */
 
     n = mmap_carve(map, n, MMAP_MAX, bd, BD_SIZE, PRISM_MEM_LOADER);
     n = mmap_carve(map, n, MMAP_MAX, kern.phys, kern.size, PRISM_MEM_KERNEL);
