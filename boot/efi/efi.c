@@ -271,7 +271,7 @@ int plat_exit(struct prism_mmap_entry *buf, int max)
 void plat_fill_bootinfo(struct prism_bootinfo *bi)
 {
     static const EFI_GUID acpi20 = GUID_ACPI20, acpi10 = GUID_ACPI10;
-    static const EFI_GUID smbios = GUID_SMBIOS, smbios3 = GUID_SMBIOS3, gop_guid = GUID_GOP;
+    static const EFI_GUID smbios = GUID_SMBIOS, smbios3 = GUID_SMBIOS3;
 
     bi->firmware = PRISM_FW_UEFI;
     bi->efi_system_table = (uint64_t)(uintptr_t)efi_st;
@@ -284,35 +284,8 @@ void plat_fill_bootinfo(struct prism_bootinfo *bi)
         else if (guid_eq(&t->guid, &smbios) && !bi->smbios_phys) bi->smbios_phys = (uint64_t)(uintptr_t)t->table;
     }
 
-    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = NULL;
-    if (efi_bs->locate_protocol((EFI_GUID *)&gop_guid, NULL, (void **)&gop) != EFI_SUCCESS || !gop || !gop->mode)
-        return;
-    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *i = gop->mode->info;
-    if (!i || i->pixel_format == PixelBltOnly || !gop->mode->frame_buffer_base) return;
-
-    struct prism_framebuffer *fb = &bi->fb;
-    fb->addr = gop->mode->frame_buffer_base;
-    fb->width = i->horizontal_resolution;
-    fb->height = i->vertical_resolution;
-    fb->pitch = i->pixels_per_scan_line * 4;
-    fb->bpp = 32;
-    if (i->pixel_format == PixelRedGreenBlueReserved8BitPerColor) {
-        fb->red_shift = 0; fb->green_shift = 8; fb->blue_shift = 16;
-        fb->red_bits = fb->green_bits = fb->blue_bits = 8;
-    } else if (i->pixel_format == PixelBlueGreenRedReserved8BitPerColor) {
-        fb->blue_shift = 0; fb->green_shift = 8; fb->red_shift = 16;
-        fb->red_bits = fb->green_bits = fb->blue_bits = 8;
-    } else {
-        uint32_t m[3] = { i->red_mask, i->green_mask, i->blue_mask };
-        uint8_t sh[3], bits[3];
-        for (int k = 0; k < 3; k++) {
-            sh[k] = m[k] ? (uint8_t)__builtin_ctz(m[k]) : 0;
-            bits[k] = (uint8_t)__builtin_popcount(m[k]);
-        }
-        fb->red_shift = sh[0]; fb->green_shift = sh[1]; fb->blue_shift = sh[2];
-        fb->red_bits = bits[0]; fb->green_bits = bits[1]; fb->blue_bits = bits[2];
-    }
-    bi->flags |= PRISM_FLAG_FB;
+    /* the framebuffer is not filled here any more: kms_setup() (boot/loader/kms.c,
+     * efi/gop.c) picks the GOP mode and describes it right after this call */
 }
 
 /* ---- entry --------------------------------------------------------------------------------- */

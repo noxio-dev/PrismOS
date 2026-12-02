@@ -6,6 +6,7 @@
 #include <prism.inc>
 #include "../loader/platform.h"
 #include "../loader/fs.h"
+#include "../loader/kms.h"
 #include "bios.h"
 
 void loader_main(void);
@@ -239,158 +240,205 @@ static int rsdp_ok(const uint8_t *p)
 static int sm_ok(const uint8_t *p) { return checksum_ok(p, p[5]); }
 static int sm3_ok(const uint8_t *p) { return checksum_ok(p, p[6]); }
 
-/* ---- VESA / VBE linear framebuffer ----------------------------------------
+/* ---- VESA / VBE: the BIOS side of the boot-time KMS -----------------------------
  *
- * The loader menu stays on the VGA text screen.  Just before the kernel is
- * entered we look for a 32 bpp linear-framebuffer mode (VBE 2.0+) and, at the
- * point of no return (plat_exit), switch to it and describe it to the kernel
- * in struct prism_framebuffer, exactly like the UEFI GOP path does.  When no
- * usable mode exists the kernel keeps getting VGA text as before.
+ * The loader menu stays on the VGA text screen.  Which mode the kernel gets
+ * is decided by boot/loader/kms.c (loader.conf: kms_resolution, kms_max,
+ * kms_edid; the old vbe_mode still works); this file only knows how to ask
+ * VBE for things:
  *
- * loader.conf: vbe_mode="auto" (default), "off", or an exact "1024x768".
+ *   connector  the monitor behind the VGA output, EDID by VBE/DDC (4F15h)
+ *   modes      4F00h / 4F01h: 32 bpp direct-colour linear-framebuffer modes
+ *   current    4F03h
+ *   commit     4F02h, but only at the point of no return (plat_exit): the
+ *              menu has to keep working in text mode until then.  If the BIOS
+ *              refuses a mode the next candidate is tried, then VGA text.
+ *
+ * Candidates are restricted to the first one's framebuffer address, because
+ * the loader's page tables (built before plat_exit) map that one only.
  */
 
 #define VBE_INFO        (BIOS_SCRATCH + 0x100)      /* 512-byte controller block */
 #define VBE_MODEINFO    (BIOS_SCRATCH + 0x400)      /* 256-byte mode block */
-#define VBE_AUTO_MAX_W  1920                        /* auto never goes beyond 1080p ... */
-#define VBE_AUTO_MAX_H  1080                        /* ... unless nothing smaller exists */
+#define VBE_EDIDBUF     (BIOS_SCRATCH + 0x600)      /* 128-byte EDID block (ends at 0x7780) */
+#define VBE_MAX_LIST    512                         /* modes read from the BIOS list */
 
-static struct prism_bootinfo *vbe_bi;               /* set while a mode is pending */
-static uint16_t vbe_mode_id;
+static struct {
+    struct prism_bootinfo *bi;                      /* set while a switch is pending */
+    uint16_t id[KMS_MAX_TRIES];                     /* VBE mode numbers, best first */
+    int      idx[KMS_MAX_TRIES];                    /* their index in the kms mode table */
+    struct prism_framebuffer fb[KMS_MAX_TRIES];
+    int      n, t;
+} vbe_pending;
 
-static int vbe_call(uint32_t ax, uint32_t bx, uint32_t cx, uint32_t di)
+static uint32_t vbe_phys[KMS_MAX_MODES];            /* PhysBasePtr, by kms mode index */
+
+static int vbe_callx(uint32_t ax, uint32_t bx, uint32_t cx, uint32_t dx, uint32_t di, struct bios_regs *out)
 {
     struct bios_regs r = { 0 };
-    r.intno = 0x10; r.eax = ax; r.ebx = bx; r.ecx = cx; r.es = 0; r.edi = di;
+    r.intno = 0x10; r.eax = ax; r.ebx = bx; r.ecx = cx; r.edx = dx; r.es = 0; r.edi = di;
     bios_call(&r);
+    if (out) *out = r;
     return (r.eax & 0xFFFF) == 0x004F;              /* AL = supported, AH = success */
 }
 
-/* Fill *fb from the mode block of `mode` (already in VBE_MODEINFO). */
-static void vbe_describe(struct prism_framebuffer *fb, uint16_t vbe_version)
+static int vbe_call(uint32_t ax, uint32_t bx, uint32_t cx, uint32_t di)
+{
+    return vbe_callx(ax, bx, cx, 0, di, NULL);
+}
+
+/* Describe the mode block at VBE_MODEINFO.  Returns 0 when it is not a mode we can hand over. */
+static int vbe_describe(struct prism_display_mode *m, uint32_t *phys, uint16_t vbe_version)
 {
     const uint8_t *mi = (const uint8_t *)VBE_MODEINFO;
+    uint16_t attr = *(const uint16_t *)mi;
     uint16_t pitch = *(const uint16_t *)(mi + 16);
+
+    if ((attr & 0x91) != 0x91) return 0;             /* supported + graphics + linear fb */
+    if (mi[25] != 32 || mi[27] != 6) return 0;       /* 32 bpp direct colour only */
     if (vbe_version >= 0x0300 && *(const uint16_t *)(mi + 50))
-        pitch = *(const uint16_t *)(mi + 50);       /* LinBytesPerScanLine */
-    fb->addr = *(const uint32_t *)(mi + 40);        /* PhysBasePtr */
-    fb->width = *(const uint16_t *)(mi + 18);
-    fb->height = *(const uint16_t *)(mi + 20);
-    fb->pitch = pitch;
-    fb->bpp = mi[25];
-    fb->red_bits = mi[31];   fb->red_shift = mi[32];
-    fb->green_bits = mi[33]; fb->green_shift = mi[34];
-    fb->blue_bits = mi[35];  fb->blue_shift = mi[36];
-    fb->reserved = 0;
+        pitch = *(const uint16_t *)(mi + 50);        /* LinBytesPerScanLine */
+    memset(m, 0, sizeof *m);
+    m->width = *(const uint16_t *)(mi + 18);
+    m->height = *(const uint16_t *)(mi + 20);
+    m->bpp = 32;
+    m->pitch = pitch;
+    m->red_bits = mi[31];   m->red_shift = mi[32];
+    m->green_bits = mi[33]; m->green_shift = mi[34];
+    m->blue_bits = mi[35];  m->blue_shift = mi[36];
+    *phys = *(const uint32_t *)(mi + 40);            /* PhysBasePtr */
+    return *phys != 0 && m->pitch >= m->width * 4;
 }
 
-/* "1024x768" -> 1, anything else -> 0 */
-static int parse_wxh(const char *s, unsigned *w, unsigned *h)
+static void fb_of(struct prism_framebuffer *fb, const struct prism_display_mode *m, uint32_t phys)
 {
-    unsigned a = 0, b = 0;
-    int digits = 0;
-    for (; *s >= '0' && *s <= '9'; s++, digits++) a = a * 10 + (*s - '0');
-    if (!digits || (*s != 'x' && *s != 'X')) return 0;
-    s++;
-    for (digits = 0; *s >= '0' && *s <= '9'; s++, digits++) b = b * 10 + (*s - '0');
-    if (!digits || *s) return 0;
-    *w = a; *h = b;
-    return a > 0 && b > 0;
+    memset(fb, 0, sizeof *fb);
+    fb->addr = phys;
+    fb->width = m->width;
+    fb->height = m->height;
+    fb->pitch = m->pitch;
+    fb->bpp = 32;
+    fb->red_shift = m->red_shift;     fb->red_bits = m->red_bits;
+    fb->green_shift = m->green_shift; fb->green_bits = m->green_bits;
+    fb->blue_shift = m->blue_shift;   fb->blue_bits = m->blue_bits;
 }
 
-/* Pick a mode and fill *fb.  Returns the VBE mode number, or 0 for none. */
-static uint16_t vbe_pick(struct prism_framebuffer *fb)
+/* VBE/DDC: the monitor's EDID, up to KMS_EDID_MAX bytes.  0 when the BIOS has none. */
+static size_t vbe_read_edid(uint8_t *dst)
 {
-    const char *opt = env_get("vbe_mode");
-    unsigned want_w = 0, want_h = 0;
-    if (opt && (!strcmp(opt, "off") || !strcmp(opt, "no") || !strcmp(opt, "0") ||
-                !strcmp(opt, "text") || !strcmp(opt, "NO") || !strcmp(opt, "OFF")))
-        return 0;
-    if (opt) parse_wxh(opt, &want_w, &want_h);       /* anything else means "auto" */
+    static const uint8_t hdr[8] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
+    uint8_t *buf = (uint8_t *)VBE_EDIDBUF;
+    size_t got = 0;
 
+    if (!vbe_callx(0x4F15, 0, 0, 0, 0, NULL)) return 0;          /* BL=0: DDC supported? */
+    for (unsigned blk = 0; blk < KMS_EDID_MAX / 128; blk++) {
+        memset(buf, 0, 128);
+        if (!vbe_callx(0x4F15, 1, 0, blk, VBE_EDIDBUF, NULL)) break;   /* BL=1: read block DX */
+        if (blk == 0 && memcmp(buf, hdr, 8)) return 0;
+        memcpy(dst + got, buf, 128);
+        got += 128;
+        if (blk == 0 && dst[126] == 0) break;                    /* no extension block */
+        if (blk >= dst[126]) break;
+    }
+    return got;
+}
+
+int plat_kms_auto_keeps_current(void) { return 0; }
+
+int plat_kms_probe(struct kms_probe *pr)
+{
     uint8_t *info = (uint8_t *)VBE_INFO;
     memset(info, 0, 512);
     memcpy(info, "VBE2", 4);                         /* ask for the VBE 2.0+ block */
-    if (!vbe_call(0x4F00, 0, 0, VBE_INFO) || memcmp(info, "VESA", 4)) return 0;
+    if (!vbe_call(0x4F00, 0, 0, VBE_INFO) || memcmp(info, "VESA", 4)) return -1;
     uint16_t version = *(uint16_t *)(info + 4);
-    if (version < 0x0200) return 0;                  /* no linear framebuffer before 2.0 */
+    if (version < 0x0200) return -1;                 /* no linear framebuffer before 2.0 */
 
     uint32_t mp = *(uint32_t *)(info + 14);          /* far pointer to the mode list */
     uint32_t list_at = (mp >> 16) * 16 + (mp & 0xFFFF);
-    if (!list_at || list_at >= 0x100000) return 0;
+    if (!list_at || list_at >= 0x100000) return -1;
     const uint16_t *list = (const uint16_t *)(uintptr_t)list_at;
 
-    /* exact: the mode asked for; best: largest up to 1080p; small: smallest above it */
-    uint16_t exact = 0, best = 0, small = 0;
-    uint64_t best_area = 0, small_area = ~0ULL;
+    pr->driver = PRISM_DISP_DRIVER_VBE;
+    pr->n = 0;
+    pr->current = -1;
     uint8_t *mi = (uint8_t *)VBE_MODEINFO;
-    for (int i = 0; i < 512 && list[i] != 0xFFFF; i++) {
+    for (int i = 0; i < VBE_MAX_LIST && list[i] != 0xFFFF && pr->n < KMS_MAX_MODES; i++) {
         uint16_t mode = list[i];
         memset(mi, 0, 256);
         if (!vbe_call(0x4F01, 0, mode, VBE_MODEINFO)) continue;
-        uint16_t attr = *(uint16_t *)mi;
-        if ((attr & 0x91) != 0x91) continue;         /* supported + graphics + linear fb */
-        if (mi[25] != 32 || mi[27] != 6) continue;   /* 32 bpp direct colour only */
-        struct prism_framebuffer c;
-        vbe_describe(&c, version);
-        if (!c.addr || c.pitch < c.width * 4 || c.width < 640 || c.height < 400) continue;
-        uint64_t area = (uint64_t)c.width * c.height;
-        if (want_w && c.width == want_w && c.height == want_h) exact = mode;
-        if (c.width <= VBE_AUTO_MAX_W && c.height <= VBE_AUTO_MAX_H) {
-            if (area > best_area) { best = mode; best_area = area; }
-        } else if (area < small_area) {
-            small = mode; small_area = area;
-        }
+        struct prism_display_mode *m = &pr->modes[pr->n];
+        if (!vbe_describe(m, &vbe_phys[pr->n], version)) continue;
+        m->id = mode;
+        pr->n++;
     }
-    uint16_t pick = exact ? exact : best ? best : small;   /* a mode that is not there: auto */
-    if (!pick) return 0;
+    if (pr->n <= 0) return -1;
 
-    memset(mi, 0, 256);
-    if (!vbe_call(0x4F01, 0, pick, VBE_MODEINFO)) return 0;
-    vbe_describe(fb, version);
-    return pick;
+    struct bios_regs r;
+    if (vbe_callx(0x4F03, 0, 0, 0, 0, &r)) {         /* current mode, BX bits 0-13 */
+        uint32_t cur = r.ebx & 0x3FFF;
+        for (int i = 0; i < pr->n; i++)
+            if (pr->modes[i].id == cur) { pr->current = i; break; }
+    }
+    pr->edid_len = vbe_read_edid(pr->edid);
+    return 0;
 }
 
-/* Called at the point of no return: switch the display to the chosen mode. */
-static void vbe_enter(void)
+int plat_kms_apply(struct prism_bootinfo *bi, const struct kms_probe *pr, const int *order, int n,
+                   unsigned quirks, struct prism_framebuffer *fb)
 {
-    struct prism_bootinfo *bi = vbe_bi;
-    if (!bi) return;
-    vbe_bi = NULL;
-    if (vbe_call(0x4F02, vbe_mode_id | 0x4000, 0, 0)) {   /* bit 14: linear fb, bit 15 clear: wipe it */
-        /* The pitch can change once the mode is really set: ask again. */
-        struct bios_regs r = { 0 };
-        r.intno = 0x10; r.eax = 0x4F06; r.ebx = 1;        /* get scan line length */
-        bios_call(&r);
-        if ((r.eax & 0xFFFF) == 0x004F && (r.ebx & 0xFFFF) >= bi->fb.width * 4)
-            bi->fb.pitch = r.ebx & 0xFFFF;
-        return;
+    (void)quirks;                                    /* a VBE mode set always clears the screen */
+    memset(&vbe_pending, 0, sizeof vbe_pending);
+    for (int t = 0; t < n && vbe_pending.n < KMS_MAX_TRIES; t++) {
+        int idx = order[t];
+        if (vbe_pending.n && vbe_phys[idx] != vbe_pending.fb[0].addr) continue;   /* see above */
+        int k = vbe_pending.n++;
+        vbe_pending.id[k] = (uint16_t)pr->modes[idx].id;
+        vbe_pending.idx[k] = idx;
+        fb_of(&vbe_pending.fb[k], &pr->modes[idx], vbe_phys[idx]);
     }
-    /* The BIOS refused after all: back to text mode and tell the kernel. */
-    struct bios_regs r = { 0 };
-    r.intno = 0x10; r.eax = 0x0003;
-    bios_call(&r);
+    if (!vbe_pending.n) return -1;
+    vbe_pending.bi = bi;
+    *fb = vbe_pending.fb[0];
+    return vbe_pending.idx[0];
+}
+
+void plat_kms_nofb(struct prism_bootinfo *bi)
+{
     memset(&bi->fb, 0, sizeof bi->fb);
     bi->flags = (bi->flags & ~PRISM_FLAG_FB) | PRISM_FLAG_VGATEXT;
 }
 
-/* Choose the kernel's display and describe it in the boot info. */
-static void vbe_setup(struct prism_bootinfo *bi)
+void plat_kms_restore(void) { memset(&vbe_pending, 0, sizeof vbe_pending); }
+
+/* Called at the point of no return: switch the display to the first mode the BIOS accepts. */
+static void vbe_enter(void)
 {
-    vbe_mode_id = vbe_pick(&bi->fb);
-    if (vbe_mode_id) {
-        bi->flags |= PRISM_FLAG_FB;                   /* no VGA text: it is invisible in a graphics mode */
-        vbe_bi = bi;
-    } else {
-        memset(&bi->fb, 0, sizeof bi->fb);
-        bi->flags |= PRISM_FLAG_VGATEXT;
+    struct prism_bootinfo *bi = vbe_pending.bi;
+    if (!bi) return;
+    vbe_pending.bi = NULL;
+    for (; vbe_pending.t < vbe_pending.n; vbe_pending.t++) {
+        int t = vbe_pending.t;
+        /* bit 14: linear fb, bit 15 clear: wipe it */
+        if (!vbe_call(0x4F02, vbe_pending.id[t] | 0x4000, 0, 0)) continue;
+        struct prism_framebuffer fb = vbe_pending.fb[t];
+        struct bios_regs r;
+        /* The pitch can change once the mode is really set: ask again. */
+        if (vbe_callx(0x4F06, 1, 0, 0, 0, &r) && (r.ebx & 0xFFFF) >= fb.width * 4)
+            fb.pitch = r.ebx & 0xFFFF;
+        kms_note_mode(bi, vbe_pending.idx[t], &fb);   /* t > 0: reported as a fallback */
+        return;
     }
+    /* The BIOS refused everything: back to text mode and tell the kernel. */
+    struct bios_regs r = { 0 };
+    r.intno = 0x10; r.eax = 0x0003;
+    bios_call(&r);
+    kms_note_none(bi);
 }
 
 void plat_fill_bootinfo(struct prism_bootinfo *bi)
 {
     bi->firmware = PRISM_FW_BIOS;
-    vbe_setup(bi);
     uint64_t ebda = (uint64_t)*(volatile uint16_t *)0x40E << 4;
     uint64_t rsdp = 0;
     if (ebda >= 0x80000 && ebda < 0xA0000) rsdp = scan_sig(ebda, ebda + 1024, "RSD PTR ", 8, rsdp_ok);

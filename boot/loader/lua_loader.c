@@ -13,6 +13,7 @@
 #include "lualib.h"
 #include "platform.h"
 #include "fs.h"
+#include "kms.h"
 
 #define LOADER_VERSION "PrismOS loader"
 #define LOADER_SCRIPT  "/boot/lua/loader.lua"
@@ -207,6 +208,87 @@ static int l_memmap(lua_State *L)
     return 1;
 }
 
+/* ---- boot-time KMS: loader.kms([refresh]) and loader.kms_plan([spec]) ------------- */
+
+static void set_int(lua_State *L, const char *k, lua_Integer v) { lua_pushinteger(L, v); lua_setfield(L, -2, k); }
+static void set_str(lua_State *L, const char *k, const char *v) { lua_pushstring(L, v); lua_setfield(L, -2, k); }
+static void set_bool(lua_State *L, const char *k, int v) { lua_pushboolean(L, v); lua_setfield(L, -2, k); }
+
+/* nil when there is no display; else { driver, policy, kind, current, native, modes = {...}, edid = {...} }
+ * (indices are Lua's: 1-based; `current` / `native` are absent when unknown) */
+static int l_kms(lua_State *L)
+{
+    struct kms_view v;
+    char pol[64];
+
+    if (kms_view_get(&v, lua_toboolean(L, 1)) < 0) { lua_pushnil(L); return 1; }
+    const struct kms_probe *pr = v.pr;
+    lua_newtable(L);
+    set_str(L, "driver", pr->driver == PRISM_DISP_DRIVER_GOP ? "gop" : "vbe");
+    kms_policy_str(&v.policy, pol, sizeof pol);
+    set_str(L, "policy", pol);
+    set_str(L, "kind", kms_kind_name(v.policy.kind));
+    if (pr->current >= 0) set_int(L, "current", pr->current + 1);
+    if (v.native >= 0) set_int(L, "native", v.native + 1);
+
+    lua_createtable(L, pr->n, 0);
+    for (int i = 0; i < pr->n; i++) {
+        const struct prism_display_mode *m = &pr->modes[i];
+        lua_newtable(L);
+        set_int(L, "id", m->id);
+        set_int(L, "width", m->width);
+        set_int(L, "height", m->height);
+        set_int(L, "pitch", m->pitch);
+        set_bool(L, "current", i == pr->current);
+        set_bool(L, "native", i == v.native);
+        set_bool(L, "usable", kms_mode_usable(m));
+        lua_rawseti(L, -2, i + 1);
+    }
+    lua_setfield(L, -2, "modes");
+
+    if (v.edid.valid) {
+        lua_newtable(L);
+        set_str(L, "mfg", v.edid.mfg);
+        set_str(L, "name", v.edid.name);
+        set_int(L, "product", v.edid.product);
+        set_int(L, "version", v.edid.version);
+        set_int(L, "revision", v.edid.revision);
+        set_int(L, "blocks", v.edid.blocks);
+        set_int(L, "pref_w", v.edid.pref_w);
+        set_int(L, "pref_h", v.edid.pref_h);
+        set_int(L, "width_mm", v.edid.width_mm);
+        set_int(L, "height_mm", v.edid.height_mm);
+        set_bool(L, "override", v.edid_override);
+        lua_setfield(L, -2, "edid");
+    }
+    return 1;
+}
+
+/* loader.kms_plan([spec]) -> { {index, width, height}, ... } best first, or nil, "message" */
+static int l_kms_plan(lua_State *L)
+{
+    struct kms_view v;
+    struct kms_policy used;
+    int order[KMS_MAX_MODES];
+    const char *spec = lua_isnoneornil(L, 1) ? NULL : luaL_checkstring(L, 1);
+
+    if (kms_view_get(&v, 0) < 0) { lua_pushnil(L); lua_pushstring(L, "no display"); return 2; }
+    int n = kms_plan(&v, spec, order, KMS_MAX_MODES, &used);
+    if (n < 0) { lua_pushnil(L); lua_pushfstring(L, "'%s' is not a resolution", spec); return 2; }
+    lua_createtable(L, n, 0);
+    for (int i = 0; i < n; i++) {
+        lua_newtable(L);
+        set_int(L, "index", order[i] + 1);
+        set_int(L, "width", v.pr->modes[order[i]].width);
+        set_int(L, "height", v.pr->modes[order[i]].height);
+        lua_rawseti(L, -2, i + 1);
+    }
+    char pol[64];
+    kms_policy_str(&used, pol, sizeof pol);
+    lua_pushstring(L, pol);
+    return 2;
+}
+
 static const luaL_Reg loader_funcs[] = {
     { "write", l_write }, { "size", l_size }, { "getkey", l_getkey },
     { "time", l_time }, { "delay", l_delay },{ "reboot", l_reboot },
@@ -215,6 +297,7 @@ static const luaL_Reg loader_funcs[] = {
     { "readfile", l_readfile }, { "stat", l_stat }, { "exists", l_exists },
     { "readdir", l_readdir },{ "load_kernel", l_load_kernel }, { "load_module", l_load_module },
     { "kernel", l_kernel }, { "boot", l_boot }, { "memmap", l_memmap },
+    { "kms", l_kms }, { "kms_plan", l_kms_plan },
     { NULL, NULL }
 };
 
