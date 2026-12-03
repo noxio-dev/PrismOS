@@ -3,17 +3,14 @@
 #include <stdio.h>
 #include <string.h>
 #include "platform.h"
+#include "input.h"
 
+/* Keys come through the input layer so that pointer packets are drained
+ * while a key is waited for: the i8042 queue cannot back up behind
+ * mouse bytes, even in code that never looks at the pointer. */
 int console_getkey(int timeout_ms)
 {
-    uint64_t start = plat_ms();
-    for (;;) {
-        int k = plat_key_poll();
-        if (k) return k;
-        if (timeout_ms >= 0 && plat_ms() - start >= (uint64_t)timeout_ms)
-            return -1;
-        plat_idle();
-    }
+    return input_getkey(timeout_ms);
 }
 
 const char *key_name(int key, char *buf)

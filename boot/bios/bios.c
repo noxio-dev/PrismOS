@@ -6,7 +6,9 @@
 #include <prism.inc>
 #include "../loader/platform.h"
 #include "../loader/fs.h"
+#include "../loader/input.h"
 #include "../loader/kms.h"
+#include "../loader/ps2.h"
 #include "bios.h"
 
 void loader_main(void);
@@ -53,6 +55,26 @@ static void vga_cursor(int x, int y, int visible)
 static struct term_backend vga_term = {
     80, 25, vga_put, vga_clear, vga_scroll, vga_cursor, serial_raw
 };
+
+/* ---- keyboard modifiers, pointer ------------------------------------------ */
+
+/* The BIOS data area keeps the shift flags, USB legacy emulation included:
+ * R/L shift (0x01/0x02), ctrl (0x04), alt (0x08).  Best effort -- read
+ * along the polls, it costs nothing. */
+int plat_key_mods(void)
+{
+    uint8_t f = *(volatile uint8_t *)0x417;
+    return ((f & 0x03) ? INPUT_MOD_SHIFT : 0)
+         | ((f & 0x04) ? INPUT_MOD_CTRL : 0)
+         | ((f & 0x08) ? INPUT_MOD_ALT : 0);
+}
+
+int plat_mouse_present(void) { return ps2_mouse_present(); }
+
+int plat_mouse_poll(int *dx, int *dy, int *wheel, int *buttons)
+{
+    return ps2_mouse_poll(dx, dy, wheel, buttons);
+}
 
 /* ---- time, keyboard, reboot ---------------------------------------------- */
 
@@ -214,6 +236,7 @@ int plat_exit(struct prism_mmap_entry *buf, int max)
     if (n <= 0) return -1;
     n = mmap_carve(buf, n, max, 0, 0x100000, PRISM_MEM_RESERVED);
     n = mmap_carve(buf, n, max, LOADER_ADDR, LOADER_STACK_TOP - LOADER_ADDR, PRISM_MEM_LOADER);
+    ps2_mouse_quiet();                                 /* the mouse stops reporting at the handoff */
     vbe_enter();                                       /* last BIOS call: no way back from here */
     return n;
 }
@@ -502,6 +525,10 @@ void bios_main(struct boot1_info *info)
     thunk = (void (*)(void))info->thunk;
     serial_init();
     idt_init();
+
+    /* the mouse, when there is one: polled off the i8042 aux port, with
+     * the keyboard left entirely the BIOS's (INT 16h) */
+    ps2_mouse_init();
 
     struct bios_regs r = { 0 };
     r.intno = 0x10; r.eax = 0x0003;                   /* 80x25 text mode */

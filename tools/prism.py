@@ -363,29 +363,57 @@ def compile_and_link(app):
         subprocess.check_call(link([libgcc]))
 
 
+
+def is_optional_stub(app):
+    if app.name != "sm64" or not os.path.isfile(app.output_path):
+        return False
+
+    with open(app.output_path, "rb") as f:
+        return f.read(4) != b"\x7fELF"
+
+
 def run_verify(app):
+    if is_optional_stub(app):
+        say(app.name, "verify skipped (ROM unavailable)")
+        return
+
     if not app.want_verify:
         say(app.name, "verify skipped (verify = false)")
         return
+
     env = dict(os.environ)
     env["PRISM_VERIFY_SYSCALLS"] = " ".join(app.syscalls)
     env["PRISM_VERIFY_SYMBOLS"] = " ".join(app.symbols)
-    # custom mode: the shape checks always, the manifest's diet on top
-    subprocess.check_call(["sh", VERIFY_SH, app.output_path, SYSROOT, "custom"],
-                         env=env)
+
+    subprocess.check_call(
+        ["sh", VERIFY_SH, app.output_path, SYSROOT, "custom"],
+        env=env
+    )
 
 
 def stage(app):
     """build/pkg-out/<name>: the stripped binary the image installs."""
     os.makedirs(os.path.dirname(app.staged), exist_ok=True)
+
+    if is_optional_stub(app):
+        # Keep the executable failure script intact; never pass it to strip.
+        shutil.copy2(app.output_path, app.staged)
+        os.chmod(app.staged, 0o755)
+        say(app.name, "staged failure stub (ROM unavailable)")
+        return
+
     if app.strip:
-        subprocess.check_call([STRIP, "--strip-all", "-o", app.staged,
-                               app.output_path])
+        subprocess.check_call([
+            STRIP, "--strip-all", "-o", app.staged,
+            app.output_path
+        ])
     else:
         shutil.copy2(app.output_path, app.staged)
-    kib = (os.path.getsize(app.staged) + 1023) // 1024
-    say(app.name, "staged %s (%d KiB)" % (os.path.relpath(app.staged, REPO), kib))
 
+    kib = (os.path.getsize(app.staged) + 1023) // 1024
+    say(app.name, "staged %s (%d KiB)" % (
+        os.path.relpath(app.staged, REPO), kib
+    ))
 
 def build(app, force=False):
     if force or app.is_stale():

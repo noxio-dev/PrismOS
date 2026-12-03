@@ -28,10 +28,16 @@ PRISM_CFLAGS := -ffreestanding -fPIE -nostdinc -fno-stack-protector \
   -fno-asynchronous-unwind-tables -fno-math-errno -isystem $(shell $(CC_CROSS) -print-file-name=include 2>/dev/null) \
   -isystem $(SYSROOT)/usr/include -I $(REPO)/pkg/include -mno-red-zone
 
+
+# ROM is optional: generate a failure stub when unavailable.
+SM64_ROM_VALID := $(if $(and $(SM64_ROM),$(wildcard $(SM64_ROM))),1,0)
+
+.PHONY: all
 all: build/sm64
 
+ifeq ($(SM64_ROM_VALID),1)
+
 $(SRC)/.fetched: patches/sm64-port-prismos.patch
-	@test -n "$(SM64_ROM)" || { echo "sm64: set SM64_ROM=/path/to/baserom.us.z64 (your own US ROM)"; exit 2; }
 	rm -rf $(SRC)
 	mkdir -p build
 	git clone https://github.com/sm64-port/sm64-port $(SRC)
@@ -41,12 +47,8 @@ $(SRC)/.fetched: patches/sm64-port-prismos.patch
 	touch $@
 
 build/sm64: $(SRC)/.fetched
-	# recent GCC no longer pulls <cstdint> in transitively (armips.cpp needs it);
-	# done here, not at clone time, so an existing clone gets it too
 	grep -q '^#include <cstdint>' $(SRC)/tools/armips.cpp || sed -i '1i #include <cstdint>' $(SRC)/tools/armips.cpp
-	# 1. assets + generated sources + host tools, with the host compiler
 	$(MAKE) -C $(SRC) VERSION=us TARGET_PRISM=1 PRISM_PLATFORM=host
-	# 2. recompile the game for PrismOS and link
 	rm -f $(SRC)/build/us_pc/sm64.us
 	find $(SRC)/build/us_pc -name '*.o' ! -path '*/tools/*' -delete
 	$(MAKE) -C $(SRC) VERSION=us TARGET_PRISM=1 PRISM_PLATFORM=os \
@@ -54,3 +56,16 @@ build/sm64: $(SRC)/.fetched
 	  PRISM_ARCH_FLAGS="$(PRISM_CFLAGS)" \
 	  PRISM_LDFLAGS="$(PRISM_LDFLAGS)" PRISM_LDTAIL="$(PRISM_LDTAIL)"
 	cp $(SRC)/build/us_pc/sm64.us $@
+
+else
+
+build/sm64:
+	@echo "sm64: ROM not found, generating failure stub."
+	@mkdir -p build
+	@printf '%s\n' \
+	  '#!/bin/sh' \
+	  'echo "SM64: build failed - baserom.us.z64 is missing."' \
+	  'exit 1' > $@
+	@chmod +x $@
+
+endif

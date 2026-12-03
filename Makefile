@@ -75,9 +75,9 @@ EFI_CFLAGS  := -target x86_64-unknown-windows -fshort-wchar -mno-stack-arg-probe
 LUA_FLAGS   := -w -include boot/loader/lua_prism.h
 
 LIBSA_SRCS  := $(addprefix boot/libsa/,string.c stdlib.c printf.c math.c stdio.c setjmp.c)
-LOADER_SRCS := $(addprefix boot/loader/,boot.c console.c env.c fsutil.c kms.c kms_core.c lua_loader.c main.c term.c serial.c)
+LOADER_SRCS := $(addprefix boot/loader/,boot.c console.c env.c fsutil.c input.c kms.c kms_core.c lua_loader.c main.c term.c serial.c)
 LUA_SRCS    := $(wildcard contrib/lua/*.c)
-BIOS_SRCS   := boot/bios/bios.c boot/bios/disk.c boot/loader/fat.c boot/loader/ext4.c
+BIOS_SRCS   := boot/bios/bios.c boot/bios/disk.c boot/loader/fat.c boot/loader/ext4.c boot/loader/ps2.c
 
 COMMON_SRCS := $(LIBSA_SRCS) $(LOADER_SRCS) $(LUA_SRCS)
 
@@ -86,7 +86,7 @@ EFI_OBJS  := $(patsubst %.c,$B/efi/%.o,$(COMMON_SRCS) boot/loader/ext4.c $(wildc
 
 # ---- default target ----------------------------------------------------
 
-.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest pkgs binutils busybox busyboxtest nano xorg libdrm pixman cxx cxxprep userland bash bashtest
+.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest pkgs binutils busybox busyboxtest nano xorg libdrm pixman cxx cxxprep userland bash bashtest mouse_test inputtest
 all: $B/$(NAME).img
 
 # ---- compile rules -------------------------------------------------------
@@ -811,6 +811,26 @@ kmstest:
 	$(B)/kms_host
 	rustc --edition 2021 --test tests/boot_display_host.rs -o $(B)/boot_display_host
 	$(B)/boot_display_host --test-threads=1
+
+# Host-side tests of the loader's input layer (no QEMU needed): input.c and
+# ps2.c are built unchanged (tests/input_host.c includes them with a fake
+# platform.h): the PS/2 mouse bring-up and packet decoder against a simulated
+# i8042, the unified layer against scripted keys and packets -- both under
+# ASan + UBSan.
+.PHONY: inputtest
+inputtest:
+	@mkdir -p $(B)
+	$(HOSTCC) -std=gnu11 -Wall -Wextra -g -fsanitize=address,undefined -I include -I boot/loader \
+	    tests/input_host.c -o $(B)/input_host
+	$(B)/input_host
+
+# The loader's mouse + keyboard, driven through QEMU's monitor: mouse_move
+# / mouse_button move the pointer over the menu (the serial console mirrors
+# what it draws), a click runs the entry under it, sendkey proves the BIOS
+# keyboard still works beside the polled i8042 aux port.
+.PHONY: mouse_test
+mouse_test: $B/$(NAME).img $(DATA_IMG)
+	$(PYTHON) -u tests/mouse_test.py $< "$(QEMU)"
 
 # Host-side test of the keyboard decoder (no QEMU needed).
 .PHONY: keytest

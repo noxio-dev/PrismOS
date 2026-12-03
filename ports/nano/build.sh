@@ -252,7 +252,11 @@ PREFIX=$REPO/build/toolchain/usr
 SYSROOT=$PREFIX/x86_64-prismos
 # the port's own sysroot, where the curses stage installs its headers,
 # the static archives and the DSO
-PORTSYS=$(cd "$(dirname "$0")/sysroot" 2>/dev/null && pwd)
+PORTSYS=
+PORTSYS_DIR=$(dirname "$0")/sysroot
+if [ -d "$PORTSYS_DIR" ]; then
+    PORTSYS=$(cd "$PORTSYS_DIR" && pwd)
+fi
 CCRAW=$PREFIX/bin/x86_64-prismos-gcc
 LD=$PREFIX/bin/x86_64-prismos-ld
 CRTBEGIN=$($CCRAW -print-file-name=crtbeginS.o)
