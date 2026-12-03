@@ -2,7 +2,7 @@
 /* Copyright (c) 2026 noxio-dev */
 #include <stdio.h>
 #include "platform.h"
-#include "fs.h"
+#include "input.h"
 
 /*
  * Common entry, called by the platform backend once the console, the heap
@@ -12,6 +12,8 @@
 void loader_main(void)
 {
     printf("PrismOS loader (%s)\n", plat_name());
+
+    input_init();               /* keyboard modifiers, pointer position */
 
     if (loader_run() == 0) {
         printf("loader.lua returned without booting\n");

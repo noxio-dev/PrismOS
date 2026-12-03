@@ -47,6 +47,33 @@ int  serial_key(void);              /* key code or 0 */
 int  console_getkey(int timeout_ms);
 const char *key_name(int key, char *buf);
 
+/* keyboard modifiers as of the last poll: INPUT_MOD_* from input.h
+ * (shift / ctrl / alt).  Best effort: the BIOS reports them live out of
+ * its data area, UEFI as of the last key it delivered. */
+int  plat_key_mods(void);
+
+/* the pointer (mouse), one packet per call:
+ *   1 when a full packet was consumed, 0 when nothing is pending.
+ * dx / dy are pointer units (mickeys) with Y positive DOWN, wheel is
+ * +1/-1 steps (positive up), buttons is the PS/2 order: bit0 left,
+ * bit1 right, bit2 middle.  0 forever when there is no pointer. */
+int  plat_mouse_present(void);
+int  plat_mouse_poll(int *dx, int *dy, int *wheel, int *buttons);
+
+/* ---- unified input (input.c) -------------------------------------------- */
+
+/* see input.h: keys and pointer as one event stream, the pointer held
+ * as a position in console cells */
+struct input_event;
+void input_init(void);
+int  input_getevent(struct input_event *ev, int timeout_ms);
+int  input_getkey(int timeout_ms);
+void input_pump(void);
+int  input_pointer_present(void);
+void input_pointer_pos(int *x, int *y);
+int  input_pointer_buttons(void);
+int  input_key_mods(void);
+
 /* ---- platform backend (bios/ or efi/) ----------------------------- */
 
 const char *plat_name(void);                 /* "bios" or "uefi" */

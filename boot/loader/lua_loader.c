@@ -12,6 +12,7 @@
 #include "lauxlib.h"
 #include "lualib.h"
 #include "platform.h"
+#include "input.h"
 #include "fs.h"
 #include "kms.h"
 
@@ -50,6 +51,108 @@ static int l_time(lua_State *L) { lua_pushinteger(L, (lua_Integer)plat_ms()); re
 static int l_delay(lua_State *L) { plat_sleep((unsigned)luaL_checkinteger(L, 1)); return 0; }
 static int l_reboot(lua_State *L) { (void)L; plat_reboot(); }
 static int l_shutdown(lua_State *L) { (void)L; plat_shutdown(); }
+
+/* ---- input (input.c) ------------------------------------------------- */
+
+static void set_int(lua_State *L, const char *k, lua_Integer v) { lua_pushinteger(L, v); lua_setfield(L, -2, k); }
+static void set_str(lua_State *L, const char *k, const char *v) { lua_pushstring(L, v); lua_setfield(L, -2, k); }
+
+static const char *input_btn_name(int b)
+{
+    return b == INPUT_BTN_L ? "left" : b == INPUT_BTN_R ? "right" : "middle";
+}
+
+static void push_mods(lua_State *L, int mods)
+{
+    char buf[24];
+    int n = 0;
+    if (mods & INPUT_MOD_CTRL)  n += snprintf(buf + n, sizeof buf - n, n ? "-ctrl" : "ctrl");
+    if (mods & INPUT_MOD_ALT)   n += snprintf(buf + n, sizeof buf - n, n ? "-alt" : "alt");
+    if (mods & INPUT_MOD_SHIFT) n += snprintf(buf + n, sizeof buf - n, n ? "-shift" : "shift");
+    if (n <= 0) buf[0] = 0;
+    lua_pushstring(L, buf);
+}
+
+static void push_buttons(lua_State *L, int buttons)
+{
+    lua_pushboolean(L, buttons & INPUT_BTN_L); lua_setfield(L, -2, "left");
+    lua_pushboolean(L, buttons & INPUT_BTN_R); lua_setfield(L, -2, "right");
+    lua_pushboolean(L, buttons & INPUT_BTN_M); lua_setfield(L, -2, "middle");
+}
+
+/* loader.event([timeout_ms]) -> nil on timeout, else
+ *   { type = "key",   name = "enter",            mods = "ctrl" }   mods is ""
+ *     when none, "ctrl-alt" style otherwise; name is what
+ *     loader.getkey() returns
+ *   { type = "move",   x = 12, y = 4, left/right/middle = bool }
+ *   { type = "down",   button = "left", x = 12, y = 4 }   ("up" too)
+ *   { type = "wheel",  delta = 1, x = 12, y = 4 }    +1 up, -1 down
+ * x / y are console cells, 0-based, origin top-left. */
+static int l_event(lua_State *L)
+{
+    struct input_event ev;
+    char buf[8];
+    if (!input_getevent(&ev, (int)luaL_optinteger(L, 1, -1))) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_newtable(L);
+    switch (ev.type) {
+    case INPUT_KEY:
+        set_str(L, "type", "key");
+        set_str(L, "name", key_name(ev.key, buf));
+        push_mods(L, ev.mods);
+        lua_setfield(L, -2, "mods");
+        break;
+    case INPUT_MOVE:
+        set_str(L, "type", "move");
+        set_int(L, "x", ev.x);
+        set_int(L, "y", ev.y);
+        push_buttons(L, ev.buttons);
+        break;
+    case INPUT_DOWN:
+    case INPUT_UP:
+        set_str(L, "type", ev.type == INPUT_DOWN ? "down" : "up");
+        set_str(L, "button", input_btn_name(ev.button));
+        set_int(L, "x", ev.x);
+        set_int(L, "y", ev.y);
+        break;
+    case INPUT_WHEEL:
+        set_str(L, "type", "wheel");
+        set_int(L, "delta", ev.wheel);
+        set_int(L, "x", ev.x);
+        set_int(L, "y", ev.y);
+        break;
+    default:
+        set_str(L, "type", "?");
+    }
+    return 1;
+}
+
+/* loader.mouse() -> nil when there is no pointer, else the instantaneous
+ * { x = 12, y = 4, left = false, right = false, middle = false } */
+static int l_mouse(lua_State *L)
+{
+    int x, y;
+    if (!input_pointer_present()) { lua_pushnil(L); return 1; }
+    input_pointer_pos(&x, &y);
+    lua_newtable(L);
+    set_int(L, "x", x);
+    set_int(L, "y", y);
+    push_buttons(L, input_pointer_buttons());
+    return 1;
+}
+
+/* the keyboard modifiers right now: { shift = false, ctrl = false, alt = false } */
+static int l_mods(lua_State *L)
+{
+    int m = input_key_mods();
+    lua_newtable(L);
+    lua_pushboolean(L, m & INPUT_MOD_SHIFT); lua_setfield(L, -2, "shift");
+    lua_pushboolean(L, m & INPUT_MOD_CTRL);  lua_setfield(L, -2, "ctrl");
+    lua_pushboolean(L, m & INPUT_MOD_ALT);   lua_setfield(L, -2, "alt");
+    return 1;
+}
 
 /* ---- environment ---------------------------------------------------- */
 
@@ -210,10 +313,7 @@ static int l_memmap(lua_State *L)
 
 /* ---- boot-time KMS: loader.kms([refresh]) and loader.kms_plan([spec]) ------------- */
 
-static void set_int(lua_State *L, const char *k, lua_Integer v) { lua_pushinteger(L, v); lua_setfield(L, -2, k); }
-static void set_str(lua_State *L, const char *k, const char *v) { lua_pushstring(L, v); lua_setfield(L, -2, k); }
 static void set_bool(lua_State *L, const char *k, int v) { lua_pushboolean(L, v); lua_setfield(L, -2, k); }
-
 /* nil when there is no display; else { driver, policy, kind, current, native, modes = {...}, edid = {...} }
  * (indices are Lua's: 1-based; `current` / `native` are absent when unknown) */
 static int l_kms(lua_State *L)
@@ -291,6 +391,7 @@ static int l_kms_plan(lua_State *L)
 
 static const luaL_Reg loader_funcs[] = {
     { "write", l_write }, { "size", l_size }, { "getkey", l_getkey },
+    { "event", l_event }, { "mouse", l_mouse }, { "mods", l_mods },
     { "time", l_time }, { "delay", l_delay },{ "reboot", l_reboot },
     { "shutdown", l_shutdown }, { "getenv", l_getenv }, { "setenv", l_setenv },
     { "unsetenv", l_unsetenv },{ "environ", l_environ },

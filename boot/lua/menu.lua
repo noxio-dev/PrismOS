@@ -3,6 +3,11 @@
 --
 -- Boot menu.  Draws with ANSI escapes only, so it looks the same on the
 -- VGA console, the UEFI console and a serial terminal.  ASCII only.
+--
+-- The mouse works too (loader_mouse="NO" turns it off): the pointer is a
+-- reversed cell over the text, hover selects the entry under it, click
+-- runs it and the wheel walks the list.  Pointer events come from
+-- loader.event(), the unified input stream (keys and pointer together).
 
 local config = require("config")
 local menu = {}
@@ -122,6 +127,48 @@ local function label(item)
 end
 
 -- ---------------------------------------------------------------------------
+-- Menu geometry (rows / cols here are ANSI's: 1-based)
+--
+--   rows 2-6   the logo
+--   row  8     the title
+--   row  10    box top
+--   rows 11-10+#items   the entries (draw_item knows the padding)
+--   row  13+#items      box bottom
+--   row  rows-2         the footer line
+--
+-- Pointer cells from loader.event() are 0-based; +1 on both axes here.
+-- ---------------------------------------------------------------------------
+
+local sel = 1
+local bw, bx = 44, 1
+local title_text, title_x
+local countdown_left
+local mrows, mcols = 25, 80
+
+local function geom()
+    mrows, mcols = loader.size()
+    bw, bx = 44, math.max(1, (mcols - 44) // 2)
+end
+
+local function item_row(i) return 10 + i end     -- ANSI row of items[i]
+
+-- the entry on this pointer cell, or nil (pointer cells are 0-based)
+local function item_at(x, y)
+    local i = y - 9                             -- items[i] sits on row 10+i
+    if i < 1 or i > #items then return nil end
+    if x < bx - 1 or x > bx + bw - 3 then return nil end
+    return i
+end
+
+local function draw_item(i)
+    local text = (" %s. %s"):format(items[i].key, label(items[i]))
+    text = text .. (" "):rep(bw - 4 - #text)
+    out(at(item_row(i), bx + 1))
+    if i == sel then out(sgr("0;30;47") .. " " .. text:sub(1, bw - 3) .. sgr("0;37"))
+    else out(" " .. text:sub(1, bw - 3)) end
+end
+
+-- ---------------------------------------------------------------------------
 -- Animated rainbow logo
 --
 -- Instead of swapping 5 block colors per line, every character gets its own
@@ -221,8 +268,7 @@ end
 -- Old-style animation: 5 solid colors shifting down one line per frame.
 local rainbow = { "1;31", "1;33", "1;32", "1;36", "1;34" }
 local function draw_logo_step()
-    local _, cols = loader.size()
-    local x = math.max(1, (cols - #logo[1]) // 2)
+    local x = math.max(1, (mcols - #logo[1]) // 2)
     for i, l in ipairs(logo) do
         out(at(1 + i, x) .. sgr(rainbow[(i + frame - 1) % #rainbow + 1]) .. l .. sgr("0"))
     end
@@ -231,8 +277,7 @@ end
 local function draw_logo()
     if anim_mode == "off" then return end
     if anim_mode == "rainbow" then draw_logo_step() return end
-    local _, cols = loader.size()
-    local x = math.max(1, (cols - #logo[1]) // 2)
+    local x = math.max(1, (mcols - #logo[1]) // 2)
     for i, l in ipairs(logo) do
         draw_logo_line(i, l, x)
     end
@@ -247,37 +292,100 @@ local function tick_logo(now)
     end
 end
 
-local function draw(sel)
-    local rows, cols = loader.size()
-    out(sgr("0") .. ESC .. "?25l" .. ESC .. "2J")
-    frame = 0
-    draw_logo()
-    local title = config.get("loader_menu_title", "Welcome to PrismOS")
-    out(at(8, math.max(1, (cols - #title) // 2)) .. sgr("1;37") .. title)
+-- ---------------------------------------------------------------------------
+-- The pointer (a reversed cell over the text)
+--
+-- The menu is a text screen, so the pointer is one cell: a bold 'X' on a
+-- reversed background.  Moving it redraws exactly two rows (the one it
+-- leaves -- restored from the menu's own geometry -- and the one it lands
+-- on), so pointer traffic on the serial console stays cheap.  The logo
+-- redraws whole: it animates anyway.
+-- ---------------------------------------------------------------------------
 
-    local bw, bx = 44, math.max(1, (cols - 44) // 2)
+local pointer_on, pointer_shown
+local px, py = 0, 0
+
+local function draw_pointer()
+    if not pointer_on or not pointer_shown then return end
+    out(at(py + 1, px + 1) .. sgr("1;30;47") .. "X" .. sgr("0;37"))
+end
+
+-- Redraw one menu row the way draw() painted it (ANSI row = y + 1).
+local function draw_row(y)
+    if y >= 1 and y <= 5 then
+        draw_logo()                            -- the logo redraws whole
+    elseif y == 7 then
+        out(at(8, title_x) .. sgr("1;37") .. title_text .. sgr("0;37"))
+    elseif y == 9 or y == 12 + #items then     -- box top / bottom
+        out(sgr("0;37") .. at(y + 1, bx) .. "+" .. ("-"):rep(bw - 2) .. "+")
+    elseif y > 9 and y < 12 + #items then
+        local i = y - 9
+        if i >= 1 and i <= #items then draw_item(i)
+        else out(sgr("0;37") .. at(y + 1, bx) .. "|" .. (" "):rep(bw - 2) .. "|") end
+    elseif y == mrows - 3 then                 -- the footer line
+        out(sgr("0;37") .. at(mrows - 2, 2)
+            .. ("%s | %s | Lua %s"):format(loader.version, loader.platform:upper(),
+                loader.lua_version:gsub("^Lua ", "")))
+    elseif y == mrows - 5 and countdown_left then
+        out(at(mrows - 4, 2) .. sgr("0;33") .. ESC .. "K")
+        out(("Autoboot in %d second%s: [Enter] boot now, [Esc] prompt, any other key stops.")
+            :format(countdown_left, countdown_left == 1 and "" or "s") .. sgr("0"))
+    else
+        out(sgr("0;37") .. at(y + 1, 1) .. ESC .. "K")
+    end
+end
+
+local function pointer_erase()
+    if not pointer_on or not pointer_shown then return end
+    pointer_shown = false
+    draw_row(py)
+end
+
+local function draw()
+    out(sgr("0") .. ESC .. "?25l" .. ESC .. "2J")
+    pointer_shown = false                     -- the screen just went blank
+    frame = 0
+    geom()
+    draw_logo()
+    title_text = config.get("loader_menu_title", "Welcome to PrismOS")
+    title_x = math.max(1, (mcols - #title_text) // 2)
+    out(at(8, title_x) .. sgr("1;37") .. title_text)
+
     out(sgr("0;37") .. at(10, bx) .. "+" .. ("-"):rep(bw - 2) .. "+")
     for r = 1, #items + 2 do
         out(at(10 + r, bx) .. "|" .. (" "):rep(bw - 2) .. "|")
     end
-    out(at(11 + #items + 2, bx) .. "+" .. ("-"):rep(bw - 2) .. "+")
-    for i, item in ipairs(items) do
-        local text = (" %s. %s"):format(item.key, label(item))
-        text = text .. (" "):rep(bw - 4 - #text)
-        out(at(11 + i, bx + 1))
-        if i == sel then out(sgr("0;30;47") .. " " .. text:sub(1, bw - 3) .. sgr("0;37"))
-        else out(" " .. text:sub(1, bw - 3)) end
+    out(at(13 + #items, bx) .. "+" .. ("-"):rep(bw - 2) .. "+")
+    for i = 1, #items do draw_item(i) end
+    out(sgr("0;37") .. at(mrows - 2, 2) .. ("%s | %s | Lua %s"):format(loader.version, loader.platform:upper(), loader.lua_version:gsub("^Lua ", "")))
+    if pointer_on then
+        pointer_shown = true
+        draw_pointer()
     end
-    out(sgr("0;37") .. at(rows - 2, 2) .. ("%s | %s | Lua %s"):format(loader.version, loader.platform:upper(), loader.lua_version:gsub("^Lua ", "")))
+end
+
+local function pointer_move(x, y)
+    if not pointer_on then return end
+    if x == px and y == py then return end
+    pointer_erase()
+    px, py = x, y
+    local i = item_at(px, py)
+    if i and i ~= sel then
+        sel = i
+        draw()                                 -- hover selects the entry
+    else
+        pointer_shown = true
+        draw_pointer()
+    end
 end
 
 local function countdown_line(n)
-    local rows = loader.size()
-    out(at(rows - 4, 2) .. sgr("0;33") .. ESC .. "K")
+    out(at(mrows - 4, 2) .. sgr("0;33") .. ESC .. "K")
     if n then
         out(("Autoboot in %d second%s: [Enter] boot now, [Esc] prompt, any other key stops."):format(n, n == 1 and "" or "s"))
     end
     out(sgr("0"))
+    countdown_left = n
 end
 
 -- Resolve animation settings from config (with sane defaults).
@@ -300,8 +408,14 @@ end
 function menu.run()
     color = config.yes("loader_color") or loader.getenv("loader_color") == nil
     setup_anim()
-    local sel = 1
-    draw(sel)
+    sel = 1
+    -- pointer_on: loader_mouse="NO" turns it off, otherwise any present mouse
+    pointer_on = (config.yes("loader_mouse") or loader.getenv("loader_mouse") == nil)
+        and loader.mouse() ~= nil
+    local m = loader.mouse()
+    px, py = m and m.x or mcols // 2, m and m.y or mrows // 2
+    geom()
+    draw()
 
     local delay = config.autoboot_delay()
     if delay then
@@ -312,30 +426,41 @@ function menu.run()
             if left <= 0 then
                 countdown_line(nil)
                 boot()
-                draw(sel)
+                draw()
                 break
             end
             if left ~= last then countdown_line(left); last = left end
             tick_logo(loader.time())
-            local k = loader.getkey(FRAME_MS)
-            if k == "enter" then boot(); draw(sel); break
-            elseif k == "esc" then
-                countdown_line(nil)
-                out(ESC .. "?25h")
-                return "cli"
-            elseif k then countdown_line(nil); break end
+            local ev = loader.event(FRAME_MS)
+            if ev then
+                if ev.type == "key" then
+                    local k = ev.name
+                    if k == "enter" then countdown_line(nil); boot(); draw(); break
+                    elseif k == "esc" then
+                        countdown_line(nil)
+                        out(ESC .. "?25h")
+                        return "cli"
+                    else countdown_line(nil); break end
+                elseif ev.type == "move" then
+                    pointer_move(ev.x, ev.y)
+                else                                    -- click / wheel: intentional
+                    countdown_line(nil)
+                    break
+                end
+            end
         end
     end
 
     while true do
         -- Poll with a timeout so the logo keeps animating while idle.
-        local k = loader.getkey(FRAME_MS)
-        if k == nil then
+        local ev = loader.event(FRAME_MS)
+        if ev == nil then
             tick_logo(loader.time())
-        else
+        elseif ev.type == "key" then
+            local k = ev.name
             local act
-            if k == "up" then sel = (sel - 2) % #items + 1; draw(sel)
-            elseif k == "down" then sel = sel % #items + 1; draw(sel)
+            if k == "up" then sel = (sel - 2) % #items + 1; draw()
+            elseif k == "down" then sel = sel % #items + 1; draw()
             elseif k == "enter" then act = items[sel].run()
             elseif k == "esc" then act = "cli"
             else
@@ -347,10 +472,27 @@ function menu.run()
                 out(ESC .. "?25h")
                 return "cli"
             elseif act == "redraw" then
-                draw(sel)
+                draw()
+            end
+        elseif ev.type == "move" then
+            pointer_move(ev.x, ev.y)
+        elseif ev.type == "wheel" then
+            sel = (sel - 1 - ev.delta) % #items + 1      -- +1 up, -1 down
+            draw()
+        elseif ev.type == "down" and ev.button == "left" then
+            local i = item_at(ev.x, ev.y)
+            if i then
+                sel = i
+                local act = items[sel].run()
+                if act == "cli" then
+                    out(ESC .. "?25h")
+                    return "cli"
+                elseif act == "redraw" then
+                    draw()
+                end
             end
         end
     end
 end
 
-return menu 
+return menu

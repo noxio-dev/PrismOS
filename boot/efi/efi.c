@@ -6,6 +6,7 @@
 #include "efi.h"
 #include "../loader/platform.h"
 #include "../loader/fs.h"
+#include "../loader/input.h"
 
 void loader_main(void);
 
@@ -113,16 +114,20 @@ static struct term_backend efi_term = { 80, 25, efi_put, efi_clear, efi_scroll, 
 
 /* ---- keyboard ------------------------------------------------------------------ */
 
-int plat_key_poll(void)
+/* the plain protocol only.  The extended one (EFI_SIMPLE_TEXT_INPUT_EX,
+ * which carries the modifier keys) does fault on OVMF's console splitter
+ * after a few reads -- the modifiers stay unavailable here, and the BIOS
+ * side reports them out of its data area instead. */
+int plat_key_mods(void) { return 0; }
+
+static int key_of(const EFI_INPUT_KEY *k)
 {
-    EFI_INPUT_KEY k;
-    if (efi_st->con_in->read_key_stroke(efi_st->con_in, &k) != EFI_SUCCESS) return 0;
-    if (k.unicode_char) {
-        if (k.unicode_char == 127) return 8;
-        if (k.unicode_char == '\n') return 13;
-        return k.unicode_char < 256 ? k.unicode_char : 0;
+    if (k->unicode_char) {
+        if (k->unicode_char == 127) return 8;
+        if (k->unicode_char == '\n') return 13;
+        return k->unicode_char < 256 ? k->unicode_char : 0;
     }
-    switch (k.scan_code) {
+    switch (k->scan_code) {
     case SCAN_UP: return KEY_UP;       case SCAN_DOWN: return KEY_DOWN;
     case SCAN_LEFT: return KEY_LEFT;   case SCAN_RIGHT: return KEY_RIGHT;
     case SCAN_HOME: return KEY_HOME;   case SCAN_END: return KEY_END;
@@ -131,8 +136,45 @@ int plat_key_poll(void)
     case SCAN_ESC: return 27;
     case SCAN_F11: return KEY_F1 + 10; case SCAN_F12: return KEY_F1 + 11;
     }
-    if (k.scan_code >= SCAN_F1 && k.scan_code < SCAN_F1 + 10) return KEY_F1 + (k.scan_code - SCAN_F1);
+    if (k->scan_code >= SCAN_F1 && k->scan_code < SCAN_F1 + 10) return KEY_F1 + (k->scan_code - SCAN_F1);
     return 0;
+}
+
+int plat_key_poll(void)
+{
+    EFI_INPUT_KEY k;
+    if (efi_st->con_in->read_key_stroke(efi_st->con_in, &k) != EFI_SUCCESS) return 0;
+    return key_of(&k);
+}
+
+/* ---- pointer ------------------------------------------------------------------- */
+
+/* the firmware's own pointer device (PS/2 or USB -- both surface as
+ * EFI_SIMPLE_POINTER_PROTOCOL), polled the way the BIOS side is */
+static EFI_SIMPLE_POINTER_PROTOCOL *pointer;
+static int pointer_buttons;
+
+int plat_mouse_present(void) { return pointer != NULL; }
+
+int plat_mouse_poll(int *dx, int *dy, int *wheel, int *buttons)
+{
+    if (!pointer) return 0;
+    for (;;) {
+        EFI_SIMPLE_POINTER_STATE st;
+        int b;
+        if (pointer->get_state(pointer, &st) != EFI_SUCCESS) return 0;   /* NOT_READY: nothing new */
+        b = (st.LeftButton ? INPUT_BTN_L : 0) | (st.RightButton ? INPUT_BTN_R : 0);
+        if (st.RelativeMovementX | st.RelativeMovementY | st.RelativeMovementZ
+            | (b ^ pointer_buttons)) {
+            pointer_buttons = b;
+            *dx = (int)st.RelativeMovementX;
+            *dy = -(int)st.RelativeMovementY;      /* UEFI counts up as positive */
+            *wheel = (int)st.RelativeMovementZ;
+            *buttons = b;
+            return 1;
+        }
+        /* an empty state: keep draining */
+    }
 }
 
 /* ---- time ------------------------------------------------------------------------ */
@@ -311,6 +353,31 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     efi_term.rows = rows > MAXROWS ? MAXROWS : (int)rows;
     con.cur_attr = -1;
     console_init(&efi_term);
+
+    /* the pointer, through the firmware's console drivers: the console's
+     * own interface first (the splitter aggregates the console's mice),
+     * else any real device handle -- the interfaces drivers install once
+     * started.  Never bare LocateProtocol: that can hand back the
+     * interface of a driver that never started, and calling it faults.
+     * A console without one is fine too. */
+    {
+        static const EFI_GUID ptr_guid = GUID_SIMPLE_POINTER;
+        EFI_HANDLE *hs = NULL;
+        UINTN n = 0;
+        if (efi_bs->handle_protocol(st->console_in_handle, (EFI_GUID *)&ptr_guid,
+                                    (void **)&pointer) != EFI_SUCCESS)
+            pointer = NULL;
+        if (!pointer &&
+            efi_bs->locate_handle_buffer(ByProtocol, (EFI_GUID *)&ptr_guid, NULL,
+                                          &n, &hs) == EFI_SUCCESS) {
+            for (UINTN i = 0; i < n && !pointer; i++)
+                if (hs[i] != st->console_in_handle &&
+                    efi_bs->handle_protocol(hs[i], (EFI_GUID *)&ptr_guid,
+                                           (void **)&pointer) != EFI_SUCCESS)
+                    pointer = NULL;
+            efi_bs->free_pool(hs);
+        }
+    }
 
     if (efi_bs->allocate_pages(AllocateAnyPages, EfiLoaderData, heap_pages, &heap) != EFI_SUCCESS)
         console_panic("cannot allocate the loader heap");

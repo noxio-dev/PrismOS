@@ -73,6 +73,28 @@ typedef struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL {
 #define SCAN_F12    0x16
 #define SCAN_ESC    0x17
 
+/* ---- simple pointer ----------------------------------------------------------- */
+
+typedef struct {
+    INTN RelativeMovementX;   /* counts, positive right */
+    INTN RelativeMovementY;   /* counts, positive up */
+    INTN RelativeMovementZ;  /* the wheel, when the device has one */
+    uint8_t LeftButton;
+    uint8_t RightButton;
+} EFI_SIMPLE_POINTER_STATE;
+
+typedef struct {
+    uint32_t ResolutionX, ResolutionY, ResolutionZ;    /* counts per mm, 0 when unknown */
+    uint8_t LeftButton, RightButton;
+} EFI_SIMPLE_POINTER_MODE;
+
+typedef struct EFI_SIMPLE_POINTER_PROTOCOL {
+    EFI_STATUS (*reset)(struct EFI_SIMPLE_POINTER_PROTOCOL *, uint8_t);
+    EFI_STATUS (*get_state)(struct EFI_SIMPLE_POINTER_PROTOCOL *, EFI_SIMPLE_POINTER_STATE *);
+    EFI_EVENT wait_for_input;
+    EFI_SIMPLE_POINTER_MODE *Mode;
+} EFI_SIMPLE_POINTER_PROTOCOL;
+
 /* ---- memory ------------------------------------------------------------- */
 
 typedef struct {
@@ -248,5 +270,6 @@ enum { PixelRedGreenBlueReserved8BitPerColor, PixelBlueGreenRedReserved8BitPerCo
 #define GUID_ACPI10         { 0xEB9D2D30, 0x2D88, 0x11D3, { 0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D } }
 #define GUID_SMBIOS         { 0xEB9D2D31, 0x2D88, 0x11D3, { 0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D } }
 #define GUID_SMBIOS3        { 0xF2FD1544, 0x9794, 0x4A2C, { 0x99, 0x2E, 0xE5, 0xBB, 0xCF, 0x20, 0xE3, 0x94 } }
+#define GUID_SIMPLE_POINTER { 0x31878C87, 0x0B75, 0x11D5, { 0x9A, 0x4F, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D } }
 
 #endif
