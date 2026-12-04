@@ -480,6 +480,90 @@ static void test_input_over_ps2(void)
     use_ps2 = 0;
 }
 
+/* The graphical loader screen asks for the pointer in pixels. */
+static void test_pixel_space(void)
+{
+    int x, y;
+
+    SECTION("input: the pointer in pixels (graphical loader screen)");
+
+    use_ps2 = 0;
+    feed_n = feed_head = 0;
+    feed_packet(0, 0, 0, 0);
+    input_init();
+    feed_n = feed_head = 0;
+    key_n = 0;
+
+    /* an event queued in the text space is dropped on the switch, a key is kept */
+    feed_packet(80, 0, 0, 0);
+    input_pump();                                   /* a move to cell 50 is queued */
+    key_queue[key_n++] = 'a';
+    input_pump();
+    input_pointer_space(1024, 768);
+    input_pointer_pos(&x, &y);
+    CHECK(x == 512 && y == 384);                    /* the centre of the new space */
+    evn = 0;
+    pump_all();
+    CHECK(evn == 1 && evbuf[0].type == INPUT_KEY && evbuf[0].key == 'a');
+
+    /* one pointer unit is one pixel, and Y is down */
+    feed_packet(10, -5, 0, 0);
+    evn = 0;
+    pump_all();
+    CHECK(evn == 1);
+    CHECK(evbuf[0].type == INPUT_MOVE && evbuf[0].x == 522 && evbuf[0].y == 379);
+    input_pointer_pos(&x, &y);
+    CHECK(x == 522 && y == 379);
+
+    /* a single unit moves it: there is no leftover to wait for */
+    feed_packet(1, 1, 0, 0);
+    evn = 0;
+    pump_all();
+    CHECK(evn == 1 && evbuf[0].x == 523 && evbuf[0].y == 380);
+
+    /* clamped to the screen, never beyond */
+    feed_packet(5000, 5000, 0, 0);
+    evn = 0;
+    pump_all();
+    CHECK(evn == 1 && evbuf[0].x == 1023 && evbuf[0].y == 767);
+    feed_packet(-9000, -9000, 0, 0);
+    evn = 0;
+    pump_all();
+    CHECK(evn == 1 && evbuf[0].x == 0 && evbuf[0].y == 0);
+
+    /* pushed against the edge, then moving back: the first move back counts */
+    feed_packet(-300, -300, 0, 0);                  /* more pushing at the corner */
+    feed_packet(7, 3, 0, 0);
+    evn = 0;
+    pump_all();
+    CHECK(evn == 1 && evbuf[0].x == 7 && evbuf[0].y == 3);
+
+    /* the same on the far corner after a huge overshoot */
+    feed_packet(100000, 100000, 0, 0);
+    feed_packet(-10, -4, 0, 0);
+    evn = 0;
+    pump_all();
+    CHECK(evn == 2);
+    CHECK(evbuf[1].x == 1013 && evbuf[1].y == 763);
+
+    /* buttons carry the pixel position */
+    feed_packet(-3, -3, 0, INPUT_BTN_L);
+    evn = 0;
+    pump_all();
+    CHECK(evn == 2 && evbuf[0].type == INPUT_MOVE && evbuf[1].type == INPUT_DOWN);
+    CHECK(evbuf[1].x == 1010 && evbuf[1].y == 760 && evbuf[1].button == INPUT_BTN_L);
+
+    /* back to console cells: centred, text sensitivity again */
+    input_pointer_space(0, 0);
+    input_pointer_pos(&x, &y);
+    CHECK(x == 40 && y == 12);
+    feed_packet(0, 0, 0, 0);                        /* releases the button */
+    feed_packet(80, 0, 0, 0);
+    evn = 0;
+    pump_all();
+    CHECK(evbuf[evn - 1].type == INPUT_MOVE && evbuf[evn - 1].x == 50 && evbuf[evn - 1].y == 12);
+}
+
 int main(void)
 {
     test_ps2_bringup();
@@ -487,6 +571,7 @@ int main(void)
     test_ps2_shares_the_queue();
     test_input_layer();
     test_input_over_ps2();
+    test_pixel_space();
 
     printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

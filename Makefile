@@ -75,18 +75,18 @@ EFI_CFLAGS  := -target x86_64-unknown-windows -fshort-wchar -mno-stack-arg-probe
 LUA_FLAGS   := -w -include boot/loader/lua_prism.h
 
 LIBSA_SRCS  := $(addprefix boot/libsa/,string.c stdlib.c printf.c math.c stdio.c setjmp.c)
-LOADER_SRCS := $(addprefix boot/loader/,boot.c console.c env.c fsutil.c input.c kms.c kms_core.c lua_loader.c main.c term.c serial.c)
+LOADER_SRCS := $(addprefix boot/loader/,boot.c console.c env.c fsutil.c gfx.c gfx_screen.c input.c kms.c kms_core.c lua_loader.c main.c term.c serial.c)
 LUA_SRCS    := $(wildcard contrib/lua/*.c)
 BIOS_SRCS   := boot/bios/bios.c boot/bios/disk.c boot/loader/fat.c boot/loader/ext4.c boot/loader/ps2.c
 
 COMMON_SRCS := $(LIBSA_SRCS) $(LOADER_SRCS) $(LUA_SRCS)
 
 BIOS_OBJS := $(patsubst %.c,$B/bios/%.o,$(COMMON_SRCS) $(BIOS_SRCS)) $B/bios/boot/bios/start.o
-EFI_OBJS  := $(patsubst %.c,$B/efi/%.o,$(COMMON_SRCS) boot/loader/ext4.c $(wildcard boot/efi/*.c))
+EFI_OBJS  := $(patsubst %.c,$B/efi/%.o,$(COMMON_SRCS) boot/loader/ext4.c boot/loader/ps2.c $(wildcard boot/efi/*.c))
 
 # ---- default target ----------------------------------------------------
 
-.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest pkgs binutils busybox busyboxtest nano xorg libdrm pixman cxx cxxprep userland bash bashtest mouse_test inputtest
+.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest pkgs binutils busybox busyboxtest nano xorg libdrm pixman cxx cxxprep userland bash bashtest mouse_test inputtest gfxtest
 all: $B/$(NAME).img
 
 # ---- compile rules -------------------------------------------------------
@@ -823,6 +823,15 @@ inputtest:
 	$(HOSTCC) -std=gnu11 -Wall -Wextra -g -fsanitize=address,undefined -I include -I boot/loader \
 	    tests/input_host.c -o $(B)/input_host
 	$(B)/input_host
+
+# Host-side tests of the loader's drawing layer (no QEMU needed): gfx.c is
+# built unchanged and drawn on a plain memory buffer, under ASan + UBSan.
+.PHONY: gfxtest
+gfxtest:
+	@mkdir -p $(B)
+	$(HOSTCC) -std=gnu11 -Wall -Wextra -g -fsanitize=address,undefined -I include -I boot/loader \
+	    tests/gfx_host.c -o $(B)/gfx_host
+	$(B)/gfx_host
 
 # The loader's mouse + keyboard, driven through QEMU's monitor: mouse_move
 # / mouse_button move the pointer over the menu (the serial console mirrors

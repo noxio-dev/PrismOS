@@ -20,6 +20,7 @@ static struct {
     int x, y;               /* console cells, 0-based, origin top-left */
     int buttons;            /* INPUT_BTN_* mask */
     int acc_x, acc_y;       /* pointer units carried over between cells */
+    int w, h;               /* pixel space (input_pointer_space), 0 = console cells */
 } ptr;
 
 /*
@@ -65,7 +66,7 @@ static void pop(struct input_event *ev)
 static void pointer_packet(int dx, int dy, int wheel, int buttons)
 {
     struct input_event ev;
-    int rows, cols, nx, ny, chg, b;
+    int rows, cols, nx, ny, chg, b, sens_x, sens_y;
 
     if (wheel) {                     /* wheel: one menu step per click */
         memset(&ev, 0, sizeof ev);
@@ -79,20 +80,29 @@ static void pointer_packet(int dx, int dy, int wheel, int buttons)
      * A push against a screen edge drains the accumulator, so a long
      * slide along the border does not have to be walked back before the
      * pointer leaves it the other way. */
-    console_size(&rows, &cols);
+    if (ptr.w > 0 && ptr.h > 0) {    /* pixel space: one unit, one pixel */
+        cols = ptr.w; rows = ptr.h;
+        sens_x = sens_y = 1;
+    } else {
+        console_size(&rows, &cols);
+        sens_x = PTR_SENS_X; sens_y = PTR_SENS_Y;
+    }
     ptr.acc_x += dx; ptr.acc_y += dy;
     if (ptr.x <= 0 && ptr.acc_x < 0) ptr.acc_x = 0;
     if (ptr.x >= cols - 1 && ptr.acc_x > 0) ptr.acc_x = 0;
     if (ptr.y <= 0 && ptr.acc_y < 0) ptr.acc_y = 0;
     if (ptr.y >= rows - 1 && ptr.acc_y > 0) ptr.acc_y = 0;
-    nx = ptr.x + ptr.acc_x / PTR_SENS_X;
-    ny = ptr.y + ptr.acc_y / PTR_SENS_Y;
+    nx = ptr.x + ptr.acc_x / sens_x;
+    ny = ptr.y + ptr.acc_y / sens_y;
     if (nx < 0) nx = 0;
     if (nx > cols - 1) nx = cols - 1;
     if (ny < 0) ny = 0;
     if (ny > rows - 1) ny = rows - 1;
-    ptr.acc_x -= (nx - ptr.x) * PTR_SENS_X;
-    ptr.acc_y -= (ny - ptr.y) * PTR_SENS_Y;
+    ptr.acc_x -= (nx - ptr.x) * sens_x;
+    ptr.acc_y -= (ny - ptr.y) * sens_y;
+    /* every unit is a pixel here: whatever a clamp left over is a push
+     * against the edge, and must not eat the move back */
+    if (ptr.w > 0 && ptr.h > 0) ptr.acc_x = ptr.acc_y = 0;
     if (nx != ptr.x || ny != ptr.y) {
         ptr.x = nx; ptr.y = ny;
         memset(&ev, 0, sizeof ev);
@@ -178,7 +188,35 @@ void input_init(void)
     ptr.y = rows / 2;
     ptr.buttons = 0;
     ptr.acc_x = ptr.acc_y = 0;
+    ptr.w = ptr.h = 0;
     ring_head = ring_count = dropped_moves = 0;
+}
+
+/* Pointer events queued in the old space mean nothing in the new one; keys
+ * are kept. */
+static void drop_pointer_events(void)
+{
+    unsigned n = ring_count;
+    while (n--) {
+        struct input_event ev;
+        pop(&ev);
+        if (ev.type == INPUT_KEY) push(&ev);
+    }
+}
+
+void input_pointer_space(int w, int h)
+{
+    if (w > 0 && h > 0) {
+        ptr.w = w; ptr.h = h;
+        ptr.x = w / 2; ptr.y = h / 2;
+    } else {
+        int rows, cols;
+        console_size(&rows, &cols);
+        ptr.w = ptr.h = 0;
+        ptr.x = cols / 2; ptr.y = rows / 2;
+    }
+    ptr.acc_x = ptr.acc_y = 0;
+    drop_pointer_events();
 }
 
 int input_pointer_present(void) { return ptr.present; }

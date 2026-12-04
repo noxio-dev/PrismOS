@@ -7,6 +7,7 @@
 #include "../loader/platform.h"
 #include "../loader/fs.h"
 #include "../loader/input.h"
+#include "../loader/ps2.h"
 
 void loader_main(void);
 
@@ -149,32 +150,165 @@ int plat_key_poll(void)
 
 /* ---- pointer ------------------------------------------------------------------- */
 
-/* the firmware's own pointer device (PS/2 or USB -- both surface as
- * EFI_SIMPLE_POINTER_PROTOCOL), polled the way the BIOS side is */
-static EFI_SIMPLE_POINTER_PROTOCOL *pointer;
-static int pointer_buttons;
+/* The firmware's pointer devices, ALL of them: relative ones (PS/2 or USB
+ * mouse, EFI_SIMPLE_POINTER_PROTOCOL) and absolute ones (a tablet: QEMU's
+ * usb-tablet, most VMs, touch screens -- EFI_ABSOLUTE_POINTER_PROTOCOL).
+ * The console's own interface (the splitter) is only the mice that are part
+ * of the console input: with a USB mouse the firmware never made one of
+ * (OVMF), it reports nothing for ever while the mouse's own handle works.
+ * So each device is polled, and their movements add up. */
+#define MAXPTR 8
+static EFI_SIMPLE_POINTER_PROTOCOL *rel[MAXPTR];
+static int nrel;
+static EFI_ABSOLUTE_POINTER_PROTOCOL *absp[MAXPTR];
+static int nabs;
+static int abs_have[MAXPTR];
+static uint64_t abs_lx[MAXPTR], abs_ly[MAXPTR];
+static int pointer_buttons;     /* what the loader was last told */
+static int rel_btn, abs_btn, ps2_btn;   /* each kind's buttons, kept while it is idle */
+static int ps2_on;              /* the i8042's aux port, driven directly (see find_pointers_connecting) */
 
-int plat_mouse_present(void) { return pointer != NULL; }
+extern uint32_t gop_current_width(void);
+
+int plat_mouse_present(void) { return nrel || nabs || ps2_on; }
+
+/* A tablet reports where, not how far: the loader's input layer wants
+ * movement, so the difference with the last position is handed over, scaled
+ * so the whole surface is the screen's width (1024 when there is no GOP). */
+static void abs_poll_one(int i, int *dx, int *dy)
+{
+    EFI_ABSOLUTE_POINTER_STATE st;
+    EFI_ABSOLUTE_POINTER_MODE *m = absp[i]->Mode;
+    uint64_t rx, w;
+
+    if (absp[i]->get_state(absp[i], &st) != EFI_SUCCESS) return;   /* NOT_READY */
+    rx = m && m->AbsoluteMaxX > m->AbsoluteMinX ? m->AbsoluteMaxX - m->AbsoluteMinX : 0;
+    if (!rx) return;
+    w = gop_current_width();
+    if (!w) w = 1024;
+    abs_btn = ((st.ActiveButtons & 1) ? INPUT_BTN_L : 0) | ((st.ActiveButtons & 2) ? INPUT_BTN_R : 0);
+    if (abs_have[i]) {
+        /* the same scale on both axes keeps the pointer's movement square */
+        *dx += (int)(((int64_t)st.CurrentX - (int64_t)abs_lx[i]) * (int64_t)w / (int64_t)rx);
+        *dy += (int)(((int64_t)st.CurrentY - (int64_t)abs_ly[i]) * (int64_t)w / (int64_t)rx);
+    }
+    abs_have[i] = 1;
+    abs_lx[i] = st.CurrentX;
+    abs_ly[i] = st.CurrentY;
+}
 
 int plat_mouse_poll(int *dx, int *dy, int *wheel, int *buttons)
 {
-    if (!pointer) return 0;
-    for (;;) {
+    int mx = 0, my = 0, mz = 0, b;
+
+    for (int i = 0; i < nrel; i++) {
         EFI_SIMPLE_POINTER_STATE st;
-        int b;
-        if (pointer->get_state(pointer, &st) != EFI_SUCCESS) return 0;   /* NOT_READY: nothing new */
-        b = (st.LeftButton ? INPUT_BTN_L : 0) | (st.RightButton ? INPUT_BTN_R : 0);
-        if (st.RelativeMovementX | st.RelativeMovementY | st.RelativeMovementZ
-            | (b ^ pointer_buttons)) {
-            pointer_buttons = b;
-            *dx = (int)st.RelativeMovementX;
-            *dy = -(int)st.RelativeMovementY;      /* UEFI counts up as positive */
-            *wheel = (int)st.RelativeMovementZ;
-            *buttons = b;
-            return 1;
+        while (rel[i]->get_state(rel[i], &st) == EFI_SUCCESS) {      /* NOT_READY: nothing new */
+            mx += (int)st.RelativeMovementX;
+            my -= (int)st.RelativeMovementY;       /* UEFI counts up as positive */
+            mz += (int)st.RelativeMovementZ;
+            rel_btn = (st.LeftButton ? INPUT_BTN_L : 0) | (st.RightButton ? INPUT_BTN_R : 0);
         }
-        /* an empty state: keep draining */
     }
+    for (int i = 0; i < nabs; i++) abs_poll_one(i, &mx, &my);
+    if (ps2_on) {
+        int pdx, pdy, pw, pb;
+        while (ps2_mouse_poll(&pdx, &pdy, &pw, &pb)) {
+            mx += pdx; my += pdy; mz += pw;
+            ps2_btn = pb;
+        }
+    }
+
+    /* a device reports its buttons when it has something to say: they hold
+     * until it says otherwise */
+    b = rel_btn | abs_btn | ps2_btn;
+    if (!mx && !my && !mz && b == pointer_buttons) return 0;
+    pointer_buttons = b;
+    *dx = mx; *dy = my; *wheel = mz; *buttons = b;
+    return 1;
+}
+
+/* What the firmware gave: one line for the console, to tell a missing
+ * pointer from one that reports nothing. */
+const char *plat_mouse_kind(void)
+{
+    if (ps2_on) return "PS/2, driven directly (the firmware has no mouse driver)";
+    if (nrel && nabs) return "relative and absolute";
+    if (nrel > 1) return "relative (several simple pointers)";
+    if (nrel) return "relative (simple pointer)";
+    if (nabs) return "absolute (tablet)";
+    return "none";
+}
+
+/* Every handle with this pointer protocol: the console's first, then the
+ * devices'.  Always through a real handle, never a bare LocateProtocol: that
+ * can hand back the interface of a driver that never started, and calling it
+ * faults. */
+static int devices_found;      /* pointer handles that are not the console's own */
+
+static int collect_ptrs(const EFI_GUID *g, void **out, int max)
+{
+    EFI_HANDLE *hs = NULL;
+    UINTN cnt = 0;
+    int n = 0;
+    void *p = NULL;
+
+    if (efi_bs->handle_protocol(efi_st->console_in_handle, (EFI_GUID *)g, &p) == EFI_SUCCESS && p)
+        out[n++] = p;
+    if (efi_bs->locate_handle_buffer(ByProtocol, (EFI_GUID *)g, NULL, &cnt, &hs) == EFI_SUCCESS && hs) {
+        for (UINTN i = 0; i < cnt && n < max; i++) {
+            p = NULL;
+            if (hs[i] == efi_st->console_in_handle) continue;
+            if (efi_bs->handle_protocol(hs[i], (EFI_GUID *)g, &p) != EFI_SUCCESS || !p) continue;
+            int dup = 0;
+            for (int k = 0; k < n; k++) dup |= out[k] == p;
+            if (!dup) { out[n++] = p; devices_found++; }
+        }
+        efi_bs->free_pool(hs);
+    }
+    return n;
+}
+
+static void find_pointers(void)
+{
+    static const EFI_GUID rel_guid = GUID_SIMPLE_POINTER;
+    static const EFI_GUID abs_guid = GUID_ABSOLUTE_POINTER;
+
+    devices_found = 0;
+    nrel = collect_ptrs(&rel_guid, (void **)rel, MAXPTR);
+    nabs = collect_ptrs(&abs_guid, (void **)absp, MAXPTR);
+}
+
+/* The firmware starts the drivers of the devices it needs to boot, not the
+ * USB mouse's.  The console's own handle has BOTH a relative and an absolute
+ * pointer (the splitter's), so counting pointers says nothing: what matters
+ * is whether a real device has one.  When none has, connect every
+ * controller -- what the firmware's own shell does on `connect -r` -- and
+ * look again. */
+static void find_pointers_connecting(void)
+{
+    EFI_HANDLE *h = NULL;
+    UINTN n = 0;
+
+    find_pointers();
+    if (devices_found > 0) return;
+    if (efi_bs->locate_handle_buffer(ByAllHandles, NULL, NULL, &n, &h) != EFI_SUCCESS || !h) return;
+    for (UINTN i = 0; i < n; i++) efi_bs->connect_controller(h[i], NULL, NULL, 1);
+    efi_bs->free_pool(h);
+    find_pointers();
+}
+
+/* Pointers: the firmware's, or -- when no device has one -- the PS/2 mouse
+ * itself, the way the BIOS loader does it.  OVMF (QEMU's firmware) has no
+ * mouse driver at all, PS/2 or USB: its console interface is the splitter,
+ * with nothing behind it, so the loader would never see the mouse.  Real
+ * firmwares with a USB mouse driver have a device pointer and never get
+ * here; laptops with a PS/2 touchpad and no such driver do.  The aux port is
+ * the loader's only: ps2.c never reads keyboard bytes. */
+static void find_pointers_or_ps2(void)
+{
+    find_pointers_connecting();
+    if (devices_found == 0 && ps2_mouse_init() == 0) ps2_on = 1;
 }
 
 /* ---- time ------------------------------------------------------------------------ */
@@ -295,6 +429,7 @@ int plat_exit(struct prism_mmap_entry *buf, int max)
     uint32_t dver;
     EFI_MEMORY_DESCRIPTOR *d = NULL;
 
+    if (ps2_on) ps2_mouse_quiet();               /* the kernel brings its own mouse */
     efi_bs->get_memory_map(&size, NULL, &key, &dsize, &dver);
     size += 32 * dsize;
     if (efi_bs->allocate_pool(EfiLoaderData, size, (void **)&d) != EFI_SUCCESS) return -1;
@@ -354,30 +489,8 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     con.cur_attr = -1;
     console_init(&efi_term);
 
-    /* the pointer, through the firmware's console drivers: the console's
-     * own interface first (the splitter aggregates the console's mice),
-     * else any real device handle -- the interfaces drivers install once
-     * started.  Never bare LocateProtocol: that can hand back the
-     * interface of a driver that never started, and calling it faults.
-     * A console without one is fine too. */
-    {
-        static const EFI_GUID ptr_guid = GUID_SIMPLE_POINTER;
-        EFI_HANDLE *hs = NULL;
-        UINTN n = 0;
-        if (efi_bs->handle_protocol(st->console_in_handle, (EFI_GUID *)&ptr_guid,
-                                    (void **)&pointer) != EFI_SUCCESS)
-            pointer = NULL;
-        if (!pointer &&
-            efi_bs->locate_handle_buffer(ByProtocol, (EFI_GUID *)&ptr_guid, NULL,
-                                          &n, &hs) == EFI_SUCCESS) {
-            for (UINTN i = 0; i < n && !pointer; i++)
-                if (hs[i] != st->console_in_handle &&
-                    efi_bs->handle_protocol(hs[i], (EFI_GUID *)&ptr_guid,
-                                           (void **)&pointer) != EFI_SUCCESS)
-                    pointer = NULL;
-            efi_bs->free_pool(hs);
-        }
-    }
+    /* the pointers: the console's and every device's, see find_pointers() */
+    find_pointers_or_ps2();
 
     if (efi_bs->allocate_pages(AllocateAnyPages, EfiLoaderData, heap_pages, &heap) != EFI_SUCCESS)
         console_panic("cannot allocate the loader heap");

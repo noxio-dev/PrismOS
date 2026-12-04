@@ -95,6 +95,26 @@ typedef struct EFI_SIMPLE_POINTER_PROTOCOL {
     EFI_SIMPLE_POINTER_MODE *Mode;
 } EFI_SIMPLE_POINTER_PROTOCOL;
 
+/* ---- absolute pointer (tablets: QEMU/VM "usb-tablet", touch screens) ----------- */
+
+typedef struct {
+    uint64_t CurrentX, CurrentY, CurrentZ;
+    uint32_t ActiveButtons;                 /* bit 0: touch / left, bit 1: right */
+} EFI_ABSOLUTE_POINTER_STATE;
+
+typedef struct {
+    uint64_t AbsoluteMinX, AbsoluteMinY, AbsoluteMinZ;
+    uint64_t AbsoluteMaxX, AbsoluteMaxY, AbsoluteMaxZ;
+    uint32_t Attributes;
+} EFI_ABSOLUTE_POINTER_MODE;
+
+typedef struct EFI_ABSOLUTE_POINTER_PROTOCOL {
+    EFI_STATUS (*reset)(struct EFI_ABSOLUTE_POINTER_PROTOCOL *, uint8_t);
+    EFI_STATUS (*get_state)(struct EFI_ABSOLUTE_POINTER_PROTOCOL *, EFI_ABSOLUTE_POINTER_STATE *);
+    EFI_EVENT wait_for_input;
+    EFI_ABSOLUTE_POINTER_MODE *Mode;
+} EFI_ABSOLUTE_POINTER_PROTOCOL;
+
 /* ---- memory ------------------------------------------------------------- */
 
 typedef struct {
@@ -270,6 +290,7 @@ enum { PixelRedGreenBlueReserved8BitPerColor, PixelBlueGreenRedReserved8BitPerCo
 #define GUID_ACPI10         { 0xEB9D2D30, 0x2D88, 0x11D3, { 0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D } }
 #define GUID_SMBIOS         { 0xEB9D2D31, 0x2D88, 0x11D3, { 0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D } }
 #define GUID_SMBIOS3        { 0xF2FD1544, 0x9794, 0x4A2C, { 0x99, 0x2E, 0xE5, 0xBB, 0xCF, 0x20, 0xE3, 0x94 } }
+#define GUID_ABSOLUTE_POINTER { 0x8D59D32B, 0xC655, 0x4AE9, { 0x9B, 0x15, 0xF2, 0x59, 0x04, 0x99, 0x2A, 0x43 } }
 #define GUID_SIMPLE_POINTER { 0x31878C87, 0x0B75, 0x11D5, { 0x9A, 0x4F, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D } }
 
 #endif

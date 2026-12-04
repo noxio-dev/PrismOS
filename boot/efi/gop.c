@@ -233,3 +233,22 @@ void plat_kms_restore(void)
     if (switched && gop && gop->mode && gop->mode->mode != orig_mode) gop->set_mode(gop, orig_mode);
     switched = 0;
 }
+
+/* The graphical loader screen.  UEFI's "auto" keeps the firmware's mode, so by
+ * default this does not even switch; when kms_resolution asks for another one
+ * it is set now, and plat_gfx_leave() puts the firmware's own mode back before
+ * the text menu (the boot KMS commits its choice again at boot time). */
+int plat_gfx_enter(const struct kms_probe *pr, const int *order, int n, struct prism_framebuffer *fb)
+{
+    return plat_kms_apply(NULL, pr, order, n, kms_quirks(), fb);
+}
+
+void plat_gfx_leave(void) { plat_kms_restore(); }
+
+/* Width of the GOP's current mode, 0 before it is located: the absolute
+ * pointer (efi.c) is scaled to it so that a sweep across the tablet is a
+ * sweep across the screen. */
+uint32_t gop_current_width(void)
+{
+    return gop && gop->mode && gop->mode->info ? gop->mode->info->horizontal_resolution : 0;
+}

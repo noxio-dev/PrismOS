@@ -57,10 +57,21 @@ int input_getkey(int timeout_ms);
  * event queue are updated.  Cheap when nothing happened. */
 void input_pump(void);
 
-/* The pointer's instantaneous state; console cells, 0-based. */
+/* The pointer's instantaneous state; console cells, 0-based (or pixels,
+ * see input_pointer_space). */
 int  input_pointer_present(void);
 void input_pointer_pos(int *x, int *y);
 int  input_pointer_buttons(void);
+
+/*
+ * Where the pointer lives.  By default it moves over the console's cells
+ * (8x16 pointer units to a cell).  The graphical loader screen asks for a
+ * w x h pixel space instead: one pointer unit is one pixel, positions in
+ * events are pixels, and the pointer starts at the centre.  (0, 0) goes back
+ * to console cells, also centred.  Queued pointer events of the old space
+ * are dropped, queued keys are kept.
+ */
+void input_pointer_space(int w, int h);
 
 /* The keyboard modifiers as of the last poll. */
 int input_key_mods(void);

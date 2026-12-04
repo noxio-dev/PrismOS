@@ -86,6 +86,39 @@ From Lua: `loader.kms([refresh])` returns `{driver, policy, kind, current,
 native, modes = {...}, edid = {...}}` (1-based indices) or `nil`;
 `loader.kms_plan([spec])` returns the ordered candidates and the policy used.
 
+## The graphical loader screen
+
+Before the text menu, the loader shows a **graphical screen**: for now a dark
+background and a mouse pointer, the first brick of a pseudo-GUI. It uses the
+boot KMS for its mode (same policy as the kernel's: `kms_resolution`,
+`kms_max`, `kms_edid`, `kms_gop`...), but sets it **immediately**
+(`plat_gfx_enter`) instead of at the point of no return. The pointer is the
+unified input layer's, switched to a pixel space (`input_pointer_space`), one
+pointer unit per pixel. **Esc** puts the console back in text (`plat_gfx_leave`)
+and the text menu carries on, with its autoboot countdown.
+
+* `loader_gfx="NO"` in `/boot/loader.conf` skips it; `beastie_disable="YES"`
+  never reaches it.
+* It is skipped, with a line on the console, when there is no pointer, no
+  display, or `kms_resolution="off"`.
+* BIOS: the VBE mode is set with `4F02h`, the pointer is drawn straight on the
+  linear framebuffer (the loader's 0-4 GiB identity map covers it). UEFI:
+  `auto` keeps the firmware's GOP mode, so nothing is switched; another
+  resolution is set now and the firmware's mode is put back on leaving.
+* UEFI pointer: every pointer the firmware has (the console's, each device's,
+  relative or absolute) is polled and drivers are connected when needed.  When
+  no *device* has one the loader drives the PS/2 mouse itself, as in BIOS:
+  OVMF (QEMU) has no mouse driver at all, PS/2 or USB, so without this the
+  console's pointer would report nothing for ever.  The `gfx: pointer screen
+  (...)` line says which one is in use.
+* `loader_gfx_debug="YES"` draws marks on the screen (blinking square: the loop
+  and the drawing are alive; yellow bar: input events; blue bar: pointer moves).
+* The boot KMS is not involved: `kms_setup` probes and commits again at boot
+  time, as before.
+* Code: `boot/loader/gfx.c` (pure: clipped fills, software pointer with the
+  pixels under it saved, `make gfxtest`), `boot/loader/gfx_screen.c` (the
+  screen), `loader.gfx_screen()` in Lua, called from `boot/lua/loader.lua`.
+
 ## Hand-off to the kernel
 
 `include/prism/boot.h` (mirrored in `sys/kern/src/boot.rs`):

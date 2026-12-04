@@ -34,6 +34,15 @@ if config.yes("beastie_disable") then
     return
 end
 
+-- The graphical loader screen (a pointer on a framebuffer, for now) takes the
+-- place of the menu until Esc; the text menu below then carries on, so the
+-- machine stays bootable.  loader_gfx="NO" skips it, beastie_disable="YES"
+-- never gets here.
+local gfx = loader.getenv("loader_gfx")
+if loader.gfx_screen and (gfx == nil or gfx == "" or config.yes("loader_gfx")) then
+    loader.gfx_screen()
+end
+
 local menu = require("menu")
 while true do
     local where = menu.run()

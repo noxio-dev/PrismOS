@@ -389,6 +389,15 @@ static int l_kms_plan(lua_State *L)
     return 2;
 }
 
+/* loader.gfx_screen() -> true when the graphical screen was shown (and left
+ * with Esc), false when it was skipped.  The caller decides whether to ask for
+ * it (loader.lua: loader_gfx). */
+static int l_gfx_screen(lua_State *L)
+{
+    lua_pushboolean(L, gfx_screen_run());
+    return 1;
+}
+
 static const luaL_Reg loader_funcs[] = {
     { "write", l_write }, { "size", l_size }, { "getkey", l_getkey },
     { "event", l_event }, { "mouse", l_mouse }, { "mods", l_mods },
@@ -399,6 +408,7 @@ static const luaL_Reg loader_funcs[] = {
     { "readdir", l_readdir },{ "load_kernel", l_load_kernel }, { "load_module", l_load_module },
     { "kernel", l_kernel }, { "boot", l_boot }, { "memmap", l_memmap },
     { "kms", l_kms }, { "kms_plan", l_kms_plan },
+    { "gfx_screen", l_gfx_screen },
     { NULL, NULL }
 };
 
