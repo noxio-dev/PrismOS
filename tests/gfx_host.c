@@ -147,21 +147,60 @@ static void test_fill(void)
     fbmem_close(&m);
 }
 
+/* A tiny pointer of our own for the tests that want known pixels: 'X' black,
+ * 'o' white, ' ' transparent, hot spot at the top-left corner. */
+enum { TS_W = 12, TS_H = 19 };
+static const char *const test_art[TS_H] = {
+    "X           ", "XX          ", "XoX         ", "XooX        ", "XoooX       ",
+    "XooooX      ", "XoooooX     ", "XooooooX    ", "XoooooooX   ", "XooooooooX  ",
+    "XoooooXXXXX ", "XooXooX     ", "XoX XooX    ", "XX  XooX    ", "X    XooX   ",
+    "     XooX   ", "      XooX  ", "      XooX  ", "       XX   ",
+};
+static uint32_t test_img[TS_W * TS_H];
+
+static void use_test_sprite(struct gfx *g)
+{
+    for (int j = 0; j < TS_H; j++)
+        for (int i = 0; i < TS_W; i++) {
+            char c = test_art[j][i];
+            test_img[j * TS_W + i] = c == 'X' ? 0xFF000000u : c == 'o' ? 0xFFFFFFFFu : 0;
+        }
+    gfx_cursor_set(g, test_img, TS_W, TS_H, 0, 0);
+}
+
 static void test_sprite(void)
 {
-    SECTION("gfx: the pointer sprite");
-    int ok = 1, opaque = 0;
-    for (int j = 0; j < GFX_CUR_H; j++) {
-        ok &= (int)strlen(cursor_art[j]) == GFX_CUR_W;
-        for (int i = 0; i < GFX_CUR_W; i++) {
-            char c = cursor_art[j][i];
-            ok &= c == ' ' || c == 'X' || c == 'o';
-            opaque += c != ' ';
+    struct fbmem m;
+    SECTION("gfx: the Breeze pointer, by screen height");
+    int heights[] = { 60, 1080, 1081, 1600, 1601, 2160 };
+    int want[]    = { 24, 24,   32,   32,   48,   48 };
+    for (int k = 0; k < 6; k++) {
+        fbmem_open(&m, 16, (uint32_t)heights[k], 16 * 4, 1);
+        CHECK(gfx_init(&m.g, &m.fb) == 0);
+        CHECK(m.g.cur_w == want[k] && m.g.cur_h == want[k]);
+        CHECK(m.g.cur_w <= GFX_CUR_MAX);
+        CHECK(m.g.cur_hx >= 0 && m.g.cur_hx < m.g.cur_w && m.g.cur_hy >= 0 && m.g.cur_hy < m.g.cur_h);
+        int opaque = 0, partial = 0;
+        for (int i = 0; i < m.g.cur_w * m.g.cur_h; i++) {
+            uint32_t a = m.g.cur_img[i] >> 24;
+            opaque += a == 255; partial += a > 0 && a < 255;
         }
+        CHECK(opaque > m.g.cur_w * 2);          /* a body and an outline */
+        CHECK(partial > 0);                     /* antialiased edges */
+        fbmem_close(&m);
     }
-    CHECK(ok);
-    CHECK(cursor_art[0][0] == 'X');         /* the hot spot is drawn */
-    CHECK(opaque > 50);
+
+    /* a sprite the buffer cannot hold, or with a hot spot outside, is refused */
+    fbmem_open(&m, 64, 64, 64 * 4, 1);
+    gfx_init(&m.g, &m.fb);
+    const uint32_t *keep = m.g.cur_img;
+    static uint32_t big[(GFX_CUR_MAX + 1) * (GFX_CUR_MAX + 1)];
+    gfx_cursor_set(&m.g, big, GFX_CUR_MAX + 1, GFX_CUR_MAX + 1, 0, 0);
+    gfx_cursor_set(&m.g, test_img, TS_W, TS_H, TS_W, 0);
+    gfx_cursor_set(&m.g, test_img, TS_W, TS_H, 0, -1);
+    gfx_cursor_set(&m.g, NULL, TS_W, TS_H, 0, 0);
+    CHECK(m.g.cur_img == keep);
+    fbmem_close(&m);
 }
 
 static int rect_is(const struct fbmem *m, int x, int y, int w, int h, uint32_t px)
@@ -180,6 +219,7 @@ static void test_cursor(void)
     SECTION("gfx: the pointer moves and puts the background back");
     fbmem_open(&m, 100, 60, 100 * 4, 1);
     CHECK(gfx_init(&m.g, &m.fb) == 0);
+    use_test_sprite(&m.g);
     gfx_clear(&m.g, BG);
     CHECK(!m.g.cur_visible);
 
@@ -188,7 +228,7 @@ static void test_cursor(void)
     CHECK(at(&m, 10, 10) == BLACK);                     /* hot spot: outline */
     CHECK(at(&m, 11, 12) == WHITE);                     /* row 2 "XoX": fill */
     CHECK(at(&m, 9, 10) == BG && at(&m, 10, 9) == BG);  /* nothing around it */
-    CHECK(at(&m, 10 + GFX_CUR_W, 10) == BG);
+    CHECK(at(&m, 10 + TS_W, 10) == BG);
     CHECK(at(&m, 10 + 5, 10 + 1) == BG);                /* a transparent cell */
 
     /* moving restores what was under it, whatever it was */
@@ -234,13 +274,14 @@ static void test_cursor_edges(void)
     struct fbmem m;
     const uint32_t BG = 0x00405060;
     static const int pos[][2] = {
-        { -5, -5 }, { -GFX_CUR_W, 0 }, { 0, -GFX_CUR_H }, { 90, 50 }, { 99, 59 },
+        { -5, -5 }, { -TS_W, 0 }, { 0, -TS_H }, { 90, 50 }, { 99, 59 },
         { 100, 60 }, { 95, -10 }, { -10, 55 }, { 1000, 1000 }, { -1000, -1000 },
     };
 
     SECTION("gfx: the pointer at the edges of the screen");
     fbmem_open(&m, 100, 60, 100 * 4 + 16, 0);
     CHECK(gfx_init(&m.g, &m.fb) == 0);
+    use_test_sprite(&m.g);
     gfx_clear(&m.g, BG);
 
     /* partly or fully off-screen: clipped, no write outside, and moving
@@ -264,6 +305,88 @@ static void test_cursor_edges(void)
     fbmem_close(&m);
 }
 
+static void test_hotspot_alpha(void)
+{
+    struct fbmem m;
+    const uint32_t BG = 0x00204060;
+    static uint32_t img[4 * 4];
+
+    SECTION("gfx: hot spot offset and sprite alpha");
+    fbmem_open(&m, 40, 30, 40 * 4, 1);
+    CHECK(gfx_init(&m.g, &m.fb) == 0);
+    for (int i = 0; i < 16; i++) img[i] = 0xFFFFFFFFu;            /* opaque white */
+    img[0] = 0x80FF0000u;                                          /* half red, top-left */
+    gfx_cursor_set(&m.g, img, 4, 4, 2, 1);                         /* hot spot (2, 1) */
+    gfx_clear(&m.g, BG);
+    gfx_cursor_move(&m.g, 10, 10);
+    CHECK(at(&m, 8, 9) != BG);                                     /* sprite starts at (8, 9) */
+    CHECK(at(&m, 7, 9) == BG && at(&m, 8, 8) == BG);
+    CHECK(at(&m, 11, 12) == 0x00FFFFFF);                           /* its last pixel */
+    CHECK(at(&m, 12, 12) == BG);
+    uint32_t half = at(&m, 8, 9);                                  /* 50% red over BG */
+    CHECK((half & 0xFF0000) > 0x800000 && (half & 0xFF0000) < 0xA00000);
+    CHECK((half & 0xFF) > 0x20 && (half & 0xFF) < 0x40);           /* blue halved */
+
+    /* changing the sprite while shown: the old one goes, the new one appears */
+    gfx_cursor_set(&m.g, img + 5, 2, 2, 0, 0);
+    CHECK(at(&m, 11, 12) == BG);
+    CHECK(at(&m, 10, 10) == 0x00FFFFFF && at(&m, 11, 11) == 0x00FFFFFF && at(&m, 12, 10) == BG);
+    gfx_cursor_hide(&m.g);
+    CHECK(rect_is(&m, 0, 0, 40, 30, BG));
+    CHECK(guards_intact(&m));
+    fbmem_close(&m);
+}
+
+static void test_text(void)
+{
+    struct fbmem m;
+    const uint32_t BG = 0x00101010;
+
+    SECTION("gfx: antialiased text");
+    fbmem_open(&m, 300, 100, 300 * 4 + 8, 1);
+    CHECK(gfx_init(&m.g, &m.fb) == 0);
+    use_test_sprite(&m.g);
+    CHECK(gfx_font_count() >= 4);
+    for (int f = 1; f < gfx_font_count(); f++) {
+        CHECK(gfx_font_px(f) > gfx_font_px(f - 1));
+        CHECK(gfx_font_height(f) > gfx_font_height(f - 1));
+        CHECK(gfx_text_width(f, "PrismOS") > gfx_text_width(f - 1, "PrismOS"));
+    }
+    CHECK(gfx_text_width(1, "") == 0);
+    CHECK(gfx_text_width(1, "WWWW") > gfx_text_width(1, "iiii"));    /* proportional */
+    CHECK(gfx_text_width(1, "a\x01\xFF") == gfx_text_width(1, "a??"));  /* outside ASCII: '?' */
+
+    gfx_clear(&m.g, BG);
+    gfx_text(&m.g, 20, 10, 1, "Hello", 0xFFFFFF);
+    int lit = 0, partial = 0, outside = 0;
+    int w = gfx_text_width(1, "Hello"), h = gfx_font_height(1);
+    for (int y = 0; y < 100; y++)
+        for (int x = 0; x < 300; x++) {
+            uint32_t px = at(&m, x, y);
+            if (px == BG) continue;
+            if (x < 20 - 3 || x > 20 + w + 3 || y < 10 || y >= 10 + h) outside++;
+            lit += px == 0x00FFFFFF;
+            partial += px != 0x00FFFFFF;
+        }
+    CHECK(lit > 20 && partial > 20);        /* solid cores and antialiased edges */
+    CHECK(outside == 0);
+
+    /* clipped on every side, no write outside, the pointer stays coherent */
+    gfx_cursor_move(&m.g, 25, 15);
+    gfx_text(&m.g, 22, 12, 3, "Pointer", 0xFFFFFF);
+    CHECK(m.g.cur_visible);
+    int xs[] = { -40, -5, 280, 299, 400 }, ys[] = { -30, -5, 90, 99, 200 };
+    for (int a = 0; a < 5; a++)
+        for (int b = 0; b < 5; b++) gfx_text(&m.g, xs[a], ys[b], 2, "Clipped text", 0xA0B0C0);
+    CHECK(guards_intact(&m));
+    gfx_cursor_hide(&m.g);
+    gfx_clear(&m.g, BG);
+    gfx_text(&m.g, 10, 10, 0, "", 0xFFFFFF);                         /* empty: nothing */
+    CHECK(rect_is(&m, 0, 0, 300, 100, BG));
+    CHECK(guards_intact(&m));
+    fbmem_close(&m);
+}
+
 int main(void)
 {
     test_init();
@@ -271,6 +394,8 @@ int main(void)
     test_sprite();
     test_cursor();
     test_cursor_edges();
+    test_hotspot_alpha();
+    test_text();
 
     printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

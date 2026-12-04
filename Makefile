@@ -75,7 +75,7 @@ EFI_CFLAGS  := -target x86_64-unknown-windows -fshort-wchar -mno-stack-arg-probe
 LUA_FLAGS   := -w -include boot/loader/lua_prism.h
 
 LIBSA_SRCS  := $(addprefix boot/libsa/,string.c stdlib.c printf.c math.c stdio.c setjmp.c)
-LOADER_SRCS := $(addprefix boot/loader/,boot.c console.c env.c fsutil.c gfx.c gfx_screen.c input.c kms.c kms_core.c lua_loader.c main.c term.c serial.c)
+LOADER_SRCS := $(addprefix boot/loader/,boot.c console.c env.c fsutil.c gfx.c gfx_screen.c picker.c input.c kms.c kms_core.c lua_loader.c main.c term.c serial.c)
 LUA_SRCS    := $(wildcard contrib/lua/*.c)
 BIOS_SRCS   := boot/bios/bios.c boot/bios/disk.c boot/loader/fat.c boot/loader/ext4.c boot/loader/ps2.c
 
@@ -84,9 +84,45 @@ COMMON_SRCS := $(LIBSA_SRCS) $(LOADER_SRCS) $(LUA_SRCS)
 BIOS_OBJS := $(patsubst %.c,$B/bios/%.o,$(COMMON_SRCS) $(BIOS_SRCS)) $B/bios/boot/bios/start.o
 EFI_OBJS  := $(patsubst %.c,$B/efi/%.o,$(COMMON_SRCS) boot/loader/ext4.c boot/loader/ps2.c $(wildcard boot/efi/*.c))
 
+# ---- generated graphics headers ------------------------------------------
+#
+# boot/loader/gfx_{font,cursor,icons}.h are made by tools/mkgfxassets.py from
+# the images in boot/assets (and the Inter font, downloaded once into
+# .gfx-cache/).  They are checked in, but the rules below rebuild them whenever
+# an image or the script is newer, so replacing boot/assets/disk.png or
+# terminal.png and running make is enough.  Needs python3 + Pillow; without
+# Pillow the checked-in header is kept (with a warning) rather than failing.
+GFX_HDRS := boot/loader/gfx_font.h boot/loader/gfx_cursor.h boot/loader/gfx_icons.h
+GFXGEN   := tools/mkgfxassets.py
+
+define gfx_regen
+	@if ! python3 -c 'import PIL' 2>/dev/null; then \
+	    if [ -f $@ ]; then echo "mkgfxassets: Pillow is missing (pip install pillow): keeping the checked-in $@"; touch $@; \
+	    else echo "mkgfxassets: Pillow is missing and $@ does not exist (pip install pillow)"; exit 1; fi; \
+	else \
+	    python3 $(GFXGEN) --only $(1); rc=$$?; \
+	    if [ $$rc -eq 3 ] && [ -f $@ ]; then echo "mkgfxassets: no download, keeping the checked-in $@"; touch $@; \
+	    elif [ $$rc -ne 0 ]; then exit $$rc; fi; \
+	fi
+endef
+
+boot/loader/gfx_icons.h:  boot/assets/disk.png boot/assets/terminal.png $(GFXGEN)
+	$(call gfx_regen,icons)
+
+boot/loader/gfx_cursor.h: boot/assets/cursors/left_ptr $(GFXGEN)
+	$(call gfx_regen,cursor)
+
+boot/loader/gfx_font.h:   $(GFXGEN)
+	$(call gfx_regen,font)
+
+# the loader objects rebuild when a header they include changes
+LOADER_OBJS_BIOS := $(patsubst %.c,$B/bios/%.o,$(LOADER_SRCS))
+LOADER_OBJS_EFI  := $(patsubst %.c,$B/efi/%.o,$(LOADER_SRCS))
+$(LOADER_OBJS_BIOS) $(LOADER_OBJS_EFI): $(wildcard boot/loader/*.h) $(GFX_HDRS)
+
 # ---- default target ----------------------------------------------------
 
-.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest pkgs binutils busybox busyboxtest nano xorg libdrm pixman cxx cxxprep userland bash bashtest mouse_test inputtest gfxtest
+.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest pkgs binutils busybox busyboxtest nano xorg libdrm pixman cxx cxxprep userland bash bashtest mouse_test inputtest gfxtest pickertest
 all: $B/$(NAME).img
 
 # ---- compile rules -------------------------------------------------------
@@ -827,11 +863,20 @@ inputtest:
 # Host-side tests of the loader's drawing layer (no QEMU needed): gfx.c is
 # built unchanged and drawn on a plain memory buffer, under ASan + UBSan.
 .PHONY: gfxtest
-gfxtest:
+gfxtest: $(GFX_HDRS)
 	@mkdir -p $(B)
 	$(HOSTCC) -std=gnu11 -Wall -Wextra -g -fsanitize=address,undefined -I include -I boot/loader \
 	    tests/gfx_host.c -o $(B)/gfx_host
 	$(B)/gfx_host
+
+# Host-side tests of the graphical boot picker (picker.c over gfx.c).  Set
+# PICKER_PPM_DIR=somedir to also get the rendered screens as .ppm files.
+.PHONY: pickertest
+pickertest: $(GFX_HDRS)
+	@mkdir -p $(B)
+	$(HOSTCC) -std=gnu11 -Wall -Wextra -g -fsanitize=address,undefined -I include -I boot/loader \
+	    tests/picker_host.c -o $(B)/picker_host
+	$(B)/picker_host
 
 # The loader's mouse + keyboard, driven through QEMU's monitor: mouse_move
 # / mouse_button move the pointer over the menu (the serial console mirrors

@@ -34,13 +34,15 @@ if config.yes("beastie_disable") then
     return
 end
 
--- The graphical loader screen (a pointer on a framebuffer, for now) takes the
--- place of the menu until Esc; the text menu below then carries on, so the
--- machine stays bootable.  loader_gfx="NO" skips it, beastie_disable="YES"
+-- The graphical boot picker (OpenCore style: big icons, one selected) takes the
+-- place of the text menu.  Enter / click boots, the autoboot countdown boots the
+-- default, Esc (or no graphics at all) falls through to the text menu below, so
+-- the machine stays bootable.  loader_gfx="NO" skips it; beastie_disable="YES"
 -- never gets here.
 local gfx = loader.getenv("loader_gfx")
 if loader.gfx_screen and (gfx == nil or gfx == "" or config.yes("loader_gfx")) then
-    loader.gfx_screen()
+    local picker = require("picker")
+    picker.run(prompt)
 end
 
 local menu = require("menu")
