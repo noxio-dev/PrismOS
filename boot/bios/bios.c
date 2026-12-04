@@ -70,6 +70,7 @@ int plat_key_mods(void)
 }
 
 int plat_mouse_present(void) { return ps2_mouse_present(); }
+const char *plat_mouse_kind(void) { return ps2_mouse_present() ? "relative (PS/2)" : "none"; }
 
 int plat_mouse_poll(int *dx, int *dy, int *wheel, int *buttons)
 {
@@ -433,6 +434,35 @@ void plat_kms_nofb(struct prism_bootinfo *bi)
 }
 
 void plat_kms_restore(void) { memset(&vbe_pending, 0, sizeof vbe_pending); }
+
+/* The graphical loader screen: the same VBE calls as vbe_enter(), made now.
+ * Nothing is left pending, and the framebuffer stays the loader's own: the
+ * kernel's mode is chosen and set again at boot time. */
+int plat_gfx_enter(const struct kms_probe *pr, const int *order, int n, struct prism_framebuffer *fb)
+{
+    for (int t = 0; t < n; t++) {
+        int idx = order[t];
+        /* bit 14: linear fb, bit 15 clear: wipe it */
+        if (!vbe_call(0x4F02, (uint32_t)pr->modes[idx].id | 0x4000, 0, 0)) continue;
+        fb_of(fb, &pr->modes[idx], vbe_phys[idx]);
+        struct bios_regs r;
+        /* the pitch can change once the mode is really set: ask again */
+        if (vbe_callx(0x4F06, 1, 0, 0, 0, &r) && (r.ebx & 0xFFFF) >= fb->width * 4)
+            fb->pitch = r.ebx & 0xFFFF;
+        return idx;
+    }
+    return -1;
+}
+
+/* Back to 80x25 text, with the console's state reset: the screen was drawn on
+ * behind its back. */
+void plat_gfx_leave(void)
+{
+    struct bios_regs r = { 0 };
+    r.intno = 0x10; r.eax = 0x0003;
+    bios_call(&r);
+    console_init(&vga_term);
+}
 
 /* Called at the point of no return: switch the display to the first mode the BIOS accepts. */
 static void vbe_enter(void)

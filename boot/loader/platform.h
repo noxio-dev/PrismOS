@@ -58,6 +58,7 @@ int  plat_key_mods(void);
  * +1/-1 steps (positive up), buttons is the PS/2 order: bit0 left,
  * bit1 right, bit2 middle.  0 forever when there is no pointer. */
 int  plat_mouse_present(void);
+const char *plat_mouse_kind(void);           /* "relative", "absolute" or "none", for diagnostics */
 int  plat_mouse_poll(int *dx, int *dy, int *wheel, int *buttons);
 
 /* ---- unified input (input.c) -------------------------------------------- */
@@ -72,7 +73,18 @@ void input_pump(void);
 int  input_pointer_present(void);
 void input_pointer_pos(int *x, int *y);
 int  input_pointer_buttons(void);
+void input_pointer_space(int w, int h);      /* pixels (w, h > 0) or console cells (0, 0) */
 int  input_key_mods(void);
+
+/* ---- graphical loader screen (gfx_screen.c) ------------------------------ */
+
+/*
+ * Switch the display to a graphics mode (the boot KMS picks it, see kms.h),
+ * show the pointer on it, and return when Esc is pressed -- with the console
+ * back in text.  Returns 1 when the screen was shown, 0 when it was skipped
+ * (no pointer, no display, kms_resolution=off, or a mode that would not set).
+ */
+int  gfx_screen_run(void);
 
 /* ---- platform backend (bios/ or efi/) ----------------------------- */
 

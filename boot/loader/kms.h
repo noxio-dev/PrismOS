@@ -165,4 +165,15 @@ int  plat_kms_apply(struct prism_bootinfo *bi, const struct kms_probe *pr, const
 void plat_kms_nofb(struct prism_bootinfo *bi);
 void plat_kms_restore(void);
 
+/*
+ * Early use of the display, by the graphical loader screen (gfx_screen.c):
+ * the same candidates as plat_kms_apply(), but the switch happens NOW, on
+ * both platforms, and the loader keeps the framebuffer for itself.
+ * plat_gfx_enter() returns the index in pr->modes[] it set, or -1 (the display
+ * is then as it was); plat_gfx_leave() puts the text console back.  The boot
+ * KMS (kms_setup) is not involved: it probes and commits again at boot time.
+ */
+int  plat_gfx_enter(const struct kms_probe *pr, const int *order, int n, struct prism_framebuffer *fb);
+void plat_gfx_leave(void);
+
 #endif
