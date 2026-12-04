@@ -15,6 +15,7 @@
 #include "input.h"
 #include "fs.h"
 #include "kms.h"
+#include "picker.h"
 
 #define LOADER_VERSION "PrismOS loader"
 #define LOADER_SCRIPT  "/boot/lua/loader.lua"
@@ -389,13 +390,65 @@ static int l_kms_plan(lua_State *L)
     return 2;
 }
 
-/* loader.gfx_screen() -> true when the graphical screen was shown (and left
- * with Esc), false when it was skipped.  The caller decides whether to ask for
- * it (loader.lua: loader_gfx). */
+/* loader.gfx_screen(items, opts) -> index | nil, reason
+ *
+ * Show the graphical boot picker.  items is a list of { label = "...",
+ * icon = "disk" | "terminal" | "restart" | "power" }; opts is an optional
+ * table { default = 1-based index, timeout = seconds (autoboot countdown),
+ * title = "..." }.
+ *
+ * Returns the 1-based index of the item chosen, or nil and "esc" (the user
+ * asked for the text menu) or "skip" (no graphics: no display, off, or a mode
+ * that would not set).  The caller decides whether to ask for it at all
+ * (loader.lua: loader_gfx). */
 static int l_gfx_screen(lua_State *L)
 {
-    lua_pushboolean(L, gfx_screen_run());
-    return 1;
+    struct picker_item items[PICKER_MAX_ITEMS];
+    char labels[PICKER_MAX_ITEMS][48];
+    char title[64] = "Welcome to PrismOS";
+    int n = 0, def = 0, timeout = -1;
+
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = (int)luaL_len(L, 1);
+    for (int i = 1; i <= len && n < PICKER_MAX_ITEMS; i++) {
+        lua_rawgeti(L, 1, i);
+        if (lua_istable(L, -1)) {
+            lua_getfield(L, -1, "label");
+            const char *s = lua_tostring(L, -1);
+            snprintf(labels[n], sizeof labels[n], "%s", s ? s : "?");
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "icon");
+            const char *ic = lua_tostring(L, -1);
+            int icon = PICK_ICON_DISK;
+            if (ic) {
+                if (!strcmp(ic, "terminal")) icon = PICK_ICON_TERMINAL;
+                else if (!strcmp(ic, "restart")) icon = PICK_ICON_RESTART;
+                else if (!strcmp(ic, "power")) icon = PICK_ICON_POWER;
+            }
+            lua_pop(L, 1);
+            items[n].label = labels[n];
+            items[n].icon = icon;
+            n++;
+        }
+        lua_pop(L, 1);
+    }
+    if (lua_istable(L, 2)) {
+        lua_getfield(L, 2, "default");
+        if (lua_isinteger(L, -1)) def = (int)lua_tointeger(L, -1) - 1;
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "timeout");
+        if (lua_isinteger(L, -1)) timeout = (int)lua_tointeger(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "title");
+        if (lua_isstring(L, -1)) snprintf(title, sizeof title, "%s", lua_tostring(L, -1));
+        lua_pop(L, 1);
+    }
+
+    int r = gfx_screen_run(items, n, def, timeout, title);
+    if (r >= 0) { lua_pushinteger(L, r + 1); return 1; }
+    lua_pushnil(L);
+    lua_pushstring(L, r == -1 ? "esc" : "skip");
+    return 2;
 }
 
 static const luaL_Reg loader_funcs[] = {

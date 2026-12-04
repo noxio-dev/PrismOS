@@ -80,11 +80,19 @@ int  input_key_mods(void);
 
 /*
  * Switch the display to a graphics mode (the boot KMS picks it, see kms.h),
- * show the pointer on it, and return when Esc is pressed -- with the console
- * back in text.  Returns 1 when the screen was shown, 0 when it was skipped
- * (no pointer, no display, kms_resolution=off, or a mode that would not set).
+ * show the boot picker on it (picker.h) and return what was chosen, with the
+ * console back in text:
+ *
+ *   >= 0   index of the item picked (Enter, a click, or the autoboot timer)
+ *   -1     Esc: the caller falls back to the text menu
+ *   -2     skipped: no display, kms_resolution=off, or a mode that would not set
+ *
+ * timeout_s > 0 starts an autoboot countdown on item `def`; any key or
+ * pointer event stops it.  A pointer is not needed: the keyboard drives it.
  */
-int  gfx_screen_run(void);
+struct picker_item;
+int  gfx_screen_run(const struct picker_item *items, int n, int def, int timeout_s,
+                    const char *title);
 
 /* ---- platform backend (bios/ or efi/) ----------------------------- */
 
