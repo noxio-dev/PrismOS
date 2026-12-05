@@ -122,7 +122,7 @@ $(LOADER_OBJS_BIOS) $(LOADER_OBJS_EFI): $(wildcard boot/loader/*.h) $(GFX_HDRS)
 
 # ---- default target ----------------------------------------------------
 
-.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest pkgs binutils busybox busyboxtest nano xorg libdrm pixman cxx cxxprep userland bash bashtest mouse_test inputtest gfxtest pickertest
+.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest pkgs binutils busybox busyboxtest nano xorg libdrm pixman cxx cxxprep userland devroot dev bash bashtest mouse_test inputtest gfxtest pickertest
 all: $B/$(NAME).img
 
 # ---- compile rules -------------------------------------------------------
@@ -707,6 +707,41 @@ $B/root.stamp: $B/kernel $(wildcard boot/lua/*.lua) $(wildcard boot/conf/*) \
 $B/$(NAME).img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root.stamp tools/mkimage.py include/prism.inc
 	$(PYTHON) tools/mkimage.py --boot0 $B/boot0.bin --boot1 $B/boot1.bin \
                 --loader $B/loader.bin --esp-dir $B/esp --root-dir $B/root -o $@
+
+# ---- phase 4.5: the "dev" image -- the sysroot embedded in the boot image -------
+# The normal image carries programs; the dev image also carries what builds
+# them: mlibc's headers in /usr/include, libstdc++'s in /usr/include/c++, the
+# static libc + the crt sandwich in /usr/lib, libgcc and crtbegin/crtend in
+# /usr/lib/gcc/x86_64-prismos/<ver>, so that on the target the sysroot is
+# simply "/" -- what a native gcc (phase 5.2) is configured with.  It is a
+# separate image on purpose: the sysroot is tens of MiB the everyday image
+# does not need, and its root partition is DEV_ROOT_SIZE instead of 96.
+#
+#   make devroot   build/root-dev, the root tree plus the sysroot (verified)
+#   make dev       build/prismos-dev.img, boot it with `make run-dev`
+#   make devtest   QEMU: the embedded sysroot is there and complete
+
+DEV_ROOT_SIZE ?= 256
+DEVROOT_SCRIPT := ports/toolchain/devroot.sh
+
+devroot: $B/root-dev.stamp
+$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $(DEVROOT_SCRIPT)
+	sh $(DEVROOT_SCRIPT) $(abspath $(TOOLCHAIN)) $(abspath $B/root) $(abspath $B/root-dev)
+	touch $@
+
+dev: $B/$(NAME)-dev.img
+$B/$(NAME)-dev.img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root-dev.stamp tools/mkimage.py include/prism.inc
+	$(PYTHON) tools/mkimage.py --boot0 $B/boot0.bin --boot1 $B/boot1.bin \
+	        --loader $B/loader.bin --esp-dir $B/esp --root-dir $B/root-dev \
+	        --root-size $(DEV_ROOT_SIZE) -o $@
+
+run-dev: $B/$(NAME)-dev.img $(DATA_IMG)
+	$(QEMU) $(QEMUFLAGS) $(QEMU_DISPLAY_FLAGS) $(call qemu_boot_drive,$<) -serial stdio
+
+devtest: $B/$(NAME)-dev.img
+	$(PYTHON) -u tests/dev_test.py $< "$(QEMU)"
+
+.PHONY: run-dev devtest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);
