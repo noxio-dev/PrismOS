@@ -202,6 +202,18 @@ struct PrismOSSysdepTags :
          * they read, and a missing sysdep is an __ensure abort -- a hang
          * on the target.  Declared here, answered in sysdeps.cpp. */
         Fadvise,
+        /* madvise (no kernel call): a hint like posix_fadvise.  Phase 5.2:
+         * gcc's garbage collector (ggc-page) gives pages back with
+         * madvise(MADV_DONTNEED) -- cc1plus hit the missing-sysdep abort on
+         * its first collection.  The advice changes nothing observable
+         * here, so the answer is success.  Answered in sysdeps.cpp. */
+        Madvise,
+        /* sysinfo (answered from /proc/meminfo, no dedicated kernel call).
+         * sysconf(_SC_PHYS_PAGES / _SC_AVPHYS_PAGES) ride it; without it
+         * mlibc logged "returns fallback value 1024" -- three times per gcc
+         * run -- and gcc's GC sizing saw a 4 MiB machine.  Answered in
+         * sysdeps.cpp. */
+        Sysinfo,
 
         /* limits, locking, CPU affinity (kernel syscalls 117..123).  The
          * kernel stores and reports the limits without enforcing them and

@@ -20,16 +20,18 @@
 # The shared half (ld.so, libc.so, libstdc++.so.6, libgcc_s.so.1) is already
 # installed by `make root`; this script only adds the development half.
 #
-# usage: devroot.sh <toolchain-prefix> <root-tree> <dev-tree>
+# usage: devroot.sh <toolchain-prefix> <root-tree> <dev-tree> [<gcc-native-out>]
 #   <toolchain-prefix>  build/toolchain/usr  (holds x86_64-prismos/ and bin/)
 #   <root-tree>         build/root           (the tree `make root` produced)
 #   <dev-tree>          build/root-dev       (written; replaced when present)
+#   <gcc-native-out>    build/gcc-native-out (phase 5.2: cc1, cc1plus, gcc, g++ ...; optional)
 
 set -eu
 
 PREFIX=${1:?toolchain prefix}
 ROOT=${2:?root tree}
 DEV=${3:?dev tree}
+NATIVE=${4:-}
 
 TARGET=x86_64-prismos
 SYSROOT=$PREFIX/$TARGET
@@ -128,6 +130,31 @@ fi
 # --- the marker phase 5 checks first ----------------------------------------------
 mkdir -p "$DEV/usr/share/prismos"
 printf 'sysroot=/\ntarget=%s\ngcc=%s\n' "$TARGET" "$GCCVER" > "$DEV/usr/share/prismos/dev-image"
+
+# --- phase 5.2: the native gcc (cc1, cc1plus, collect2, gcc, g++, cpp) ----------
+# Merged over the tree: /usr/bin/{gcc,g++,cpp,cc,c++}, /usr/libexec/gcc/...,
+# gcc's own include/ (already copied from the cross one above; the native
+# install's copy wins) and the proof's sources.
+if [ -n "$NATIVE" ] && [ -d "$NATIVE/usr" ]; then
+	cp -a "$NATIVE/usr"/. "$DEV/usr"/
+	[ -x "$DEV/usr/bin/gcc" ] && [ -x "$DEV/usr/bin/g++" ] \
+		|| fail "$NATIVE holds no usr/bin/gcc + g++"
+	ls "$DEV"/usr/libexec/gcc/$TARGET/*/cc1 "$DEV"/usr/libexec/gcc/$TARGET/*/cc1plus >/dev/null \
+		|| fail "$NATIVE holds no cc1 / cc1plus under usr/libexec/gcc/$TARGET"
+	printf 'native-gcc=yes\n' >> "$DEV/usr/share/prismos/dev-image"
+	say native "gcc, g++, cc1, cc1plus merged from $NATIVE"
+	# The native driver's built-in specs link no unwinder for a C++ program
+	# (undefined _Unwind_* from libstdc++.a); the cross driver, built with the
+	# shared libgcc, links -lgcc_s.  gcc reads a `specs` file from its own
+	# library directory and a section in it REPLACES the built-in one, so only
+	# the cross gcc's `*libgcc:` section goes there: copying the whole dump
+	# would also bring the cross driver's startfile choice (crt1.o, it is not
+	# PIE by default) over the native one (Scrt1.o).
+	"$CC" -dumpspecs | awk 'BEGIN { RS = ""; ORS = "\n\n" } /^\*libgcc:\n/ { print }' > "$GCCDEV/specs"
+	grep -q -e '-lgcc_s' "$GCCDEV/specs" \
+		|| fail "no *libgcc section linking -lgcc_s in the cross gcc's specs (the cross driver was built without the shared libgcc)"
+	say native "*libgcc spec from the cross gcc (-lgcc_s) in $GCCDEV/specs"
+fi
 
 # --- size: report it; the image's root partition is DEV_ROOT_SIZE in the Makefile --
 used_kib=$(du -sk "$DEV" | cut -f1)

@@ -113,6 +113,12 @@ pub(crate) mod at;
 pub const MAX_FDS: usize = 64;
 /// Most one read/write/getdents call moves: the rest needs another call.
 const MAX_RW: usize = 4096;
+/// Most one read() of a regular file moves.  Short reads are legal, but gcc's
+/// read_specs (and plenty of other tools) read a whole regular file with ONE
+/// read() and treat the result as complete: with the 4 KiB cap above, the
+/// native gcc's `specs` file (30 KB) came back truncated mid-spec (phase
+/// 5.2).  Pipes, ttys and devices keep MAX_RW.
+const MAX_RW_FILE: usize = 256 * 1024;
 /// Kernel scratch per chunk (a syscall must not eat the 16 KiB stack).
 const CHUNK: usize = 256;
 /// Pipe buffer size (classic 16 KiB, a quarter of Linux's 64 KiB).
@@ -612,7 +618,7 @@ fn park_once() {
 /// a VFS EOF or the /dev/null EOF; -EAGAIN after 10 s of nothing to read,
 /// or at once with O_NONBLOCK.
 pub fn sys_read(fd: u64, buf: u64, len: u64) -> i64 {
-    let len = len.min(MAX_RW as u64) as usize;
+    let want = len.min(MAX_RW_FILE as u64) as usize;
     let desc = {
         let Some(cur) = process::current() else { return -EFAULT };
         let Some(d) = cur.fds.get(fd as usize) else { return -EBADF };
@@ -621,6 +627,7 @@ pub fn sys_read(fd: u64, buf: u64, len: u64) -> i64 {
     if desc.flags() & O_READ == 0 {
         return -EBADF; // opened write-only: not a descriptor to read from
     }
+    let len = if matches!(&desc.kind, Kind::Vfs(_)) { want } else { want.min(MAX_RW) };
     if len == 0 {
         return 0;
     }

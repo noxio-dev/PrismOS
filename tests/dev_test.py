@@ -6,7 +6,9 @@ Phase 4.5 test: boot build/prismos-dev.img under QEMU and check, from the
 guest's own shell, that the sysroot is embedded in the root file system:
 headers, the crt sandwich, libc.a, libgcc and crtbegin/crtend, and the
 marker file phase 5 reads -- and (phase 5.1) that the native `as` and `ld`
-assemble and link a program on the target, with and without libc.
+assemble and link a program on the target, with and without libc -- and
+(phase 5.2) that the native `gcc` / `g++` compile, link and run a C and a C++
+program on the target.
 
     tests/dev_test.py build/prismos-dev.img [qemu]
 """
@@ -60,7 +62,15 @@ CHECKS = [
      "/usr/share/prismos/selfhost/hello-libc.o --start-group /usr/lib/libc.a "
      "$G/libgcc.a --end-group $G/crtendS.o /usr/lib/crtn.o && ./hl)",
      "native ld linked libc.a (argc=1)"),
+    # phase 5.2: native gcc -- source to running program on the target alone.
+    # The messages are in the source files, not in the typed commands.
+    ("gcc --version | head -1", "gcc"),
+    ("(cd /tmp && gcc -o hg /usr/share/prismos/selfhost/hello-gcc.c && ./hg)",
+     "native gcc compiled this on PrismOS (argc=1)"),
+    ("(cd /tmp && g++ -o hx /usr/share/prismos/selfhost/hello-gxx.cpp && ./hx)",
+     "native g++ compiled this on PrismOS (caught 42)"),
 ]
+
 
 
 def verbose_variant(build, root_size):
