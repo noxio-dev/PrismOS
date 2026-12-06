@@ -67,7 +67,11 @@ pub const MAX_ARGS: usize = 64;
 pub const MAX_STRING: usize = 4096;
 pub const MAX_ARG_BYTES: usize = 24 * 1024;
 const MAX_PHDRS: usize = 32;
-const MAX_RELOCS: u64 = 1 << 16;
+// Phase 5.2: a static-PIE of gcc's size (cc1 / cc1plus) carries hundreds of
+// thousands of R_X86_64_RELATIVE entries (vtables, tables of pointers); the
+// old 1 << 16 cap refused them with ENOEXEC.  A table cannot outgrow the
+// image span anyway (MAX_IMAGE_SPAN / 24 entries), so this is a sanity bound.
+const MAX_RELOCS: u64 = 1 << 22;
 /// Longest chain of `#!` interpreters (a script whose interpreter is a
 /// script...), like Linux's limit of 4.
 const MAX_SHEBANG_DEPTH: usize = 4;

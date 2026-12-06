@@ -26,6 +26,7 @@
 #include <sys/epoll.h>
 #include <sys/resource.h>
 #include <sys/shm.h>
+#include <sys/sysinfo.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/statfs.h>
@@ -1284,6 +1285,73 @@ int Sysdeps<Fallocate>::operator()(int fd, off_t offset, size_t size) {
  * a closed descriptor changes nothing either way. */
 int Sysdeps<Fadvise>::operator()(int fd, off_t offset, off_t length, int advice) {
         (void)fd; (void)offset; (void)length; (void)advice;
+        return 0;
+}
+
+/* madvise: a hint (MADV_DONTNEED / FREE / WILLNEED ...) the kernel has no
+ * use for: pages are neither reclaimed lazily nor prefetched, and the
+ * contents of a MADV_DONTNEED range are NOT zeroed here (callers such as
+ * gcc's ggc-page only use it to hand pages back before unmapping or
+ * reusing them, and treat the memory as dead). */
+int Sysdeps<Madvise>::operator()(void *addr, size_t length, int advice) {
+        (void)addr; (void)length; (void)advice;
+        return 0;
+}
+
+/* sysinfo: the kernel has no such call, but procfs has /proc/meminfo
+ * ("MemTotal:  N kB", "MemFree:  N kB").  Only the memory fields are
+ * filled (in kB: mem_unit = 1024); uptime, load and process count stay 0,
+ * and sysconf() reads nothing else. */
+/* No libc calls in here: this file is also linked into ld.so, which is
+ * built -nostdlib (strstr / strlen / memset would be undefined there), and
+ * a plain zeroing loop may be turned into a memset call -- so the fields
+ * are assigned one by one. */
+static unsigned long meminfo_kb(const char *text, const char *key) {
+        const char *line = text;
+        while(*line) {
+                const char *p = line, *k = key;
+                while(*k && *p == *k) {
+                        p++;
+                        k++;
+                }
+                if(!*k) {
+                        while(*p == ' ' || *p == '\t')
+                                p++;
+                        unsigned long v = 0;
+                        while(*p >= '0' && *p <= '9')
+                                v = v * 10 + static_cast<unsigned long>(*p++ - '0');
+                        return v;
+                }
+                const char *e = line;
+                while(*e && *e != '\n')
+                        e++;
+                line = *e ? e + 1 : e;
+        }
+        return 0;
+}
+
+int Sysdeps<Sysinfo>::operator()(struct sysinfo *info) {
+        char buf[256];
+        auto fd = sys(PRISM_SYS_OPEN, "/proc/meminfo", O_RDONLY);
+        if(int e = sc_error(fd); e)
+                return e;
+        auto n = sys(PRISM_SYS_READ, static_cast<int>(fd), buf, sizeof(buf) - 1);
+        sys(PRISM_SYS_CLOSE, static_cast<int>(fd));
+        if(int e = sc_error(n); e)
+                return e;
+        buf[n] = 0;
+        info->uptime = 0;
+        info->loads[0] = info->loads[1] = info->loads[2] = 0;
+        info->totalram = meminfo_kb(buf, "MemTotal:");
+        info->freeram = meminfo_kb(buf, "MemFree:");
+        info->sharedram = 0;
+        info->bufferram = 0;
+        info->totalswap = 0;
+        info->freeswap = 0;
+        info->procs = 0;
+        info->totalhigh = 0;
+        info->freehigh = 0;
+        info->mem_unit = 1024;
         return 0;
 }
 

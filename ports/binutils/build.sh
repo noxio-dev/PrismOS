@@ -208,6 +208,17 @@ GCCINC=$($CCRAW -print-file-name=include)
 BASE="-O2 -ffreestanding -fPIE -fno-stack-protector -fno-asynchronous-unwind-tables -fno-math-errno"
 
 compile() {
+        # The loader runs PIE only: gcc's own Makefile asks for -fno-PIE /
+        # -no-pie on some tools (--enable-default-pie); ignore it.
+        n=$#
+        while [ $n -gt 0 ]; do
+                a=$1; shift
+                case "$a" in
+                -fno-PIE|-fno-pie|-no-pie) ;;
+                *) set -- "$@" "$a" ;;
+                esac
+                n=$((n - 1))
+        done
         exec "$CCRAW" $BASE -nostdinc -isystem "$GCCINC" \
                 -isystem "$SYSROOT/usr/include" "$@"
 }
@@ -217,13 +228,19 @@ compile() {
 # command); make's link rules hand it objects and archives.  Both end in
 # the same sandwich.
 link() {
-        out= objs= archives= libs= ldirs= srcs= tmpobjs=
+        out= objs= archives= libs= ldirs= srcs= tmpobjs= cppflags=
         while [ $# -gt 0 ]; do
                 case "$1" in
                 -o)         out=$2; shift 2 ;;
                 --version|-v|-V|-qversion|-dumpversion|-dumpmachine|-print-*)
                             exec "$CCRAW" "$@" ;;
-                -I*|-D*|-U*|-g*|-O*|-f*|-W*|-m*|-pedantic*|-std*|-c|-pedantic)
+                # -I / -D / -U belong to the compile half of a one-command
+                # compile-and-link (configure's "usable gmp.h at link time"
+                # probe includes <gmp.h> through -I../gmp); the rest is
+                # dropped as before.
+                -I|-D|-U)   cppflags="$cppflags $1$2"; shift 2 ;;
+                -I*|-D*|-U*) cppflags="$cppflags $1"; shift ;;
+                -g*|-O*|-f*|-W*|-m*|-pedantic*|-std*|-c|-pedantic)
                             shift ;;
                 -L)         ldirs="$ldirs $2"; shift 2 ;;
                 -L*)        ldirs="$ldirs ${1#-L}"; shift ;;
@@ -244,7 +261,7 @@ link() {
         for f in $srcs; do
                 o=$(mktemp "$(dirname "$0")/prism-cc.XXXXXX")
                 if ! "$CCRAW" $BASE -nostdinc -isystem "$GCCINC" \
-                                -isystem "$SYSROOT/usr/include" -c "$f" -o "$o"; then
+                                -isystem "$SYSROOT/usr/include" $cppflags -c "$f" -o "$o"; then
                         rm -f "$o"
                         exit 1
                 fi
@@ -261,7 +278,22 @@ link() {
                 for d in $ldirs; do
                         if [ -f "$d/lib$l.a" ]; then found="$d/lib$l.a"; break; fi
                 done
-                [ -n "$found" ] || { echo "prism-cc: cannot resolve -l$l" >&2; exit 1; }
+                # phase 5.2: a native gcc's link lines name system libraries
+                # (-lm, -lpthread, -ldl ...) that live inside libc.a on
+                # PrismOS (libm and friends are stubs); anything else may
+                # still come from the sysroot's own archives.
+                if [ -z "$found" ] && [ -f "$SYSROOT/usr/lib/lib$l.a" ]; then
+                        case "$l" in
+                        c|m|pthread|dl|rt|util|crypt|resolv) found= ;;
+                        *) found="$SYSROOT/usr/lib/lib$l.a" ;;
+                        esac
+                fi
+                if [ -z "$found" ]; then
+                        case "$l" in
+                        c|m|pthread|dl|rt|util|crypt|resolv|gcc|gcc_eh) continue ;;
+                        esac
+                        echo "prism-cc: cannot resolve -l$l" >&2; exit 1
+                fi
                 resolved="$resolved $found"
         done
 
@@ -277,8 +309,8 @@ link() {
                 "$SYSROOT/usr/lib/Scrt1.o" "$SYSROOT/usr/lib/crti.o" \
                 "$CRTBEGIN" \
                 $objs \
-                --start-group "$SYSROOT/usr/lib/libc.a" \
-                $archives $resolved "$LIBGCC" --end-group \
+                --start-group $PRISM_CC_PRE_LIBS "$SYSROOT/usr/lib/libc.a" \
+                $archives $resolved $PRISM_CC_EXTRA_LIBS "$LIBGCC" --end-group \
                 "$CRTEND" "$SYSROOT/usr/lib/crtn.o"
         rc=$?
         rm -f $tmpobjs

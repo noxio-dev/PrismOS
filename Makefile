@@ -122,7 +122,7 @@ $(LOADER_OBJS_BIOS) $(LOADER_OBJS_EFI): $(wildcard boot/loader/*.h) $(GFX_HDRS)
 
 # ---- default target ----------------------------------------------------
 
-.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest selfhosttest pkgs binutils busybox busyboxtest nano xorg libdrm pixman cxx cxxprep userland devroot dev bash bashtest mouse_test inputtest gfxtest pickertest
+.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest selfhosttest pkgs binutils gccnative busybox busyboxtest nano xorg libdrm pixman cxx cxxprep userland devroot dev bash bashtest mouse_test inputtest gfxtest pickertest
 all: $B/$(NAME).img
 
 # ---- compile rules -------------------------------------------------------
@@ -240,6 +240,26 @@ binutils: $B/binutils.stamp
 $B/binutils.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(BINUTILS_PORT_FILES)
 	@mkdir -p $(@D)
 	sh ports/binutils/build.sh
+	@touch $@
+
+# ---- phase 5.2: the native gcc ---------------------------------------------------
+# ports/gcc-native cross-builds gcc 14.2.0's compiler proper (cc1, cc1plus,
+# collect2 and the gcc / g++ / cpp drivers) for x86_64-prismos, host = target:
+# the compiler that runs ON PrismOS and produces PrismOS code.  The runtime
+# (libgcc, libstdc++, the crt objects) is not rebuilt: the dev image already
+# embeds the cross-built one where the native driver looks.  Dev image only
+# (the programs weigh tens of MiB): `make root` is untouched.
+#
+#   make gccnative   build/gcc-native-out, verified
+#   make devroot     merges it into the dev tree (devroot.sh)
+#   make devtest     QEMU: gcc / g++ compile, link and run a program on the target
+
+GCCNATIVE_PORT_FILES := $(shell find ports/gcc-native -type f | sort)
+
+gccnative: $B/gcc-native.stamp
+$B/gcc-native.stamp: $B/toolchain/usr/.stamp $B/binutils.stamp $B/cxx.stamp $(GCCNATIVE_PORT_FILES)
+	@mkdir -p $(@D)
+	sh ports/gcc-native/build.sh
 	@touch $@
 
 # ---- phase 4.4: the userspace built with the PrismOS toolchain ----------------
@@ -608,7 +628,7 @@ $B/root.wad: FORCE
 FORCE:
 
 $B/root.stamp: $B/kernel $(wildcard boot/lua/*.lua) $(wildcard boot/conf/*) \
-	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp $B/cxx.stamp $B/userland.stamp $B/bash.stamp \
+	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp $B/cxx.stamp $B/userland.stamp $B/bash.stamp $B/gcc-native.stamp \
 	$(DOOM_WAD) $B/root.wad $(ROOTFS_FILES)
 	rm -rf $B/root
 	mkdir -p $B/root/boot/lua $B/root/boot/defaults $B/root/boot/kernel \
@@ -687,6 +707,11 @@ $B/root.stamp: $B/kernel $(wildcard boot/lua/*.lua) $(wildcard boot/conf/*) \
 	# readline / termcap link reads for the prism console.
 	cp $B/bash-out/bash $B/root/usr/bin/bash
 	cp $B/bash-out/termcap $B/root/etc/termcap
+
+	# Phase 5.2: native GCC compiler, drivers, libraries and headers.
+	mkdir -p $B/root/usr
+	cp -a $B/gcc-native-out/usr/. $B/root/usr/
+
 	# doom: the game lands in /usr/bin through pkg/doom's manifest; its
 	# data does not ride in the package -- the shareware IWAD is the
 	# user's to supply (see DOOM_WAD above).  The port chdir()s to the
@@ -729,12 +754,12 @@ $B/$(NAME).img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root.sta
 #   make dev       build/prismos-dev.img, boot it with `make run-dev`
 #   make devtest   QEMU: the embedded sysroot is there and complete
 
-DEV_ROOT_SIZE ?= 256
+DEV_ROOT_SIZE ?= 512
 DEVROOT_SCRIPT := ports/toolchain/devroot.sh
 
 devroot: $B/root-dev.stamp
-$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $(DEVROOT_SCRIPT)
-	sh $(DEVROOT_SCRIPT) $(abspath $(TOOLCHAIN)) $(abspath $B/root) $(abspath $B/root-dev)
+$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $(DEVROOT_SCRIPT)
+	sh $(DEVROOT_SCRIPT) $(abspath $(TOOLCHAIN)) $(abspath $B/root) $(abspath $B/root-dev) $(abspath $B/gcc-native-out)
 	touch $@
 
 dev: $B/$(NAME)-dev.img
@@ -746,6 +771,9 @@ $B/$(NAME)-dev.img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root
 run-dev: $B/$(NAME)-dev.img $(DATA_IMG)
 	$(QEMU) $(QEMUFLAGS) $(QEMU_DISPLAY_FLAGS) $(call qemu_boot_drive,$<) -serial stdio
 
+run-dev-kvm: $B/$(NAME)-dev.img $(DATA_IMG)
+	$(QEMU) $(QEMUFLAGS) $(QEMU_DISPLAY_FLAGS) -enable-kvm $(call qemu_boot_drive,$<) -serial stdio
+	
 devtest: $B/$(NAME)-dev.img
 	$(PYTHON) -u tests/dev_test.py $< "$(QEMU)"
 
