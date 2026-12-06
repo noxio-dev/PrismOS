@@ -5,7 +5,8 @@
 Phase 4.5 test: boot build/prismos-dev.img under QEMU and check, from the
 guest's own shell, that the sysroot is embedded in the root file system:
 headers, the crt sandwich, libc.a, libgcc and crtbegin/crtend, and the
-marker file phase 5 reads.
+marker file phase 5 reads -- and (phase 5.1) that the native `as` and `ld`
+assemble and link a program on the target, with and without libc.
 
     tests/dev_test.py build/prismos-dev.img [qemu]
 """
@@ -26,6 +27,9 @@ SHELL_PROMPT = "~]$ "
 # Each check prints TOKEN_$((40+2)) and expects TOKEN_42: the console echoes
 # the typed command line, so a token spelled out in the command itself would
 # satisfy the expectation even when the test failed.
+LDF = ("ld -m elf_x86_64 -pie --no-dynamic-linker -z separate-code "
+       "-z max-page-size=4096 -z noexecstack -z norelro -e _start")
+
 CHECKS = [
     # (command, expected output)
     ("cat /usr/share/prismos/dev-image", "sysroot=/"),
@@ -44,6 +48,18 @@ CHECKS = [
     # the everyday half still works on the bigger root
     ("ls /usr/lib/ld.so /usr/lib/libc.so >/dev/null && echo DYN_$((40+2))", "DYN_42"),
     ("cxxtest", "25/25"),
+    # phase 5.1: native binutils -- assemble and link on the target itself.
+    # The proof's message is not in the typed commands (the console echoes
+    # them), so seeing it means the program really ran.
+    # (in a subshell: a bare `cd /tmp` would change the shell's prompt, and
+    # the test waits for the home directory's "~]$ ")
+    ("(cd /tmp && as -o h.o /usr/share/prismos/selfhost/hello.s && " + LDF +
+     " -o h h.o && ./h)", "assembled and linked on PrismOS"),
+    ("(cd /tmp && G=$(echo /usr/lib/gcc/x86_64-prismos/*) && " + LDF +
+     " -o hl /usr/lib/Scrt1.o /usr/lib/crti.o $G/crtbeginS.o "
+     "/usr/share/prismos/selfhost/hello-libc.o --start-group /usr/lib/libc.a "
+     "$G/libgcc.a --end-group $G/crtendS.o /usr/lib/crtn.o && ./hl)",
+     "native ld linked libc.a (argc=1)"),
 ]
 
 

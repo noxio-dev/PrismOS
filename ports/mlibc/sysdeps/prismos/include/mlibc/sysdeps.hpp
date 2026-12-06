@@ -196,6 +196,12 @@ struct PrismOSSysdepTags :
         Truncate,
         Fallocate,
         MemfdCreate,
+        /* posix_fadvise (no kernel call: the advice is a hint, so the answer
+         * is success).  Phase 5.1 found it the hard way: coreutils' cat and
+         * binutils' as / bfd call posix_fadvise(SEQUENTIAL) on the files
+         * they read, and a missing sysdep is an __ensure abort -- a hang
+         * on the target.  Declared here, answered in sysdeps.cpp. */
+        Fadvise,
 
         /* limits, locking, CPU affinity (kernel syscalls 117..123).  The
          * kernel stores and reports the limits without enforcing them and

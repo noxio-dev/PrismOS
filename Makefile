@@ -122,7 +122,7 @@ $(LOADER_OBJS_BIOS) $(LOADER_OBJS_EFI): $(wildcard boot/loader/*.h) $(GFX_HDRS)
 
 # ---- default target ----------------------------------------------------
 
-.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest pkgs binutils busybox busyboxtest nano xorg libdrm pixman cxx cxxprep userland devroot dev bash bashtest mouse_test inputtest gfxtest pickertest
+.PHONY: all clean run run-uefi run-iso test kernel esp root iso run-kvm run-uefi-kvm data fstest bintest selfhosttest pkgs binutils busybox busyboxtest nano xorg libdrm pixman cxx cxxprep userland devroot dev bash bashtest mouse_test inputtest gfxtest pickertest
 all: $B/$(NAME).img
 
 # ---- compile rules -------------------------------------------------------
@@ -217,7 +217,8 @@ $B/pkgs.stamp: $B/toolchain/usr/.stamp $(PKG_DEPS) tools/prism.py \
 	@touch $@
 
 # ---- phase 4.1: the binutils utilities as PrismOS programs --------------------
-# ports/binutils cross-builds ar, ranlib, strip, objdump and nm for
+# ports/binutils cross-builds ar, ranlib, strip, objdump and nm -- and, since
+# phase 5.1, the native assembler `as` and linker `ld` -- for
 # x86_64-prismos (binutils 2.44, --host=x86_64-prismos, the same triplet
 # the toolchain teaches it) and links each one as the static PIE the
 # kernel's loader expects.  The build runs on the cross binutils itself:
@@ -228,8 +229,10 @@ $B/pkgs.stamp: $B/toolchain/usr/.stamp $(PKG_DEPS) tools/prism.py \
 # 4.1's addition) -- an edited sysdep rebuilds the library, and this
 # stamp follows.
 #
-#   make binutils   the five into build/binutils-out, verified
-#   make root       installs them into the image's /usr/bin below
+#   make binutils   the seven into build/binutils-out, verified, plus the
+#                   inputs of 5.1's proof in build/binutils-out/selfhost
+#   make root       installs them into the image's /usr/bin below, the
+#                   proof's inputs into /usr/share/prismos/selfhost
 
 BINUTILS_PORT_FILES := $(shell find ports/binutils -type f | sort)
 
@@ -634,10 +637,15 @@ $B/root.stamp: $B/kernel $(wildcard boot/lua/*.lua) $(wildcard boot/conf/*) \
 	cp $(DLPLUG_SO) $B/root/usr/lib/libdlplug.so
 	# Phase 4.1: the binutils utilities, cross-built for x86_64-prismos --
 	# the first tools the target itself owns, the seed of phase 5's
-	# self-hosting (as and ld stay 5.1's).  Stripped already: the cross
-	# strip did it at staging (the kernel reads whole files, 4 MiB cap).
+	# self-hosting.  Phase 5.1 adds `as` and `ld`: with them the target
+	# assembles and links a program itself (tests/selfhost_test.py).
+	# Stripped already: the cross strip did it at staging.
 	cp $B/binutils-out/ar $B/binutils-out/ranlib $B/binutils-out/nm \
-	   $B/binutils-out/objdump $B/binutils-out/strip $B/root/usr/bin/
+	   $B/binutils-out/objdump $B/binutils-out/strip \
+	   $B/binutils-out/as $B/binutils-out/ld $B/root/usr/bin/
+	# Phase 5.1: the proof's inputs (an assembly source, a libc-linked object)
+	mkdir -p $B/root/usr/share/prismos/selfhost
+	cp $B/binutils-out/selfhost/* $B/root/usr/share/prismos/selfhost/
 	# Phase 4.4: the build tools, straight into /usr/bin like on Linux: make,
 	# pkg-config, the GNU diffutils / findutils, and coreutils as one binary
 	# + a symlink per program.  They land BEFORE the busybox links below,
@@ -857,6 +865,13 @@ fstest:
 # QEMU needed either).
 bintest:
 	$(PYTHON) tests/binutils_test.py
+
+# Phase 5.1, native binutils: `as` and `ld` (cross-built for PrismOS) run
+# under prism_emu to assemble and link a program, judged by the host's own
+# as / ld; the linked program then runs under the emulator.  The libc half
+# of the proof is `make devtest`'s (QEMU, the real sysroot layout).
+selfhosttest:
+	$(PYTHON) tests/selfhost_test.py
 
 # The busybox port (phase 3.4), judged by a host busybox of the same
 # tarball and the same committed config: the single-process applets run
