@@ -75,6 +75,7 @@ enum {                                  /* prismos/syscall.h */
         P_READLINK = 47, P_CHMOD = 64, P_FCHMOD = 65, P_UTIMENSAT = 68,
         P_GETPGID = 61, P_GETEUID = 76, P_GETEGID = 77,
         P_GETRESUID = 82, P_GETRESGID = 83, P_GETGROUPS = 84,
+        P_FTRUNCATE = 113, P_TRUNCATE = 114,    /* phase 5.1: gas / ld size their output */
 };
 
 struct prism_fb_info {                  /* prism_raw.h, packed the same */
@@ -474,6 +475,8 @@ static void serve_entry(struct user_regs_struct *r) {
         case P_CHMOD:      r->orig_rax = 90;  break;   /* chmod(path, mode) */
         case P_FCHMOD:     r->orig_rax = 91;  break;   /* fchmod(fd, mode) */
         case P_UTIMENSAT:  r->orig_rax = 280; break;   /* utimensat */
+        case P_FTRUNCATE:  r->orig_rax = 77;  break;   /* ftruncate(fd, len) */
+        case P_TRUNCATE:   r->orig_rax = 76;  break;   /* truncate(path, len) */
         case P_OPEN: {                          /* open(path, flags): no mode! */
                 /* the PrismOS O_* bits are the kernel's own (O_RDONLY=1,
                  * O_CREAT=4, O_TRUNC=8 ...); the host Linux open wants the
@@ -492,27 +495,10 @@ static void serve_entry(struct user_regs_struct *r) {
                         if (!strcmp(path, "/dev/console"))
                                 r->rdi = scratch_addr;  /* the planted "/dev/null" */
                 }
-                /* The O_* bits are the kernel's own values (vfs.rs), not
-                 * Linux's: translate what the ABI defines -- the access
-                 * pair, the create / truncate / append / excl set, and the
-                 * description-level nonblocking / close-on-exec bits. */
-                uint64_t pf = r->rsi, lf = 0;
-                switch (pf & 3) {
-                case 1: lf = O_RDONLY; break;         /* 0 */
-                case 2: lf = O_WRONLY; break;         /* 1 */
-                case 3: lf = O_RDWR;   break;         /* 2 */
-                }
-                if (pf & 0x04) lf |= O_CREAT;
-                if (pf & 0x08) lf |= O_TRUNC;
-                if (pf & 0x10) lf |= O_APPEND;
-                if (pf & 0x20) lf |= O_EXCL;
-                if (pf & 0x40) lf |= O_NONBLOCK;
-                if (pf & 0x80) lf |= O_CLOEXEC;
-                r->rsi = lf;
-                /* the kernel's O_CREATE files are 0o644 (vfs.rs); plant that
-                 * mode so an ar creating an archive creates the same file */
-                if (lf & O_CREAT)
-                        r->rdx = 0644;
+                /* (translate_open_flags above already did the whole job; a second
+                 * pass over the translated bits used to turn O_RDWR|O_CREAT|
+                 * O_TRUNC into a write-only, non-blocking, non-creating open --
+                 * gas's fopen("w+b") found out in phase 5.1) */
                 r->orig_rax = 2;
                 break;
         }

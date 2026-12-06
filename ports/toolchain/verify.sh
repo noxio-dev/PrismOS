@@ -98,7 +98,7 @@ scname() {
         52) echo umask;; 53) echo gettimeofday;; 54) echo nanosleep;;
         55) echo mount;; 56) echo umount;; 57) echo reboot;;
         58) echo lstat;; 59) echo setsid;; 60) echo setpgid;;
-        61) echo getpgid;;
+        61) echo getpgid;; 130) echo openat;; 133) echo unlinkat;;
         *) echo "syscall $1";; esac
 }
 

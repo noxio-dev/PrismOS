@@ -70,7 +70,7 @@ def check(name, ok, detail=""):
 
 def emu(tool, args, cwd):
     """A PrismOS utility under the emulator; returns (rc, out, err)."""
-    return run([EMU_BIN, os.path.join(OUT, tool)] + list(args), cwd=cwd)
+    return run([EMU_BIN, os.path.join(OUT, tool), tool] + list(args), cwd=cwd)
 
 
 def hosttool(tool, args, cwd):

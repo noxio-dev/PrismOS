@@ -5,14 +5,17 @@
 #
 # Phase 4.1 -- the binutils utilities as PrismOS programs: `ar`, `ranlib`,
 # `strip`, `objdump` and `nm`, cross-built for x86_64-prismos and installed
-# into the image.  The roadmap's words, one by one:
+# into the image.  Phase 5.1 -- native binutils -- completes the set with the
+# assembler `as` and the linker `ld`: the same tree, the same driver, the
+# same triplet, so that PrismOS can assemble and link a program itself
+# (stage `selfhost` stages the proof's inputs, see below).  The roadmap's
+# words for 4.1, one by one:
 #
 #   complete binutils in the image
 #                 the five utilities land in the image's /usr/bin as
 #                 PrismOS executables -- the first real software the
 #                 self-hosting phases (5.1 and on) will run on the target;
-#                 `as` and `ld` stay phase 5.1's business, the utilities are
-#                 this phase's
+#                 `as` and `ld` joined them in phase 5.1 (same recipe)
 #   cross-built   binutils 2.44, the same tree and the same triplet patch
 #                 ports/toolchain already fetches, configured here with
 #                 --host=x86_64-prismos --target=x86_64-prismos: host and
@@ -56,8 +59,10 @@
 #
 # Requirements: whatever `make mlibc` already needed (the toolchain prefix
 # with the mlibc sysroot), plus the binutils tarball (stage fetch).  The
-# five binaries land in build/binutils-out, each one verified against the
-# loader's contract by ports/toolchain/verify.sh.
+# seven binaries (ar ranlib nm objdump strip as ld) land in
+# build/binutils-out, each one verified against the loader's contract by
+# ports/toolchain/verify.sh; build/binutils-out/selfhost holds the inputs of
+# phase 5.1's proof (an assembly source and a libc-linked object).
 set -e
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -70,12 +75,21 @@ JOBS=$(nproc 2>/dev/null || echo 2)
 [ "$JOBS" -gt 8 ] && JOBS=8
 BINUTILS_VER=${BINUTILS_VER:-2.44}
 MIRROR=${MIRROR:-https://mirrors.kernel.org/gnu}
-# The five utilities, in image naming; the build tree's names differ
-# (nm-new, strip-new -- the "objcopy and strip should be the same program"
-# trick) so the map lives in one place.
-TOOLS="ar ranlib nm objdump strip"
+# The utilities, in image naming; the build tree's names differ (nm-new,
+# strip-new -- the "objcopy and strip should be the same program" trick --
+# and gas/as-new, ld/ld-new) so the map lives in one place.  as and ld are
+# phase 5.1's: the native assembler and linker.
+TOOLS="ar ranlib nm objdump strip as ld"
 BUILD_NAME_NM=nm-new
 BUILD_NAME_STRIP=strip-new
+BUILD_NAME_AS=gas/as-new
+BUILD_NAME_LD=ld/ld-new
+# Staged size ceiling (bytes).  The kernel's loader streams each PT_LOAD
+# segment since phase 4.x (no more whole-file read), so the real bound is
+# the 64 MiB image span (elf.rs: MAX_IMAGE_SPAN); the stage refuses
+# anything above 16 MiB, far beyond what a stripped binutils tool weighs.
+MAX_STAGED=${MAX_STAGED:-16777216}
+SELFHOST=$REPO/ports/binutils/selfhost
 STAGE=all
 
 while [ $# -gt 0 ]; do
@@ -84,7 +98,7 @@ while [ $# -gt 0 ]; do
         --src)    SRC=$2; shift 2 ;;
         --jobs)   JOBS=$2; shift 2 ;;
         stage)    STAGE=$2; shift 2 ;;
-        list)     echo "fetch cc configure build stage verify"; exit 0 ;;
+        list)     echo "fetch cc configure build stage selfhost verify"; exit 0 ;;
         *) echo "usage: $0 [--prefix dir] [--src dir] [--jobs n] [stage <name>|list]" >&2; exit 2 ;;
         esac
 done
@@ -283,12 +297,22 @@ EOF
 
 # ---- stage: configure ---------------------------------------------------------
 # host = target = x86_64-prismos, build = whatever runs this script: a
-# plain cross compile of the utilities.  gas and ld are not this phase's
-# (--without-gnu-as / --without-gnu-ld take them off the build list; `as`
-# and `ld` are phase 5.1's "native binutils"), gdb and friends are off the
-# way ports/toolchain/build.sh already does it, and the libraries the five
-# tools need -- libiberty, bfd, opcodes, libsframe, the in-tree zlib -- are
-# archived by the cross AR / RANLIB ("used by the builds").
+# plain cross compile of the utilities.  Since phase 5.1 gas and ld are on
+# the build list too (`as` and `ld` are the "native binutils": an assembler
+# and a linker that run on PrismOS and produce PrismOS code), gdb and
+# friends are off the way ports/toolchain/build.sh already does it, and the
+# libraries the tools need -- libiberty, bfd, opcodes, libsframe, the
+# in-tree zlib -- are archived by the cross AR / RANLIB ("used by the
+# builds").  Three flags are the native linker's own:
+#   --with-lib-path=/usr/lib:/lib
+#       the default library search of the linker that lives *on* the target:
+#       the image is usr-merged and the dev image's sysroot is simply "/"
+#       (phase 4.5), so `ld -lc` finds /usr/lib/libc.a with no -L; ld.so and
+#       friends in /lib resolve through the usr-merge symlink
+#   --disable-plugins
+#       linker plugins are dlopen'ed (LTO); a static PIE has no dlopen to
+#       offer and no plugin to load -- phase 5.2 builds gcc without LTO
+#   (no --with-sysroot: paths are absolute on the target, "/" is the sysroot)
 do_configure() {
         [ -d "$SRC/binutils-$BINUTILS_VER" ] || do_fetch
         [ -x "$WORK/prism-cc" ] || do_cc
@@ -311,7 +335,8 @@ do_configure() {
                 --disable-nls --disable-werror --disable-shared \
                 --disable-gdb --disable-gdbserver --disable-gprofng \
                 --disable-gold --disable-libctf --disable-sim \
-                --without-gnu-as --without-gnu-ld \
+                --disable-plugins \
+                --with-lib-path=/usr/lib:/lib \
                 --enable-deterministic-archives \
                 > "$WORK/configure.log" 2>&1 \
                 || { tail -30 "$WORK/configure.log"; exit 1; }
@@ -319,41 +344,83 @@ do_configure() {
 }
 
 # ---- stage: build --------------------------------------------------------------
-# Only the utilities' subtree: all-binutils pulls the libraries it needs
-# (libiberty, bfd, opcodes, libsframe, zlib) through the top-level's own
-# dependencies, and leaves as and ld -- not configured at all -- out.
+# The utilities' subtree plus gas and ld: all-binutils, all-gas and all-ld
+# pull the libraries they need (libiberty, bfd, opcodes, libsframe, zlib)
+# through the top-level's own dependencies.
 do_build() {
         [ -x "$WORK/prism-cc" ] || do_cc
         [ -f "$WORK/obj/Makefile" ] || do_configure
         cd "$WORK/obj"
-        say build "make -j$JOBS all-binutils (ar, ranlib, nm-new, objdump, strip-new...)"
-        make -j"$JOBS" all-binutils > "$WORK/build.log" 2>&1 \
+        say build "make -j$JOBS all-binutils all-gas all-ld (ar, ranlib, nm-new, objdump, strip-new, as-new, ld-new...)"
+        make -j"$JOBS" all-binutils all-gas all-ld > "$WORK/build.log" 2>&1 \
                 || { tail -40 "$WORK/build.log"; exit 1; }
         for t in ar ranlib $BUILD_NAME_NM $BUILD_NAME_STRIP objdump; do
                 [ -f "binutils/$t" ] || { echo "ports/binutils: binutils/$t missing" >&2; exit 1; }
         done
-        say build "the utilities are PrismOS binaries (binutils/ in $WORK/obj)"
+        for t in $BUILD_NAME_AS $BUILD_NAME_LD; do
+                [ -f "$t" ] || { echo "ports/binutils: $t missing" >&2; exit 1; }
+        done
+        say build "the utilities are PrismOS binaries (binutils/, gas/, ld/ in $WORK/obj)"
+}
+
+# built_name tool -- where a tool lives in the build tree, relative to obj/
+# (the map of the top of this file, in one place for stage and verify).
+built_name() {
+        case "$1" in
+        nm)    echo "binutils/$BUILD_NAME_NM" ;;
+        strip) echo "binutils/$BUILD_NAME_STRIP" ;;
+        as)    echo "$BUILD_NAME_AS" ;;
+        ld)    echo "$BUILD_NAME_LD" ;;
+        *)     echo "binutils/$1" ;;
+        esac
 }
 
 # ---- stage: stage --------------------------------------------------------------
-# The five, under their image names, stripped with the cross strip (the
-# kernel reads whole files: MAX_ELF_FILE is 4 MiB) into build/binutils-out.
+# The seven, under their image names, stripped with the cross strip into
+# build/binutils-out.  The loader streams segments from the file (phase 4.x
+# lifted the old 4 MiB whole-file read), so the ceiling is MAX_STAGED, a
+# sanity bound, not the loader's.
 do_stage() {
         do_build
         mkdir -p "$OUT"
         STRIP=$PREFIX/bin/x86_64-prismos-strip
         for t in $TOOLS; do
-                bt=$t
-                [ "$t" = nm ] && bt=$BUILD_NAME_NM
-                [ "$t" = strip ] && bt=$BUILD_NAME_STRIP
                 say stage "stripping $t"
-                $STRIP --strip-all -o "$OUT/$t" "$WORK/obj/binutils/$bt"
+                $STRIP --strip-all -o "$OUT/$t" "$WORK/obj/$(built_name "$t")"
+                size=$(wc -c < "$OUT/$t")
+                [ "$size" -le "$MAX_STAGED" ] || {
+                        echo "ports/binutils: $t is $size bytes stripped, over MAX_STAGED ($MAX_STAGED)" >&2
+                        exit 1
+                }
         done
+        do_selfhost
         say stage "$OUT: $(ls "$OUT" | tr '\n' ' ')"
 }
 
+# ---- stage: selfhost -----------------------------------------------------------
+# Phase 5.1's proof is "run on PrismOS to assemble and link a program", and
+# the target has no compiler yet (5.2), so the program's inputs are staged
+# here, on the host, where a compiler exists:
+#   hello.s        a freestanding assembly program (PrismOS syscalls 1 and 0
+#                  straight, no libc): `as` turns it into an object, `ld`
+#                  into a static PIE, the kernel runs it
+#   hello-libc.o   the same idea through the C library: hello-libc.c compiled
+#                  here by the cross gcc with prism-cc's compile discipline;
+#                  on the target `ld` links it against /usr/lib/libc.a with
+#                  the crt sandwich -- the native twin of prism-cc's link
+# Both land in build/binutils-out/selfhost; the Makefile's root rule puts
+# the directory at /usr/share/prismos/selfhost in the image.
+do_selfhost() {
+        [ -x "$WORK/prism-cc" ] || do_cc
+        mkdir -p "$OUT/selfhost"
+        cp "$SELFHOST/hello.s" "$OUT/selfhost/hello.s"
+        say selfhost "hello-libc.c -> hello-libc.o (cross gcc, prism-cc compile flags)"
+        "$WORK/prism-cc" -c "$SELFHOST/hello-libc.c" -o "$OUT/selfhost/hello-libc.o"
+        say selfhost "$OUT/selfhost: $(ls "$OUT/selfhost" | tr '\n' ' ')"
+}
+
 # ---- stage: verify -------------------------------------------------------------
-# The loader's own checks on each of the five (verify.sh's custom mode), on
+# The loader's own checks on each of the seven (verify.sh's custom mode), on
 # the unstripped binary -- the symbols the diet checks live in, exactly the
 # way tools/prism.py verifies an app before staging its stripped half.
 # The diet each tool actually speaks, traced under prism_emu (-v,
@@ -364,24 +431,40 @@ do_stage() {
 # for the archive and rename dance of ar / ranlib / strip.  The symbols:
 # the bfd call every tool opens its files through, and getopt_long -- the
 # GNU long-option entry phase 4.1 added the glibc option to mlibc for.
+#
+# as and ld (phase 5.1) are held to the common core only -- the calls the
+# bfd and libc startup paths every tool shares make (write, read, open,
+# close, lseek, stat, fstat, mmap, fcntl, ioctl, arch_prctl, getpid) --
+# and to bfd_openw, the call both create their output through (the five
+# older tools mostly read).  Their remaining calls (unlink, chmod, ftruncate,
+# utimensat...) are the kernel's to serve and the emulated and QEMU runs'
+# to prove, not this static pass's to guess.
 do_verify() {
         [ -f "$WORK/obj/binutils/ar" ] || do_build
-        diet_ar="1 2 13 14 15 16 17 19 20 22 23 27 29 30 36 58"
-        diet_ranlib="1 2 13 14 15 16 17 19 20 22 23 27 29 30 36 58"
+        diet_ar="1 2 13 14 15 16 17 19 20 22 23 27 29 133 36 58"
+        diet_ranlib="1 2 13 14 15 16 17 19 20 22 23 27 29 133 36 58"
         diet_nm="1 2 13 14 15 16 19 20 22 27 29 36 58"
         diet_objdump="1 2 13 14 15 16 19 20 22 23 27 29 36"
-        diet_strip="1 2 13 14 15 16 19 20 22 27 29 30 36 58"
+        diet_strip="1 2 13 14 15 16 19 20 22 27 29 133 36 58"
+        diet_as="1 2 13 14 15 16 19 20 22 27 29 36"
+        diet_ld="1 2 13 14 15 16 19 20 22 27 29 36"
         for t in $TOOLS; do
-                bt=$t
-                [ "$t" = nm ] && bt=$BUILD_NAME_NM
-                [ "$t" = strip ] && bt=$BUILD_NAME_STRIP
                 eval diet="\$diet_$t"
+                syms="bfd_openr getopt_long"
+                case "$t" in as|ld) syms="bfd_openw" ;; esac
                 say verify "verify.sh $t (loader contract + syscall diet)"
                 PRISM_VERIFY_SYSCALLS="$diet" \
-                PRISM_VERIFY_SYMBOLS="bfd_openr getopt_long" \
+                PRISM_VERIFY_SYMBOLS="$syms" \
                 sh "$REPO/ports/toolchain/verify.sh" \
-                        "$WORK/obj/binutils/$bt" "$SYSROOT" custom
+                        "$WORK/obj/$(built_name "$t")" "$SYSROOT" custom
         done
+        # the proof's staged object is a PrismOS object like any other: the
+        # cross nm must read it (it is what `ld` will be handed on the target)
+        if [ -f "$OUT/selfhost/hello-libc.o" ]; then
+                "$PREFIX/bin/x86_64-prismos-nm" "$OUT/selfhost/hello-libc.o" | grep -q ' T main$' \
+                        && say verify "selfhost/hello-libc.o defines main" \
+                        || { echo "ports/binutils: selfhost/hello-libc.o has no main" >&2; exit 1; }
+        fi
 }
 
 case "$STAGE" in
@@ -391,6 +474,7 @@ case "$STAGE" in
         configure) do_configure ;;
         build)    do_build ;;
         stage)    do_stage ;;
+        selfhost) do_selfhost ;;
         verify)   do_verify ;;
         *) echo "unknown stage: $STAGE (try: list)" >&2; exit 2 ;;
 esac

@@ -702,3 +702,63 @@ index 1810415..17d40d6 100644
  		case _SC_CLK_TCK:
  			// TODO: This should be obsolete?
  			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_CLK_TCK) is obsolete and returns arbitrary value 1000000\e[39m" << frg::endlog;
+diff --git a/options/internal/generic/getopt.cpp b/options/internal/generic/getopt.cpp
+index bf8126ba..9867a1aa 100644
+--- a/options/internal/generic/getopt.cpp
++++ b/options/internal/generic/getopt.cpp
+@@ -211,7 +211,13 @@ int getopt_common_internal(int argc, char * const argv[], const char *optstring,
+ 			/* handle short options, i.e. options with only one dash prefixed; e.g. `program -s` */
+ 			unsigned int i = __optpos;
+ 			while(true) {
+-				if(mode == mlibc::GetoptMode::LongOnly) {
++				// glibc: in long-only mode a one-letter option that optstring
++				// knows ("-e") is the short option, never a prefix of some
++				// long one (ld's "-e" would otherwise be ambiguous between
++				// --emit-relocs, --entry, ...).  Only the first letter of a
++				// group is tried as a long option.
++				if(mode == mlibc::GetoptMode::LongOnly && i == 1
++						&& !(arg[2] == '\0' && strchr(optstring, arg[1]))) {
+ 					const char *lo_arg = &arg[1];
+ 					auto s = strchr(lo_arg, '=');
+ 					size_t n = s ? (s - lo_arg) : strlen(lo_arg);
+@@ -222,6 +228,8 @@ int getopt_common_internal(int argc, char * const argv[], const char *optstring,
+ 						return std::get<char>(longopt_res);
+ 					} else if(std::holds_alternative<size_t>(longopt_res)) {
+ 						auto k = std::get<size_t>(longopt_res);
++						if(longindex)
++							*longindex = k;
+ 						if(auto r = longopt_consume(lo_arg, s, k, colon); r)
+ 							return r.value();
+ 
+@@ -360,9 +368,30 @@ int getopt_common(int argc, char * const argv[], const char *optstring,
+ #endif //__MLIBC_BSD_OPTION
+ 	}
+ 
++	// A leading '-' in optstring is GNU's RETURN_IN_ORDER mode: every
++	// non-option argument is returned as the argument (optarg) of an option
++	// with the character code 1, in its place, instead of being permuted to
++	// the end.  gas hands its input files out that way ('-' leads its
++	// std_shortopts), and without it `as file.s` never sees `file.s` and
++	// reads the terminal instead (PrismOS phase 5.1).  A '-' that is only
++	// the mode flag is not an option character: it is dropped before the
++	// option parser sees the string.
++	const bool in_order = optstring[0] == '-';
++	if(in_order) {
++		if(__optpos <= 1 && optind < argc && argv[optind]) {
++			char *arg = argv[optind];
++			if(arg[0] != '-' || !arg[1]) {
++				optarg = arg;
++				optind++;
++				return 1;
++			}
++		}
++		optstring++;
++	}
++
+ 	int skipped = optind;
+ 
+-	if(optstring[0] != '+' && optstring[0] != '-') {
++	if(!in_order && optstring[0] != '+') {
+ 		int i = optind;
+ 
+ 		for(;; i++) {

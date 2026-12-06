@@ -1277,6 +1277,16 @@ int Sysdeps<Fallocate>::operator()(int fd, off_t offset, size_t size) {
         return sc_error(ret);
 }
 
+/* posix_fadvise: a hint the kernel has no use for (no readahead tuning, no
+ * page-cache policy to steer); success is the honest answer, and callers
+ * that insist on a hard error are not a thing -- the call has no failure
+ * mode a program acts on.  A bad fd is still EBADF on Linux, but a hint on
+ * a closed descriptor changes nothing either way. */
+int Sysdeps<Fadvise>::operator()(int fd, off_t offset, off_t length, int advice) {
+        (void)fd; (void)offset; (void)length; (void)advice;
+        return 0;
+}
+
 int Sysdeps<MemfdCreate>::operator()(const char *name, int flags, int *fd) {
         auto ret = sys(PRISM_SYS_MEMFD_CREATE, name, flags);
         if(int e = sc_error(ret); e)

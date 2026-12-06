@@ -35,7 +35,8 @@ build PrismOS itself.
 | 4.3 | C++: libstdc++ with threads, shared libgcc, `cxxtest` (iostream, exceptions, `std::thread`) | done |
 | 4.4 | building userspace with the PrismOS toolchain: `make`, coreutils, diffutils, findutils, pkg-config (everything in `/usr/bin`) | done |
 | 4.5 | dev image (the sysroot embedded in the boot image: `make dev`) | done |
-| 5 | Self-hosting (native binutils, gcc, build tools, full bootstrap) | todo |
+| 5.1 | native binutils: `as` and `ld` run on PrismOS and assemble / link a program (`make selfhosttest`, `make devtest`) | done |
+| 5.2 – 5.6 | Self-hosting: native gcc, build tools, userspace and kernel rebuilt natively, full bootstrap | todo |
 
 The detailed checklist, with the notes behind every step, lives in
 [docs/ROADMAP.md](docs/ROADMAP.md).
