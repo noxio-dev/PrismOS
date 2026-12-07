@@ -1,0 +1,401 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 noxio-dev
+//
+// The network protocol core: Ethernet II, ARP, IPv4, ICMP echo and UDP, as a
+// pure state machine over byte frames.  No hardware, no kernel services: a
+// frame goes in (`Stack::input`), frames to transmit and an optional event
+// come out.  That is what lets tests/net_host.rs compile this file unchanged
+// and run it on the host (`make nettest`).
+//
+// Not here (yet): TCP, DHCP, IP fragmentation / reassembly (fragments are
+// dropped), IP options (a header with options is accepted, the options are
+// ignored), ARP timeouts.
+
+extern crate alloc;
+
+use alloc::vec::Vec;
+
+pub type Mac = [u8; 6];
+pub type Ip4 = [u8; 4];
+
+pub const BROADCAST_MAC: Mac = [0xff; 6];
+pub const ETH_HDR: usize = 14;
+pub const ETH_MIN: usize = 60; // without the FCS: shorter frames are padded
+pub const ETHERTYPE_IPV4: u16 = 0x0800;
+pub const ETHERTYPE_ARP: u16 = 0x0806;
+pub const PROTO_ICMP: u8 = 1;
+pub const PROTO_UDP: u8 = 17;
+pub const ICMP_ECHO_REPLY: u8 = 0;
+pub const ICMP_ECHO_REQUEST: u8 = 8;
+pub const ARP_REQUEST: u16 = 1;
+pub const ARP_REPLY: u16 = 2;
+/// The largest IPv4 payload one Ethernet frame carries (MTU 1500 - header).
+pub const MAX_IP_PAYLOAD: usize = 1500 - 20;
+const ARP_CACHE_MAX: usize = 32;
+
+// ------------------------------------------------------------------ helpers
+
+fn be16(b: &[u8], o: usize) -> u16 {
+    u16::from_be_bytes([b[o], b[o + 1]])
+}
+
+/// The Internet checksum (RFC 1071) of `data`, folded and complemented.
+pub fn checksum(data: &[u8]) -> u16 {
+    checksum_parts(&[data])
+}
+
+fn checksum_parts(parts: &[&[u8]]) -> u16 {
+    let mut sum: u32 = 0;
+    let mut odd: Option<u8> = None;
+    for part in parts {
+        for &b in part.iter() {
+            match odd.take() {
+                Some(hi) => sum += u16::from_be_bytes([hi, b]) as u32,
+                None => odd = Some(b),
+            }
+        }
+    }
+    if let Some(hi) = odd {
+        sum += (hi as u32) << 8;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+// ----------------------------------------------------------------- ethernet
+
+pub fn build_eth(dst: Mac, src: Mac, ethertype: u16, payload: &[u8]) -> Vec<u8> {
+    let mut f = Vec::with_capacity((ETH_HDR + payload.len()).max(ETH_MIN));
+    f.extend_from_slice(&dst);
+    f.extend_from_slice(&src);
+    f.extend_from_slice(&ethertype.to_be_bytes());
+    f.extend_from_slice(payload);
+    if f.len() < ETH_MIN {
+        f.resize(ETH_MIN, 0);
+    }
+    f
+}
+
+/// (destination, source, ethertype, payload) of a frame.
+pub fn parse_eth(frame: &[u8]) -> Option<(Mac, Mac, u16, &[u8])> {
+    if frame.len() < ETH_HDR {
+        return None;
+    }
+    let mut dst = [0u8; 6];
+    let mut src = [0u8; 6];
+    dst.copy_from_slice(&frame[0..6]);
+    src.copy_from_slice(&frame[6..12]);
+    Some((dst, src, be16(frame, 12), &frame[ETH_HDR..]))
+}
+
+// --------------------------------------------------------------------- arp
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arp {
+    pub op: u16,
+    pub smac: Mac,
+    pub sip: Ip4,
+    pub tmac: Mac,
+    pub tip: Ip4,
+}
+
+pub fn build_arp(a: &Arp) -> Vec<u8> {
+    let mut p = Vec::with_capacity(28);
+    p.extend_from_slice(&1u16.to_be_bytes()); // hardware: Ethernet
+    p.extend_from_slice(&ETHERTYPE_IPV4.to_be_bytes()); // protocol: IPv4
+    p.push(6);
+    p.push(4);
+    p.extend_from_slice(&a.op.to_be_bytes());
+    p.extend_from_slice(&a.smac);
+    p.extend_from_slice(&a.sip);
+    p.extend_from_slice(&a.tmac);
+    p.extend_from_slice(&a.tip);
+    p
+}
+
+pub fn parse_arp(p: &[u8]) -> Option<Arp> {
+    if p.len() < 28 || be16(p, 0) != 1 || be16(p, 2) != ETHERTYPE_IPV4 || p[4] != 6 || p[5] != 4 {
+        return None;
+    }
+    let mut a = Arp { op: be16(p, 6), smac: [0; 6], sip: [0; 4], tmac: [0; 6], tip: [0; 4] };
+    a.smac.copy_from_slice(&p[8..14]);
+    a.sip.copy_from_slice(&p[14..18]);
+    a.tmac.copy_from_slice(&p[18..24]);
+    a.tip.copy_from_slice(&p[24..28]);
+    Some(a)
+}
+
+// -------------------------------------------------------------------- ipv4
+
+pub struct Ipv4<'a> {
+    pub proto: u8,
+    pub src: Ip4,
+    pub dst: Ip4,
+    pub payload: &'a [u8],
+}
+
+pub fn build_ipv4(proto: u8, src: Ip4, dst: Ip4, id: u16, payload: &[u8]) -> Vec<u8> {
+    let total = 20 + payload.len();
+    let mut h = Vec::with_capacity(total);
+    h.push(0x45); // version 4, 5 words
+    h.push(0); // DSCP / ECN
+    h.extend_from_slice(&(total as u16).to_be_bytes());
+    h.extend_from_slice(&id.to_be_bytes());
+    h.extend_from_slice(&0x4000u16.to_be_bytes()); // DF
+    h.push(64); // TTL
+    h.push(proto);
+    h.extend_from_slice(&[0, 0]); // checksum, filled below
+    h.extend_from_slice(&src);
+    h.extend_from_slice(&dst);
+    let c = checksum(&h[..20]);
+    h[10..12].copy_from_slice(&c.to_be_bytes());
+    h.extend_from_slice(payload);
+    h
+}
+
+/// A valid, unfragmented IPv4 packet; None for anything else (bad version,
+/// bad header checksum, truncated, fragment).  Trailing Ethernet padding past
+/// the IP total length is cut off.
+pub fn parse_ipv4(p: &[u8]) -> Option<Ipv4<'_>> {
+    if p.len() < 20 || p[0] >> 4 != 4 {
+        return None;
+    }
+    let ihl = (p[0] & 0xF) as usize * 4;
+    let total = be16(p, 2) as usize;
+    if ihl < 20 || total < ihl || total > p.len() {
+        return None;
+    }
+    if checksum(&p[..ihl]) != 0 {
+        return None;
+    }
+    let frag = be16(p, 6);
+    if frag & 0x1FFF != 0 || frag & 0x2000 != 0 {
+        return None; // fragment: not reassembled
+    }
+    let mut src = [0u8; 4];
+    let mut dst = [0u8; 4];
+    src.copy_from_slice(&p[12..16]);
+    dst.copy_from_slice(&p[16..20]);
+    Some(Ipv4 { proto: p[9], src, dst, payload: &p[ihl..total] })
+}
+
+// -------------------------------------------------------------------- icmp
+
+pub fn build_icmp_echo(ty: u8, id: u16, seq: u16, data: &[u8]) -> Vec<u8> {
+    let mut m = Vec::with_capacity(8 + data.len());
+    m.push(ty);
+    m.push(0);
+    m.extend_from_slice(&[0, 0]);
+    m.extend_from_slice(&id.to_be_bytes());
+    m.extend_from_slice(&seq.to_be_bytes());
+    m.extend_from_slice(data);
+    let c = checksum(&m);
+    m[2..4].copy_from_slice(&c.to_be_bytes());
+    m
+}
+
+/// (type, code, id, seq, data) of an ICMP message with a good checksum.
+pub fn parse_icmp(m: &[u8]) -> Option<(u8, u8, u16, u16, &[u8])> {
+    if m.len() < 8 || checksum(m) != 0 {
+        return None;
+    }
+    Some((m[0], m[1], be16(m, 4), be16(m, 6), &m[8..]))
+}
+
+// --------------------------------------------------------------------- udp
+
+fn udp_checksum(src: Ip4, dst: Ip4, seg: &[u8]) -> u16 {
+    let len = (seg.len() as u16).to_be_bytes();
+    let pseudo = [src[0], src[1], src[2], src[3], dst[0], dst[1], dst[2], dst[3], 0, PROTO_UDP, len[0], len[1]];
+    let c = checksum_parts(&[&pseudo, seg]);
+    if c == 0 { 0xFFFF } else { c } // 0 means "no checksum" on the wire
+}
+
+pub fn build_udp(src: Ip4, dst: Ip4, sport: u16, dport: u16, data: &[u8]) -> Vec<u8> {
+    let len = 8 + data.len();
+    let mut s = Vec::with_capacity(len);
+    s.extend_from_slice(&sport.to_be_bytes());
+    s.extend_from_slice(&dport.to_be_bytes());
+    s.extend_from_slice(&(len as u16).to_be_bytes());
+    s.extend_from_slice(&[0, 0]);
+    s.extend_from_slice(data);
+    let c = udp_checksum(src, dst, &s);
+    s[6..8].copy_from_slice(&c.to_be_bytes());
+    s
+}
+
+/// (source port, destination port, data) of a UDP datagram.  A zero checksum
+/// field is accepted (the sender skipped it); a non-zero one must verify.
+pub fn parse_udp(src: Ip4, dst: Ip4, s: &[u8]) -> Option<(u16, u16, &[u8])> {
+    if s.len() < 8 {
+        return None;
+    }
+    let len = be16(s, 4) as usize;
+    if len < 8 || len > s.len() {
+        return None;
+    }
+    let s = &s[..len];
+    if be16(s, 6) != 0 {
+        let len_be = (len as u16).to_be_bytes();
+        let pseudo = [src[0], src[1], src[2], src[3], dst[0], dst[1], dst[2], dst[3], 0, PROTO_UDP, len_be[0], len_be[1]];
+        if checksum_parts(&[&pseudo, s]) != 0 {
+            return None;
+        }
+    }
+    Some((be16(s, 0), be16(s, 2), &s[8..]))
+}
+
+// -------------------------------------------------------------------- stack
+
+/// What a received frame meant for the layer above.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    EchoReply { from: Ip4, id: u16, seq: u16, len: usize },
+    Udp { from: Ip4, sport: u16, dport: u16, data: Vec<u8> },
+}
+
+/// Why `send_*` produced no data frame.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SendError {
+    /// The next hop's MAC is unknown: transmit this ARP request, then retry
+    /// once the reply came in.
+    NeedArp(Vec<u8>),
+    TooBig,
+}
+
+#[derive(Default)]
+pub struct Output {
+    pub frames: Vec<Vec<u8>>,
+    pub event: Option<Event>,
+}
+
+pub struct Stack {
+    pub mac: Mac,
+    pub ip: Ip4,
+    pub mask: Ip4,
+    pub gateway: Ip4,
+    arp: Vec<(Ip4, Mac)>,
+    ip_id: u16,
+}
+
+impl Stack {
+    pub fn new(mac: Mac, ip: Ip4, mask: Ip4, gateway: Ip4) -> Stack {
+        Stack { mac, ip, mask, gateway, arp: Vec::new(), ip_id: 1 }
+    }
+
+    pub fn arp_lookup(&self, ip: Ip4) -> Option<Mac> {
+        self.arp.iter().find(|(a, _)| *a == ip).map(|(_, m)| *m)
+    }
+
+    fn arp_learn(&mut self, ip: Ip4, mac: Mac) {
+        if ip == [0; 4] || mac == BROADCAST_MAC {
+            return;
+        }
+        if let Some(e) = self.arp.iter_mut().find(|(a, _)| *a == ip) {
+            e.1 = mac;
+            return;
+        }
+        if self.arp.len() >= ARP_CACHE_MAX {
+            self.arp.remove(0); // oldest out
+        }
+        self.arp.push((ip, mac));
+    }
+
+    fn on_link(&self, ip: Ip4) -> bool {
+        (0..4).all(|i| ip[i] & self.mask[i] == self.ip[i] & self.mask[i])
+    }
+
+    fn next_hop(&self, dst: Ip4) -> Ip4 {
+        if self.on_link(dst) { dst } else { self.gateway }
+    }
+
+    fn arp_request(&self, target: Ip4) -> Vec<u8> {
+        let a = Arp { op: ARP_REQUEST, smac: self.mac, sip: self.ip, tmac: [0; 6], tip: target };
+        build_eth(BROADCAST_MAC, self.mac, ETHERTYPE_ARP, &build_arp(&a))
+    }
+
+    fn send_ip(&mut self, proto: u8, dst: Ip4, payload: &[u8]) -> Result<Vec<u8>, SendError> {
+        if payload.len() > MAX_IP_PAYLOAD {
+            return Err(SendError::TooBig);
+        }
+        let hop = self.next_hop(dst);
+        let Some(mac) = self.arp_lookup(hop) else {
+            return Err(SendError::NeedArp(self.arp_request(hop)));
+        };
+        self.ip_id = self.ip_id.wrapping_add(1);
+        let pkt = build_ipv4(proto, self.ip, dst, self.ip_id, payload);
+        Ok(build_eth(mac, self.mac, ETHERTYPE_IPV4, &pkt))
+    }
+
+    /// An ICMP echo request to `dst`.
+    pub fn send_echo(&mut self, dst: Ip4, id: u16, seq: u16, data: &[u8]) -> Result<Vec<u8>, SendError> {
+        let m = build_icmp_echo(ICMP_ECHO_REQUEST, id, seq, data);
+        self.send_ip(PROTO_ICMP, dst, &m)
+    }
+
+    /// A UDP datagram to `dst:dport` from `sport`.
+    pub fn send_udp(&mut self, dst: Ip4, sport: u16, dport: u16, data: &[u8]) -> Result<Vec<u8>, SendError> {
+        let s = build_udp(self.ip, dst, sport, dport, data);
+        self.send_ip(PROTO_UDP, dst, &s)
+    }
+
+    /// Feed one received frame in.
+    pub fn input(&mut self, frame: &[u8]) -> Output {
+        let mut out = Output::default();
+        let Some((dst, src, ty, payload)) = parse_eth(frame) else { return out };
+        if dst != self.mac && dst != BROADCAST_MAC {
+            return out; // not for us (a promiscuous NIC, or multicast)
+        }
+        match ty {
+            ETHERTYPE_ARP => {
+                let Some(a) = parse_arp(payload) else { return out };
+                // Learn from every well-formed ARP that names us, and from
+                // replies; a request for somebody else is not ours to cache.
+                if a.tip == self.ip || a.op == ARP_REPLY {
+                    self.arp_learn(a.sip, a.smac);
+                }
+                if a.op == ARP_REQUEST && a.tip == self.ip {
+                    let r = Arp { op: ARP_REPLY, smac: self.mac, sip: self.ip, tmac: a.smac, tip: a.sip };
+                    out.frames.push(build_eth(a.smac, self.mac, ETHERTYPE_ARP, &build_arp(&r)));
+                }
+            }
+            ETHERTYPE_IPV4 => {
+                let Some(ip) = parse_ipv4(payload) else { return out };
+                let broadcast = ip.dst == [255; 4];
+                if ip.dst != self.ip && !broadcast {
+                    return out;
+                }
+                if self.on_link(ip.src) {
+                    self.arp_learn(ip.src, src); // saves an ARP round trip for the reply
+                }
+                match ip.proto {
+                    PROTO_ICMP => {
+                        let Some((ty, _code, id, seq, data)) = parse_icmp(ip.payload) else { return out };
+                        if ty == ICMP_ECHO_REQUEST && !broadcast {
+                            let m = build_icmp_echo(ICMP_ECHO_REPLY, id, seq, data);
+                            let pkt = build_ipv4(PROTO_ICMP, self.ip, ip.src, self.next_id(), &m);
+                            out.frames.push(build_eth(src, self.mac, ETHERTYPE_IPV4, &pkt));
+                        } else if ty == ICMP_ECHO_REPLY {
+                            out.event = Some(Event::EchoReply { from: ip.src, id, seq, len: data.len() });
+                        }
+                    }
+                    PROTO_UDP => {
+                        if let Some((sport, dport, data)) = parse_udp(ip.src, ip.dst, ip.payload) {
+                            out.event = Some(Event::Udp { from: ip.src, sport, dport, data: data.to_vec() });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn next_id(&mut self) -> u16 {
+        self.ip_id = self.ip_id.wrapping_add(1);
+        self.ip_id
+    }
+}

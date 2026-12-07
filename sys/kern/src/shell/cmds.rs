@@ -44,6 +44,8 @@ const COMMANDS: &[Cmd] = &[
     Cmd { name: "meminfo", usage: "", desc: "PMM / heap statistics", run: shmem::cmd_meminfo },
     Cmd { name: "acpi", usage: "", desc: "ACPI tables, CPUs, IOAPICs, HPET, APIC timer", run: cmd_acpi },
     Cmd { name: "lspci", usage: "[-v]", desc: "list PCI devices (-v: BARs)", run: cmd_lspci },
+    Cmd { name: "ifconfig", usage: "", desc: "network interface: address, MAC, frame counters", run: cmd_ifconfig },
+    Cmd { name: "ping", usage: "<a.b.c.d> [count]", desc: "ICMP echo (virtio-net)", run: cmd_ping },
     Cmd { name: "disks", usage: "", desc: "every disk: SATA, NVMe, USB", run: cmd_disks },
     Cmd { name: "usb", usage: "[rescan]", desc: "USB (xHCI) devices; rescan the root ports", run: cmd_usb },
     Cmd { name: "ahci", usage: "[read <disk> <lba> [n]]", desc: "AHCI controller / disks; read sectors", run: cmd_ahci },
@@ -405,6 +407,47 @@ fn cmd_lspci(args: &mut Args) {
             }
         }
     }
+}
+
+fn cmd_ifconfig(_args: &mut Args) {
+    let Some((mac, ip, mask, gw)) = crate::net::config() else {
+        return crate::kprintln!("net      : no interface");
+    };
+    crate::kprintln!("net0     : mac {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    crate::kprintln!("           inet {}.{}.{}.{} netmask {}.{}.{}.{} gateway {}.{}.{}.{}",
+        ip[0], ip[1], ip[2], ip[3], mask[0], mask[1], mask[2], mask[3], gw[0], gw[1], gw[2], gw[3]);
+    if let Some((tx, rx, drop)) = crate::hw::virtio_net::stats() {
+        crate::kprintln!("           tx {} rx {} dropped {}", tx, rx, drop);
+    }
+}
+
+fn cmd_ping(args: &mut Args) {
+    use crate::net::PingError;
+    let Some(dst) = args.next().and_then(crate::net::parse_ip) else {
+        return crate::kprintln!("usage: ping <a.b.c.d> [count]");
+    };
+    let count = args.next().and_then(parse_u64).unwrap_or(4).clamp(1, 100) as u16;
+    crate::kprintln!("PING {}.{}.{}.{}: 32 data bytes", dst[0], dst[1], dst[2], dst[3]);
+    let (mut ok, mut sum) = (0u32, 0u64);
+    for seq in 1..=count {
+        match crate::net::ping(dst, 0x5052, seq, &[0x61; 32], 1000) {
+            Ok(Some(us)) => {
+                ok += 1;
+                sum += us;
+                crate::kprintln!("40 bytes from {}.{}.{}.{}: seq={} time={}.{:03} ms",
+                    dst[0], dst[1], dst[2], dst[3], seq, us / 1000, us % 1000);
+            }
+            Ok(None) => crate::kprintln!("request timeout for seq={}", seq),
+            Err(PingError::NoInterface) => return crate::kprintln!("ping: no network interface"),
+            Err(PingError::Unreachable) => crate::kprintln!("seq={}: host unreachable (no ARP answer)", seq),
+            Err(e) => return crate::kprintln!("ping: {:?}", e),
+        }
+        if seq < count {
+            crate::hw::hal::delay_ms(1000);
+        }
+    }
+    crate::kprintln!("{} sent, {} received, {}% loss{}", count, ok, 100 - ok * 100 / count as u32,
+        if ok > 0 { alloc::format!(", avg {} us", sum / ok as u64) } else { alloc::string::String::new() });
 }
 
 fn cmd_disks(_args: &mut Args) {

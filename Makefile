@@ -30,7 +30,10 @@ QEMU_AHCI := -device ahci,id=ahci0
 QEMU_DATA := -drive id=data,file=$(DATA_IMG),format=raw,if=none -device ide-hd,drive=data,bus=ahci0.1
 # $(call qemu_boot_drive,image) - the bootable disk, AHCI port 0
 qemu_boot_drive = -drive id=boot,file=$(1),format=raw,if=none -device ide-hd,drive=boot,bus=ahci0.0
-QEMUFLAGS ?= -m 256M $(QEMU_AHCI) $(QEMU_DATA) -smp 2
+# virtio-net on QEMU's user-mode network (guest 10.0.2.15, gateway 10.0.2.2); the
+# kernel driver speaks the legacy interface, hence disable-modern=on.
+QEMU_NET := -netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-modern=on
+QEMUFLAGS ?= -m 256M $(QEMU_AHCI) $(QEMU_DATA) $(QEMU_NET) -smp 2
 
 # NOSYSCHECK=1 skips the syscall-diet checks (verify.sh's disassembly, the slow
 # part of building the packages and ports):
@@ -980,6 +983,14 @@ unixtest:
 
 # Host-side tests of the epoll interest list (no QEMU needed): level / edge /
 # oneshot, entry keys, dead targets, fair scanning.
+# Host-side tests of the network protocol core (no QEMU needed): checksums,
+# Ethernet / ARP / IPv4 / ICMP / UDP, the stack's ARP and echo behaviour.
+.PHONY: nettest
+nettest:
+	mkdir -p $(B)
+	rustc --edition 2021 --test tests/net_host.rs -o $(B)/net_host
+	$(B)/net_host --test-threads=1
+
 .PHONY: epolltest
 epolltest:
 	mkdir -p $(B)
