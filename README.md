@@ -51,6 +51,7 @@ make run-kvm      # boot it in QEMU/KVM (BIOS)
 make run-uefi     # boot it in QEMU with OVMF
 make run-kvm-uefi # boot it in QEMU/KVM with OVMF
 make test         # automated boot tests
+make nettest      # host-side tests of the network protocol core
 ```
 
 On Wayland the run targets use QEMU's SDL display: its GTK backend cannot

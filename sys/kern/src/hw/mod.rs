@@ -24,4 +24,5 @@ pub mod serial;
 pub mod smp;
 pub mod usbhid;
 pub mod usbmsc;
+pub mod virtio_net;
 pub mod xhci;

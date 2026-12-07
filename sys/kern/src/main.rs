@@ -38,6 +38,7 @@ mod input;
 mod lib;
 mod linux;
 mod mem;
+mod net;
 mod random;
 mod shell;
 mod user;
@@ -423,6 +424,15 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     if !opt("xhci=off") {
         let n = xhci::init();
         vprintln!("Attaching xhci: {} controller(s).", n);
+    }
+    // Network: virtio-net, static address (`nonet` on the command line skips it).
+    if !opt("nonet") && hw::virtio_net::init() && net::init(bi.cmdline()) {
+        if let Some((_, ip, mask, gw)) = net::config() {
+            vprintln!(
+                "Attaching net: virtio-net {}.{}.{}.{}/{}.{}.{}.{} gw {}.{}.{}.{}.",
+                ip[0], ip[1], ip[2], ip[3], mask[0], mask[1], mask[2], mask[3], gw[0], gw[1], gw[2], gw[3]
+            );
+        }
     }
     disk::rescan();
     vprintln!("Probing disks: {} found.", disk::count());
