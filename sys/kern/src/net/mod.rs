@@ -13,11 +13,16 @@
 // in its wait loop (so does poll / select readiness).  Nothing here ever
 // sleeps; waiting is the caller's business (it parks, `pump`s and re-checks).
 //
+// DHCP: unless the command line has `ip=` (or `nodhcp`), `init` starts a DHCP
+// client (`dhcp_core`, pulled by `pump` like everything else).  The static
+// default below stays in force until a lease comes in.
+//
 // Two interfaces: `lo` (127.0.0.0/8 and the machine's own address, delivered
 // through an in-memory queue) and `net0` (the virtio-net NIC; 10.0.2.15/24 via
 // 10.0.2.2 -- QEMU's user-mode network -- unless the kernel command line says
 // `ip=`, `netmask=`, `gw=`; `ifconfig` can change them at run time).
 
+pub mod dhcp_core;
 pub mod net_core;
 pub mod tcp_core;
 
@@ -25,6 +30,7 @@ use crate::hw::virtio_net;
 use crate::lib::spin::SpinLock;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
+use dhcp_core::Dhcp;
 use net_core::*;
 use tcp_core::{Info, Out, Read, Tcp};
 
@@ -54,6 +60,10 @@ struct NetState {
     /// (protocol, source, destination, IP payload) waiting to be delivered locally.
     loopq: VecDeque<(u8, Ip4, Ip4, Vec<u8>)>,
     next_udp_port: u16,
+    /// The DHCP client, while one runs (no `ip=` on the command line, and `ifconfig` has not set an address by hand).
+    dhcp: Option<Dhcp>,
+    /// The DNS server of the lease (all zeros: none).
+    dns: Ip4,
 }
 
 static NET: SpinLock<NetState> = SpinLock::new(NetState {
@@ -63,6 +73,8 @@ static NET: SpinLock<NetState> = SpinLock::new(NetState {
     icmp: Vec::new(),
     loopq: VecDeque::new(),
     next_udp_port: 40000,
+    dhcp: None,
+    dns: [0; 4],
 });
 
 fn now_ms() -> u64 {
@@ -91,8 +103,12 @@ pub fn init(cmdline: &str) -> bool {
     let mut ip = [10, 0, 2, 15];
     let mut mask = [255, 255, 255, 0];
     let mut gw = [10, 0, 2, 2];
+    let mut use_dhcp = true;
     for o in cmdline.split_whitespace() {
-        if let Some(v) = o.strip_prefix("ip=").and_then(parse_ip) {
+        if o == "nodhcp" {
+            use_dhcp = false;
+        } else if let Some(v) = o.strip_prefix("ip=").and_then(parse_ip) {
+            use_dhcp = false; // a static address was asked for
             ip = v;
         } else if let Some(v) = o.strip_prefix("netmask=").and_then(parse_ip) {
             mask = v;
@@ -100,8 +116,31 @@ pub fn init(cmdline: &str) -> bool {
             gw = v;
         }
     }
-    NET.lock().stack = Some(Stack::new(mac, ip, mask, gw));
+    let mut g = NET.lock();
+    let mut stack = Stack::new(mac, ip, mask, gw);
+    // The static default stays in force until (unless) a lease comes in.
+    if use_dhcp {
+        let mut d = Dhcp::new(mac, now_ms() as u32);
+        let out = d.start(now_ms());
+        stack.dhcp_open = true;
+        for f in out.frames {
+            let _ = virtio_net::send(&f);
+        }
+        g.dhcp = Some(d);
+    }
+    g.stack = Some(stack);
     true
+}
+
+/// The DNS server DHCP handed out, if any.
+pub fn dns_server() -> Option<Ip4> {
+    let d = NET.lock().dns;
+    if d == [0; 4] { None } else { Some(d) }
+}
+
+/// Is a DHCP client running (and has it a lease: `Some(true)`)?
+pub fn dhcp_state() -> Option<bool> {
+    NET.lock().dhcp.as_ref().map(|d| d.lease().is_some())
 }
 
 pub fn up() -> bool {
@@ -116,7 +155,10 @@ pub fn config() -> Option<(Mac, Ip4, Ip4, Ip4)> {
 /// Change net0's address / mask / gateway (`None` keeps the old one).
 pub fn set_config(ip: Option<Ip4>, mask: Option<Ip4>, gw: Option<Ip4>) -> bool {
     let mut g = NET.lock();
+    // A hand-made configuration wins over the lease.
+    g.dhcp = None;
     let Some(s) = g.stack.as_mut() else { return false };
+    s.dhcp_open = false;
     if let Some(v) = ip {
         s.ip = v;
     }
@@ -272,6 +314,10 @@ pub fn pump() {
         }
         match out.event {
             Some(Event::EchoReply { from, id, seq, data }) => deliver_echo_reply(st, from, id, seq, &data),
+            Some(Event::Udp { dport: dhcp_core::DHCP_CLIENT_PORT, data, .. }) if st.dhcp.is_some() => {
+                let out = st.dhcp.as_mut().unwrap().input(now_ms(), &data);
+                apply_dhcp(st, out);
+            }
             Some(Event::Udp { from, sport, dport, data }) => deliver_udp(st, from, sport, dport, data),
             Some(Event::Tcp { from, to, data }) => {
                 let outs = st.tcp.input(now_ms(), from, to, &data);
@@ -284,7 +330,34 @@ pub fn pump() {
         let Some((proto, src, dst, payload)) = st.loopq.pop_front() else { break };
         deliver_local(st, proto, src, dst, &payload);
     }
+    if let Some(d) = st.dhcp.as_mut() {
+        let out = d.poll(now_ms());
+        apply_dhcp(st, out);
+    }
     flush_tcp(st);
+}
+
+/// Transmit what the DHCP client produced and apply a lease change to net0.
+fn apply_dhcp(st: &mut NetState, out: dhcp_core::Output) {
+    for f in out.frames {
+        let _ = virtio_net::send(&f);
+    }
+    match out.event {
+        Some(dhcp_core::Event::Bound(l)) => {
+            if let Some(s) = st.stack.as_mut() {
+                s.ip = l.ip;
+                s.mask = l.mask;
+                s.gateway = l.gateway;
+            }
+            st.dns = l.dns;
+        }
+        Some(dhcp_core::Event::Lost) => {
+            // No address to speak from until the next lease; keep the old one
+            // configured rather than strand the sockets, DISCOVER is out.
+            st.dns = [0; 4];
+        }
+        None => {}
+    }
 }
 
 // ------------------------------------------------------------------ routing

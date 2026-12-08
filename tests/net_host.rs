@@ -16,6 +16,8 @@ extern crate alloc;
 mod net_core;
 #[path = "../sys/kern/src/net/tcp_core.rs"]
 mod tcp_core;
+#[path = "../sys/kern/src/net/dhcp_core.rs"]
+mod dhcp_core;
 
 use net_core::*;
 use tcp_core::{Read, Seg, State, Tcp};
@@ -512,4 +514,240 @@ fn tcp_listener_backlog_is_bounded_and_close_resets_the_queue() {
     assert_eq!(n, 2, "backlog 2: the others were not queued");
     let other = w.b.new_sock();
     assert_eq!(w.b.bind(other, 80), Err(tcp_core::EADDRINUSE));
+}
+
+// --------------------------------------------------------------------- DHCP
+
+mod dhcp_tests {
+    use super::net_core::*;
+    use super::dhcp_core::{self, Dhcp, Event, Lease, State};
+
+    const MAC: Mac = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
+    const SRV_MAC: Mac = [0x52, 0x55, 0x0a, 0x00, 0x02, 0x02];
+    const SRV: Ip4 = [10, 0, 2, 2];
+    const YOURS: Ip4 = [10, 0, 2, 77];
+
+    /// The DHCP payload (UDP data) of a frame the client sent, with the IP
+    /// source / destination and UDP ports checked on the way.
+    fn sent(frame: &[u8]) -> (Ip4, Vec<u8>) {
+        let (dst, src, ty, p) = parse_eth(frame).unwrap();
+        assert_eq!(dst, BROADCAST_MAC);
+        assert_eq!(src, MAC);
+        assert_eq!(ty, ETHERTYPE_IPV4);
+        let ip = parse_ipv4(p).unwrap();
+        assert_eq!(ip.dst, [255; 4]);
+        let (sp, dp, data) = parse_udp(ip.src, ip.dst, ip.payload).unwrap();
+        assert_eq!((sp, dp), (68, 67));
+        (ip.src, data.to_vec())
+    }
+
+    fn msg_type(d: &[u8]) -> u8 {
+        let mut i = 240;
+        while d[i] != 255 {
+            if d[i] == 0 { i += 1; continue; }
+            if d[i] == 53 { return d[i + 2]; }
+            i += 2 + d[i + 1] as usize;
+        }
+        0
+    }
+
+    fn opt<'a>(d: &'a [u8], code: u8) -> Option<&'a [u8]> {
+        let mut i = 240;
+        while d[i] != 255 {
+            if d[i] == 0 { i += 1; continue; }
+            if d[i] == code { return Some(&d[i + 2..i + 2 + d[i + 1] as usize]); }
+            i += 2 + d[i + 1] as usize;
+        }
+        None
+    }
+
+    /// A server reply to the client message `req`.
+    fn reply(req: &[u8], ty: u8, extra: &[(u8, Vec<u8>)]) -> Vec<u8> {
+        let mut m = vec![0u8; 236];
+        m[0] = 2;
+        m[1] = 1;
+        m[2] = 6;
+        m[4..8].copy_from_slice(&req[4..8]);
+        if ty != 6 { m[16..20].copy_from_slice(&YOURS); }
+        m[28..34].copy_from_slice(&MAC);
+        m.extend_from_slice(&[99, 130, 83, 99]);
+        let mut o = vec![(53u8, vec![ty]), (54, SRV.to_vec())];
+        o.extend_from_slice(extra);
+        for (c, d) in o {
+            m.push(c);
+            m.push(d.len() as u8);
+            m.extend_from_slice(&d);
+        }
+        m.push(255);
+        m
+    }
+
+    fn std_opts(lease: u32) -> Vec<(u8, Vec<u8>)> {
+        vec![(1, vec![255, 255, 255, 0]), (3, SRV.to_vec()), (6, vec![10, 0, 2, 3]), (51, lease.to_be_bytes().to_vec())]
+    }
+
+    fn bind(c: &mut Dhcp, now: u64, lease: u32) -> Lease {
+        let d = sent(&c.start(now).frames[0]).1;
+        assert_eq!(msg_type(&d), 1);
+        let o = c.input(now, &reply(&d, 2, &std_opts(lease)));
+        assert_eq!(c.state(), State::Requesting);
+        let (src, r) = sent(&o.frames[0]);
+        assert_eq!(src, [0; 4]);
+        assert_eq!(msg_type(&r), 3);
+        assert_eq!(opt(&r, 50).unwrap(), &YOURS);
+        assert_eq!(opt(&r, 54).unwrap(), &SRV);
+        let o = c.input(now, &reply(&r, 5, &std_opts(lease)));
+        match o.event { Some(Event::Bound(l)) => l, e => panic!("{:?}", e) }
+    }
+
+    #[test]
+    fn discover_offer_request_ack_binds() {
+        let mut c = Dhcp::new(MAC, 1);
+        let d = c.start(0);
+        let (src, m) = sent(&d.frames[0]);
+        assert_eq!(src, [0; 4]);
+        assert_eq!(m[0], 1);
+        assert_eq!(&m[28..34], &MAC);
+        assert_eq!(msg_type(&m), 1);
+        let l = bind(&mut Dhcp::new(MAC, 1), 0, 600);
+        assert_eq!(l, Lease { ip: YOURS, mask: [255, 255, 255, 0], gateway: SRV, dns: [10, 0, 2, 3], server: SRV, lease_s: 600 });
+    }
+
+    #[test]
+    fn ignores_foreign_xid_mac_and_garbage() {
+        let mut c = Dhcp::new(MAC, 1);
+        let d = sent(&c.start(0).frames[0]).1;
+        let mut bad = reply(&d, 2, &std_opts(600));
+        bad[4] ^= 0xff;
+        assert!(c.input(0, &bad).frames.is_empty());
+        let mut bad = reply(&d, 2, &std_opts(600));
+        bad[28] ^= 0xff;
+        assert!(c.input(0, &bad).frames.is_empty());
+        assert!(c.input(0, &[1, 2, 3]).frames.is_empty());
+        assert!(c.input(0, &vec![0u8; 400]).frames.is_empty());
+        assert_eq!(c.state(), State::Selecting);
+        // An ACK while selecting means nothing either.
+        assert!(c.input(0, &reply(&d, 5, &std_opts(600))).event.is_none());
+        assert_eq!(c.state(), State::Selecting);
+    }
+
+    #[test]
+    fn retransmits_discover_with_backoff() {
+        let mut c = Dhcp::new(MAC, 1);
+        c.start(0);
+        assert!(c.poll(3_999).frames.is_empty());
+        assert_eq!(c.poll(4_000).frames.len(), 1);
+        assert!(c.poll(4_001 + 7_000).frames.is_empty()); // next one at 4 + 8 s
+        assert_eq!(c.poll(12_000).frames.len(), 1);
+    }
+
+    #[test]
+    fn late_offer_of_an_old_discover_is_ignored() {
+        let mut c = Dhcp::new(MAC, 1);
+        let first = sent(&c.start(0).frames[0]).1;
+        c.poll(4_000); // new DISCOVER, new xid
+        assert!(c.input(4_001, &reply(&first, 2, &std_opts(600))).frames.is_empty());
+        assert_eq!(c.state(), State::Selecting);
+    }
+
+    #[test]
+    fn renews_at_t1_from_the_leased_address_and_keeps_the_lease() {
+        let mut c = Dhcp::new(MAC, 1);
+        bind(&mut c, 0, 600);
+        assert!(c.poll(299_999).frames.is_empty());
+        let o = c.poll(300_000);
+        let (src, r) = sent(&o.frames[0]);
+        assert_eq!(src, YOURS);
+        assert_eq!(msg_type(&r), 3);
+        assert_eq!(&r[12..16], &YOURS); // ciaddr
+        assert!(opt(&r, 50).is_none() && opt(&r, 54).is_none());
+        let o = c.input(300_100, &reply(&r, 5, &std_opts(600)));
+        assert!(matches!(o.event, Some(Event::Bound(_))));
+        assert_eq!(c.state(), State::Bound);
+        assert!(c.poll(300_200).frames.is_empty()); // timers restarted from the renewal
+    }
+
+    #[test]
+    fn lease_expiry_reports_lost_and_starts_over() {
+        let mut c = Dhcp::new(MAC, 1);
+        bind(&mut c, 0, 60);
+        let mut lost = false;
+        let mut discovers = 0;
+        for t in (0..70_000).step_by(1000) {
+            let o = c.poll(t);
+            if o.event == Some(Event::Lost) { lost = true; }
+            for f in &o.frames {
+                if msg_type(&sent(f).1) == 1 { discovers += 1; }
+            }
+        }
+        assert!(lost);
+        assert!(discovers >= 1);
+        assert_eq!(c.state(), State::Selecting);
+        assert!(c.lease().is_none());
+    }
+
+    #[test]
+    fn nak_drops_the_lease_and_discovers_again() {
+        let mut c = Dhcp::new(MAC, 1);
+        bind(&mut c, 0, 600);
+        c.poll(300_000); // renewing
+        let req = {
+            let o = c.poll(300_000 + 60_000);
+            sent(&o.frames[0]).1
+        };
+        let o = c.input(361_000, &reply(&req, 6, &[]));
+        assert_eq!(o.event, Some(Event::Lost));
+        assert_eq!(msg_type(&sent(&o.frames[0]).1), 1);
+        assert_eq!(c.state(), State::Selecting);
+    }
+
+    #[test]
+    fn missing_mask_falls_back_to_the_class_and_infinite_lease_is_capped() {
+        let mut c = Dhcp::new(MAC, 1);
+        let d = sent(&c.start(0).frames[0]).1;
+        let o = c.input(0, &reply(&d, 2, &[(51, vec![255, 255, 255, 255])]));
+        let r = sent(&o.frames[0]).1;
+        let o = c.input(0, &reply(&r, 5, &[(51, vec![255, 255, 255, 255])]));
+        let Some(Event::Bound(l)) = o.event else { panic!() };
+        assert_eq!(l.mask, [255, 0, 0, 0]);
+        assert_eq!(l.gateway, [0; 4]);
+        assert_eq!(l.lease_s, 86_400);
+    }
+
+    #[test]
+    fn requesting_gives_up_and_goes_back_to_discover() {
+        let mut c = Dhcp::new(MAC, 1);
+        let d = sent(&c.start(0).frames[0]).1;
+        c.input(0, &reply(&d, 2, &std_opts(600)));
+        let mut t = 0;
+        let mut back = false;
+        for _ in 0..40 {
+            t += 1000;
+            for f in c.poll(t).frames {
+                if msg_type(&sent(&f).1) == 1 { back = true; }
+            }
+        }
+        assert!(back);
+    }
+
+    /// End to end through the Stack: an OFFER unicast to the offered address
+    /// (not ours yet) reaches the client when `dhcp_open` is set, and only then.
+    #[test]
+    fn stack_delivers_port_68_to_an_unconfigured_host_only_while_dhcp_runs() {
+        let mut c = Dhcp::new(MAC, 1);
+        let d = sent(&c.start(0).frames[0]).1;
+        let payload = reply(&d, 2, &std_opts(600));
+        let udp = build_udp(SRV, YOURS, 67, 68, &payload);
+        let pkt = build_ipv4(PROTO_UDP, SRV, YOURS, 9, &udp);
+        let frame = build_eth(MAC, SRV_MAC, ETHERTYPE_IPV4, &pkt);
+
+        let mut s = Stack::new(MAC, [10, 0, 2, 15], [255, 255, 255, 0], SRV);
+        assert!(s.input(&frame).event.is_none());
+        s.dhcp_open = true;
+        match s.input(&frame).event {
+            Some(super::net_core::Event::Udp { dport: 68, data, .. }) => assert_eq!(data, payload),
+            e => panic!("{:?}", e),
+        }
+        let _ = dhcp_core::DHCP_SERVER_PORT;
+    }
 }
