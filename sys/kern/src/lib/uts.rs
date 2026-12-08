@@ -31,7 +31,7 @@ pub const VERSION: &str = concat!(
 );
 
 /// The user the kernel reports as its builder in /proc/version.
-pub const BUILDER: &str = "noxiio-dev";
+pub const BUILDER: &str = "noxio-dev";
 
 static NODENAME: SpinLock<Option<String>> = SpinLock::new(None);
 
