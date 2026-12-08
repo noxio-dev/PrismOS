@@ -7,7 +7,7 @@
 // come out.  That is what lets tests/net_host.rs compile this file unchanged
 // and run it on the host (`make nettest`).
 //
-// Not here (yet): TCP, DHCP, IP fragmentation / reassembly (fragments are
+// Not here (yet): IP fragmentation / reassembly (fragments are
 // dropped), IP options (a header with options is accepted, the options are
 // ignored), ARP timeouts.
 
@@ -279,13 +279,16 @@ pub struct Stack {
     pub ip: Ip4,
     pub mask: Ip4,
     pub gateway: Ip4,
+    /// A DHCP client is running: UDP datagrams for port 68 are accepted whatever
+    /// their destination address (an OFFER is addressed to the offered `yiaddr`).
+    pub dhcp_open: bool,
     arp: Vec<(Ip4, Mac)>,
     ip_id: u16,
 }
 
 impl Stack {
     pub fn new(mac: Mac, ip: Ip4, mask: Ip4, gateway: Ip4) -> Stack {
-        Stack { mac, ip, mask, gateway, arp: Vec::new(), ip_id: 1 }
+        Stack { mac, ip, mask, gateway, dhcp_open: false, arp: Vec::new(), ip_id: 1 }
     }
 
     pub fn arp_lookup(&self, ip: Ip4) -> Option<Mac> {
@@ -369,7 +372,8 @@ impl Stack {
             ETHERTYPE_IPV4 => {
                 let Some(ip) = parse_ipv4(payload) else { return out };
                 let broadcast = ip.dst == [255; 4];
-                if ip.dst != self.ip && !broadcast {
+                let dhcp_reply = self.dhcp_open && ip.proto == PROTO_UDP && ip.payload.len() >= 4 && be16(ip.payload, 2) == 68;
+                if ip.dst != self.ip && !broadcast && !dhcp_reply {
                     return out;
                 }
                 if self.on_link(ip.src) {
