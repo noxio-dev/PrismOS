@@ -531,6 +531,18 @@ def main():
           "unixsock: 1 failure(s), FAILURES",
           "pid 1 unixsock -- exited with status 1",
           "process table empty"], 240),
+        # AF_INET sockets over loopback (sys/kern/src/user/fd/inet.rs; the
+        # protocol cores are host-tested by `make nettest`).  No NIC needed.
+        ("BIOS shell: AF_INET sockets over loopback", ksh_cmd,
+         [(KSHELL_PROMPT, "exec inetsock\r"),
+          ("inetsock: all 9 passed", "ps\r")],
+         ["inetsock (pid 1): AF_INET sockets over loopback",
+          "udp       ok", "tcp       ok", "bulk      ok", "refused   ok",
+          "nonblock  ok", "icmp      ok", "ifconf    ok", "opts      ok",
+          "errors    ok",
+          "inetsock: all 9 passed",
+          "pid 1 inetsock -- exited with status 0",
+          "process table empty"], 240),
         # The kernel's own self-tests and clocks, driven from the shell:
         # ktest (the 20 kernel scenarios), the tsc clock measured against
         # HPET, the rtc, the dmesg ring (level filters, timestamps) and the

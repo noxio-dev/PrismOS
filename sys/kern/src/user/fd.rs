@@ -94,6 +94,8 @@ use crate::user::usermode::{EBADF, EFAULT, EINVAL};
 
 /// AF_UNIX stream sockets (the syscall half; user/unix_core.rs is the state machine).
 pub(crate) mod unix;
+/// AF_INET sockets: TCP, UDP and ICMP ping sockets (the syscall half; net/ is the stack).
+pub(crate) mod inet;
 /// epoll (the syscall half; user/epoll_core.rs is the interest list).
 pub(crate) mod epoll;
 /// eventfd (the syscall half; user/eventfd_core.rs is the counter).
@@ -211,6 +213,8 @@ pub(crate) enum Kind {
     PipeWrite(Rc<RefCell<Pipe>>),
     /// An AF_UNIX stream socket (user/fd/unix.rs).
     Unix(Rc<RefCell<unix::UnixSock>>),
+    /// An AF_INET socket (user/fd/inet.rs).
+    Inet(Rc<RefCell<inet::InetSock>>),
     /// An epoll instance (user/fd/epoll.rs).
     Epoll(Rc<RefCell<epoll::Set>>),
     /// An eventfd: a 64-bit counter (`eventfd2`, syscall 124).
@@ -427,6 +431,7 @@ impl FdInner {
                     Kind::Evdev(e) => alloc::format!("/dev/input/event{}", e.dev()),
                     Kind::PipeRead(_) | Kind::PipeWrite(_) => String::from("pipe"),
                     Kind::Unix(_) => unix::proc_name(),
+                    Kind::Inet(_) => inet::proc_name(),
                     Kind::Epoll(_) => String::from("anon_inode:[eventpoll]"),
                     Kind::EventFd(_) => String::from("anon_inode:[eventfd]"),
                     Kind::TimerFd(_) => String::from("anon_inode:[timerfd]"),
@@ -643,6 +648,7 @@ pub fn sys_read(fd: u64, buf: u64, len: u64) -> i64 {
         Kind::PipeRead(p) => read_pipe(p, &desc, buf, len),
         Kind::PipeWrite(_) => -EBADF,
         Kind::Unix(s) => unix::read(s, &desc, buf, len),
+        Kind::Inet(s) => inet::read(s, &desc, buf, len),
         Kind::Epoll(_) => -EINVAL,
         Kind::EventFd(c) => eventfd::read(c, &desc, buf, len),
         Kind::TimerFd(t) => timerfd::read(t, &desc, buf, len),
@@ -939,6 +945,7 @@ pub fn sys_write(fd: u64, buf: u64, len: u64) -> i64 {
         Kind::PipeWrite(p) => write_pipe(p, &desc, buf, len),
         Kind::PipeRead(_) => -EBADF,
         Kind::Unix(s) => unix::write(s, &desc, buf, len),
+        Kind::Inet(s) => inet::write(s, &desc, buf, len),
         Kind::Epoll(_) => -EINVAL,
         Kind::EventFd(c) => eventfd::write(c, &desc, buf, len),
         Kind::TimerFd(_) => -EINVAL, // a timerfd is read-only, like on Linux
@@ -1464,7 +1471,7 @@ pub fn sys_fstat(fd: u64, buf: u64) -> i64 {
         Kind::Evdev(e) => put_dev_stat(buf, DEV_EVENT0 + e.dev() as u32, 0o660),
         // A pipe end fstats as a fifo: no inode, no size (the buffered
         // byte count is a snapshot nobody promises).
-        Kind::Unix(_) => {
+        Kind::Unix(_) | Kind::Inet(_) => {
             if put_stat_ifmt(buf, 0, unix::S_IFSOCK, 0o777, (0, 0), 0, 1, 0, 0, (0, 0, 0)) {
                 0
             } else {
@@ -1711,6 +1718,9 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> i64 {
     if let Some(d) = process::current().and_then(|c| c.fds.get(fd as usize)) {
         if let Kind::Unix(s) = &d.kind {
             return unix::ioctl(s, &d, req, arg).unwrap_or(-ENOTTY);
+        }
+        if let Kind::Inet(s) = &d.kind {
+            return inet::ioctl(s, &d, req, arg).unwrap_or(-ENOTTY);
         }
     }
     // A DRM descriptor takes the whole ioctl space of magic 'd'.
@@ -2094,6 +2104,7 @@ pub fn sys_fsync(fd: u64) -> i64 {
         Kind::PipeRead(_)
         | Kind::PipeWrite(_)
         | Kind::Unix(_)
+        | Kind::Inet(_)
         | Kind::Epoll(_)
         | Kind::EventFd(_)
         | Kind::TimerFd(_)
@@ -2488,6 +2499,10 @@ fn desc_ready(desc: &Rc<FileDesc>) -> Ready {
         }
         Kind::Unix(s) => {
             let (read, write, err, hup) = unix::ready(s);
+            Ready { read, write, err, hup }
+        }
+        Kind::Inet(s) => {
+            let (read, write, err, hup) = inet::ready(s);
             Ready { read, write, err, hup }
         }
         Kind::Epoll(s) => Ready { read: epoll::nested_ready(s), write: false, err: false, hup: false },

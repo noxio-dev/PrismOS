@@ -328,9 +328,18 @@ Implemented in `user/ident.rs`.
 | 88 | `lchown(path, uid, gid)` |
 | 89 | `access(path, mode)` |
 
-## Sockets (AF_UNIX stream only)
+## Sockets (AF_UNIX stream, AF_INET UDP / TCP / ICMP echo)
 
-Implemented in `user/fd/unix.rs`.
+`user/fd/inet.rs` routes each call: an `AF_INET` socket (or an fd of that kind)
+goes to the network stack (`net/`), everything else to `user/fd/unix.rs`.
+`AF_INET6` gives `EAFNOSUPPORT`, `SOCK_RAW` gives `ESOCKTNOSUPPORT`.
+`socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP)` is a Linux-style *ping socket*
+(the kernel builds the checksum; replies come back without the IP header).
+`ioctl` on a socket: `FIONREAD`, `FIONBIO`, `SIOCGIFCONF/FLAGS/ADDR/DSTADDR/
+BRDADDR/NETMASK/METRIC/MTU/HWADDR/INDEX`; root only: `SIOCSIFADDR/NETMASK/
+FLAGS`, `SIOCADDRT/DELRT` (default route).  `/proc/route` lists the routes.
+Options: `SO_TYPE/ERROR/REUSEADDR/KEEPALIVE/RCVTIMEO/SNDTIMEO/RCVBUF/SNDBUF`,
+`TCP_NODELAY`.  `poll` follows the data, the handshake and the close.
 
 | # | Call | Notes |
 |---|------|-------|

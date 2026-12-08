@@ -1,0 +1,17 @@
+# /usr/bin/nc -- a small netcat (TCP client, port test, one-shot server).
+[package]
+name = "nc"
+version = "0.1.0"
+description = "netcat for TCP"
+
+[build]
+sources = ["src/main.c"]
+
+[install]
+path = "/usr/bin/nc"
+
+[verify]
+# 1 write, 13 read, 15 close, 41 poll, 90 socket, 92 bind, 93 listen,
+# 94 accept4, 95 connect, 98 shutdown, 102 setsockopt.
+syscalls = [1, 13, 15, 41, 90, 92, 93, 94, 95, 98, 102]
+symbols = ["write", "read", "poll", "socket", "bind", "listen", "accept4", "connect", "shutdown", "setsockopt"]

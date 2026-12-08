@@ -1,0 +1,16 @@
+# /usr/bin/route -- the routing table (/proc/route) and the default gateway.
+[package]
+name = "route"
+version = "0.1.0"
+description = "show and set the default route"
+
+[build]
+sources = ["src/main.c"]
+
+[install]
+path = "/usr/bin/route"
+
+[verify]
+# 1 write, 13 read, 14 open, 15 close, 29 ioctl, 90 socket.
+syscalls = [1, 13, 14, 15, 29, 90]
+symbols = ["printf", "fopen", "ioctl", "socket"]

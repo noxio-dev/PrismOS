@@ -1,0 +1,20 @@
+# /usr/bin/inetsock -- AF_INET sockets over loopback: UDP, TCP, ping sockets,
+# non-blocking connect, poll, options, the SIOCGIF* ioctls.
+[package]
+name = "inetsock"
+version = "0.1.0"
+description = "AF_INET socket scenarios (UDP, TCP, ICMP, ifconfig ioctls)"
+
+[build]
+sources = ["src/inetsock.c"]
+
+[install]
+path = "/usr/bin/inetsock"
+
+[verify]
+# 1 write, 13 read, 15 close, 8 fork, 9 waitpid, 7 exit, 27 fcntl, 29 ioctl,
+# 41 poll, then the socket calls: 90 socket, 92 bind, 93 listen, 94 accept4,
+# 95 connect, 96 sendmsg, 97 recvmsg, 98 shutdown, 99 getsockname,
+# 100 getpeername, 101 getsockopt, 102 setsockopt.
+syscalls = [1, 13, 15, 8, 9, 7, 27, 29, 41, 90, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102]
+symbols = ["write", "read", "fork", "waitpid", "poll", "socket", "bind", "listen", "accept", "connect", "sendto", "recvfrom", "recvmsg", "shutdown", "getsockname", "getpeername", "getsockopt", "setsockopt", "ioctl"]
