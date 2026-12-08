@@ -1,0 +1,16 @@
+# /usr/bin/httpget -- one plain-HTTP GET: the first end-to-end TCP test.
+[package]
+name = "httpget"
+version = "0.1.0"
+description = "fetch a URL over plain HTTP"
+
+[build]
+sources = ["src/main.c"]
+
+[install]
+path = "/usr/bin/httpget"
+
+[verify]
+# 1 write, 13 read, 15 close, 90 socket, 95 connect.
+syscalls = [1, 13, 15, 90, 95]
+symbols = ["write", "read", "socket", "connect", "getaddrinfo"]

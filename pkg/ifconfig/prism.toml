@@ -1,0 +1,16 @@
+# /usr/bin/ifconfig -- show / set the interfaces (SIOCGIF* / SIOCSIF* ioctls).
+[package]
+name = "ifconfig"
+version = "0.1.0"
+description = "network interface configuration"
+
+[build]
+sources = ["src/main.c"]
+
+[install]
+path = "/usr/bin/ifconfig"
+
+[verify]
+# 1 write, 15 close, 29 ioctl, 90 socket.
+syscalls = [1, 15, 29, 90]
+symbols = ["printf", "ioctl", "socket"]

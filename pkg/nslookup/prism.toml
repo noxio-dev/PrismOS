@@ -1,0 +1,17 @@
+# /usr/bin/nslookup -- an A lookup with its own DNS query over UDP.
+[package]
+name = "nslookup"
+version = "0.1.0"
+description = "DNS lookup over UDP"
+
+[build]
+sources = ["src/main.c"]
+
+[install]
+path = "/usr/bin/nslookup"
+
+[verify]
+# 1 write, 13 read, 14 open, 15 close, 90 socket, 96 sendmsg, 97 recvmsg,
+# 102 setsockopt.
+syscalls = [1, 13, 14, 15, 90, 96, 97, 102]
+symbols = ["printf", "fopen", "socket", "sendto", "recvfrom", "setsockopt"]

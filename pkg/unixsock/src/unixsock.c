@@ -30,7 +30,7 @@
  *   opts      SO_TYPE, SO_PEERCRED (our own pid / uid), FIONREAD, fstat says
  *             S_ISSOCK, setsockopt habits accepted, unknown option refused
  *   errors    the families / types / states the kernel answers honestly:
- *             AF_INET, SOCK_DGRAM, a non-socket fd, accept on a connected
+ *             AF_INET6, AF_UNIX SOCK_DGRAM, a non-socket fd, accept on a connected
  *             socket, connect twice
  */
 #include <errno.h>
@@ -545,7 +545,8 @@ static int sc_errors(void)
         char d[96];
         int bad = 0;
 
-        bad += !expect(ec(socket(AF_INET, SOCK_STREAM, 0)), -EAFNOSUPPORT);
+        /* AF_INET is a real family now (pkg/inetsock); AF_INET6 is still refused. */
+        bad += !expect(ec(socket(AF_INET6, SOCK_STREAM, 0)), -EAFNOSUPPORT);
         bad += !expect(ec(socket(AF_UNIX, SOCK_DGRAM, 0)), -ESOCKTNOSUPPORT);
         al = abs_addr(&a, "prism-err");
         bad += !expect(ec(bind(0, (struct sockaddr *)&a, al)), -ENOTSOCK); /* fd 0 is the console */
@@ -570,7 +571,7 @@ static int sc_errors(void)
         close(u);
         close(sv[0]);
         close(sv[1]);
-        fmt(d, sizeof d, "%d failed: AF_INET, SOCK_DGRAM, ENOTSOCK, EINVAL, EISCONN, ENOTCONN", bad);
+        fmt(d, sizeof d, "%d failed: AF_INET6, SOCK_DGRAM, ENOTSOCK, EINVAL, EISCONN, ENOTCONN", bad);
         check("errors", bad == 0, d);
         return bad;
 }

@@ -24,6 +24,7 @@ pub const ETH_MIN: usize = 60; // without the FCS: shorter frames are padded
 pub const ETHERTYPE_IPV4: u16 = 0x0800;
 pub const ETHERTYPE_ARP: u16 = 0x0806;
 pub const PROTO_ICMP: u8 = 1;
+pub const PROTO_TCP: u8 = 6;
 pub const PROTO_UDP: u8 = 17;
 pub const ICMP_ECHO_REPLY: u8 = 0;
 pub const ICMP_ECHO_REQUEST: u8 = 8;
@@ -44,7 +45,7 @@ pub fn checksum(data: &[u8]) -> u16 {
     checksum_parts(&[data])
 }
 
-fn checksum_parts(parts: &[&[u8]]) -> u16 {
+pub fn checksum_parts(parts: &[&[u8]]) -> u16 {
     let mut sum: u32 = 0;
     let mut odd: Option<u8> = None;
     for part in parts {
@@ -252,7 +253,9 @@ pub fn parse_udp(src: Ip4, dst: Ip4, s: &[u8]) -> Option<(u16, u16, &[u8])> {
 /// What a received frame meant for the layer above.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    EchoReply { from: Ip4, id: u16, seq: u16, len: usize },
+    EchoReply { from: Ip4, id: u16, seq: u16, data: Vec<u8> },
+    /// A TCP segment (header and data) for the layer above; `to` is the address it was sent to.
+    Tcp { from: Ip4, to: Ip4, data: Vec<u8> },
     Udp { from: Ip4, sport: u16, dport: u16, data: Vec<u8> },
 }
 
@@ -307,16 +310,18 @@ impl Stack {
         (0..4).all(|i| ip[i] & self.mask[i] == self.ip[i] & self.mask[i])
     }
 
-    fn next_hop(&self, dst: Ip4) -> Ip4 {
+    pub fn next_hop(&self, dst: Ip4) -> Ip4 {
         if self.on_link(dst) { dst } else { self.gateway }
     }
 
-    fn arp_request(&self, target: Ip4) -> Vec<u8> {
+    pub fn arp_request(&self, target: Ip4) -> Vec<u8> {
         let a = Arp { op: ARP_REQUEST, smac: self.mac, sip: self.ip, tmac: [0; 6], tip: target };
         build_eth(BROADCAST_MAC, self.mac, ETHERTYPE_ARP, &build_arp(&a))
     }
 
-    fn send_ip(&mut self, proto: u8, dst: Ip4, payload: &[u8]) -> Result<Vec<u8>, SendError> {
+    /// Frame an IPv4 packet of protocol `proto` to `dst` (next hop resolved
+    /// through the ARP cache, NeedArp otherwise).
+    pub fn send_ip(&mut self, proto: u8, dst: Ip4, payload: &[u8]) -> Result<Vec<u8>, SendError> {
         if payload.len() > MAX_IP_PAYLOAD {
             return Err(SendError::TooBig);
         }
@@ -378,13 +383,16 @@ impl Stack {
                             let pkt = build_ipv4(PROTO_ICMP, self.ip, ip.src, self.next_id(), &m);
                             out.frames.push(build_eth(src, self.mac, ETHERTYPE_IPV4, &pkt));
                         } else if ty == ICMP_ECHO_REPLY {
-                            out.event = Some(Event::EchoReply { from: ip.src, id, seq, len: data.len() });
+                            out.event = Some(Event::EchoReply { from: ip.src, id, seq, data: data.to_vec() });
                         }
                     }
                     PROTO_UDP => {
                         if let Some((sport, dport, data)) = parse_udp(ip.src, ip.dst, ip.payload) {
                             out.event = Some(Event::Udp { from: ip.src, sport, dport, data: data.to_vec() });
                         }
+                    }
+                    PROTO_TCP => {
+                        out.event = Some(Event::Tcp { from: ip.src, to: ip.dst, data: ip.payload.to_vec() });
                     }
                     _ => {}
                 }

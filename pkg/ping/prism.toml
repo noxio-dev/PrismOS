@@ -1,0 +1,17 @@
+# /usr/bin/ping -- ICMP echo over an unprivileged ping socket.
+[package]
+name = "ping"
+version = "0.1.0"
+description = "ICMP echo (ping socket)"
+
+[build]
+sources = ["src/main.c"]
+
+[install]
+path = "/usr/bin/ping"
+
+[verify]
+# 1 write, 15 close, 90 socket, 96 sendmsg (sendto), 97 recvmsg (recvfrom),
+# 102 setsockopt (SO_RCVTIMEO).
+syscalls = [1, 15, 90, 96, 97, 102]
+symbols = ["printf", "socket", "sendto", "recvfrom", "setsockopt", "getaddrinfo"]

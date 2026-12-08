@@ -14,8 +14,11 @@ extern crate alloc;
 
 #[path = "../sys/kern/src/net/net_core.rs"]
 mod net_core;
+#[path = "../sys/kern/src/net/tcp_core.rs"]
+mod tcp_core;
 
 use net_core::*;
+use tcp_core::{Read, Seg, State, Tcp};
 
 const ME_MAC: Mac = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
 const ME_IP: Ip4 = [10, 0, 2, 15];
@@ -195,7 +198,7 @@ fn answers_an_echo_request_and_reports_an_echo_reply() {
     let pkt = build_ipv4(PROTO_ICMP, GW_IP, ME_IP, 2, &rep);
     let out = s.input(&build_eth(ME_MAC, GW_MAC, ETHERTYPE_IPV4, &pkt));
     assert!(out.frames.is_empty());
-    assert_eq!(out.event, Some(Event::EchoReply { from: GW_IP, id: 5, seq: 6, len: 5 }));
+    assert_eq!(out.event, Some(Event::EchoReply { from: GW_IP, id: 5, seq: 6, data: b"hello".to_vec() }));
 }
 
 #[test]
@@ -232,4 +235,281 @@ fn arp_cache_is_bounded() {
     }
     assert_eq!(s.arp_lookup([10, 0, 2, 99]), Some([2, 0, 0, 0, 0, 99]));
     assert_eq!(s.arp_lookup([10, 0, 2, 0]), None, "oldest entries are evicted");
+}
+
+// ------------------------------------------------------------------- tcp
+
+const A_IP: Ip4 = [10, 0, 0, 1];
+const B_IP: Ip4 = [10, 0, 0, 2];
+
+/// Two TCP tables joined by a wire that can lose segments.
+struct Wire {
+    a: Tcp,
+    b: Tcp,
+    now: u64,
+    count: usize,
+    drop_every: usize,
+    blackhole: bool,
+}
+
+impl Wire {
+    fn new() -> Wire {
+        Wire { a: Tcp::new(), b: Tcp::new(), now: 1000, count: 0, drop_every: 0, blackhole: false }
+    }
+
+    fn lose(&mut self) -> bool {
+        self.count += 1;
+        self.blackhole || (self.drop_every > 0 && self.count % self.drop_every == 0)
+    }
+
+    /// Advance `ms` of virtual time in 10 ms steps, delivering everything.
+    fn run(&mut self, ms: u64) {
+        for _ in 0..(ms / 10).max(1) {
+            self.now += 10;
+            let mut to_b = self.a.poll(self.now);
+            let mut to_a = self.b.poll(self.now);
+            let mut guard = 0;
+            while !(to_a.is_empty() && to_b.is_empty()) && guard < 200 {
+                guard += 1;
+                let mut from_b = Vec::new();
+                for o in to_b.drain(..) {
+                    if !self.lose() {
+                        from_b.extend(self.b.input(self.now, o.src, o.dst, &o.bytes));
+                    }
+                }
+                let mut from_a = Vec::new();
+                for o in to_a.drain(..) {
+                    if !self.lose() {
+                        from_a.extend(self.a.input(self.now, o.src, o.dst, &o.bytes));
+                    }
+                }
+                to_a = from_b;
+                to_b = from_a;
+            }
+        }
+    }
+}
+
+/// A connected pair: (client id on A, server's accepted id on B, listener id on B).
+fn connected(w: &mut Wire) -> (usize, usize, usize) {
+    let l = w.b.new_sock();
+    w.b.bind(l, 80).unwrap();
+    w.b.listen(l, 4).unwrap();
+    let c = w.a.new_sock();
+    let out = w.a.connect(c, w.now, A_IP, B_IP, 80).unwrap();
+    assert_eq!(out.len(), 1, "one SYN");
+    // deliver the SYN by hand, then let the wire run
+    let mut replies = Vec::new();
+    for o in out {
+        replies.extend(w.b.input(w.now, o.src, o.dst, &o.bytes));
+    }
+    let mut acks = Vec::new();
+    for o in replies {
+        acks.extend(w.a.input(w.now, o.src, o.dst, &o.bytes));
+    }
+    for o in acks {
+        w.b.input(w.now, o.src, o.dst, &o.bytes);
+    }
+    w.run(50);
+    let s = w.b.accept(l).unwrap().expect("a connection to accept");
+    (c, s, l)
+}
+
+fn pattern(n: usize, seed: u8) -> Vec<u8> {
+    (0..n).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)).collect()
+}
+
+/// Move `data` from one side to the other, reading as it arrives.
+fn transfer(w: &mut Wire, from_a: bool, src: usize, dst: usize, data: &[u8]) -> Vec<u8> {
+    let mut sent = 0;
+    let mut got = Vec::new();
+    for _ in 0..20000 {
+        if sent < data.len() {
+            let r = if from_a { w.a.write(src, &data[sent..]) } else { w.b.write(src, &data[sent..]) };
+            sent += r.unwrap();
+        }
+        w.run(10);
+        loop {
+            let r = if from_a { w.b.read(dst, 8192) } else { w.a.read(dst, 8192) };
+            match r {
+                Read::Data(d) => got.extend(d),
+                _ => break,
+            }
+        }
+        if got.len() == data.len() {
+            break;
+        }
+    }
+    got
+}
+
+#[test]
+fn tcp_segment_round_trips_and_checks_its_checksum() {
+    let mut s = Seg { sport: 1234, dport: 80, seq: 7, ack: 9, flags: 0x12, wnd: 1000, mss: Some(1460), data: b"abc".to_vec() };
+    s.flags = 0x18;
+    let b = s.encode(A_IP, B_IP);
+    assert_eq!(Seg::decode(A_IP, B_IP, &b), Some(s));
+    assert!(Seg::decode(A_IP, [9, 9, 9, 9], &b).is_none(), "pseudo-header covers the address");
+    let mut bad = b.clone();
+    bad[24] ^= 1;
+    assert!(Seg::decode(A_IP, B_IP, &bad).is_none());
+}
+
+#[test]
+fn tcp_handshake_and_a_small_exchange() {
+    let mut w = Wire::new();
+    let (c, s, _l) = connected(&mut w);
+    assert_eq!(w.a.info(c).unwrap().state, State::Established);
+    assert_eq!(w.b.info(s).unwrap().state, State::Established);
+    assert_eq!(w.a.write(c, b"GET / HTTP/1.0\r\n\r\n"), Ok(18));
+    w.run(50);
+    assert_eq!(w.b.read(s, 100), Read::Data(b"GET / HTTP/1.0\r\n\r\n".to_vec()));
+    assert_eq!(w.b.read(s, 100), Read::WouldBlock);
+    w.b.write(s, b"HTTP/1.0 200 OK\r\n").unwrap();
+    w.run(50);
+    assert_eq!(w.a.read(c, 100), Read::Data(b"HTTP/1.0 200 OK\r\n".to_vec()));
+}
+
+#[test]
+fn tcp_moves_a_lot_of_data_both_ways() {
+    let mut w = Wire::new();
+    let (c, s, _l) = connected(&mut w);
+    let up = pattern(300_000, 1);
+    let down = pattern(200_000, 2);
+    assert_eq!(transfer(&mut w, true, c, s, &up), up);
+    assert_eq!(transfer(&mut w, false, s, c, &down), down);
+}
+
+#[test]
+fn tcp_survives_a_lossy_wire() {
+    let mut w = Wire::new();
+    let (c, s, _l) = connected(&mut w);
+    w.drop_every = 7;
+    let data = pattern(60_000, 5);
+    assert_eq!(transfer(&mut w, true, c, s, &data), data);
+}
+
+#[test]
+fn tcp_graceful_close_in_both_directions() {
+    let mut w = Wire::new();
+    let (c, s, _l) = connected(&mut w);
+    w.a.write(c, b"bye").unwrap();
+    w.a.shutdown_write(c);
+    w.run(100);
+    assert_eq!(w.b.read(s, 10), Read::Data(b"bye".to_vec()));
+    assert_eq!(w.b.read(s, 10), Read::Eof, "FIN after the data");
+    assert_eq!(w.b.info(s).unwrap().state, State::CloseWait);
+    // B can still talk after A's half-close
+    w.b.write(s, b"ok").unwrap();
+    w.run(50);
+    assert_eq!(w.a.read(c, 10), Read::Data(b"ok".to_vec()));
+    // both sides let go: the slots are freed once TIME_WAIT is over
+    w.b.close(s);
+    w.a.close(c);
+    w.run(3000);
+    assert!(w.a.info(c).is_none() && w.b.info(s).is_none(), "orphans are reaped");
+}
+
+#[test]
+fn tcp_connect_to_a_closed_port_is_refused() {
+    let mut w = Wire::new();
+    let c = w.a.new_sock();
+    let out = w.a.connect(c, w.now, A_IP, B_IP, 9999).unwrap();
+    let mut back = Vec::new();
+    for o in out {
+        back.extend(w.b.input(w.now, o.src, o.dst, &o.bytes));
+    }
+    assert_eq!(back.len(), 1, "a RST");
+    for o in back {
+        w.a.input(w.now, o.src, o.dst, &o.bytes);
+    }
+    let i = w.a.info(c).unwrap();
+    assert_eq!((i.state, i.err), (State::Closed, Some(tcp_core::ECONNREFUSED)));
+}
+
+#[test]
+fn tcp_connect_gives_up_when_nobody_answers() {
+    let mut w = Wire::new();
+    w.blackhole = true;
+    let c = w.a.new_sock();
+    let out = w.a.connect(c, w.now, A_IP, B_IP, 80).unwrap();
+    assert_eq!(out.len(), 1);
+    w.run(120_000);
+    let i = w.a.info(c).unwrap();
+    assert_eq!((i.state, i.err), (State::Closed, Some(tcp_core::ETIMEDOUT)));
+}
+
+#[test]
+fn tcp_reset_reaches_the_peer() {
+    let mut w = Wire::new();
+    let (c, s, _l) = connected(&mut w);
+    w.a.write(c, b"data").unwrap();
+    w.run(50);
+    // B vanishes and comes back without state: A's next segment draws a RST
+    w.b = Tcp::new();
+    w.a.write(c, b"more").unwrap();
+    w.run(1000);
+    let i = w.a.info(c).unwrap();
+    assert_eq!(i.err, Some(tcp_core::ECONNRESET));
+    assert_eq!(w.a.read(c, 10), Read::Err(tcp_core::ECONNRESET));
+    let _ = s;
+}
+
+#[test]
+fn tcp_receive_window_throttles_the_sender() {
+    let mut w = Wire::new();
+    let (c, s, _l) = connected(&mut w);
+    let data = pattern(200_000, 9);
+    // B never reads: A may queue at most SND_CAP, B holds at most RCV_CAP
+    let mut queued = 0;
+    for _ in 0..200 {
+        queued += w.a.write(c, &data[queued.min(data.len())..]).unwrap();
+        w.run(20);
+    }
+    assert!(queued <= tcp_core::SND_CAP + tcp_core::RCV_CAP + tcp_core::MSS);
+    assert!(w.b.info(s).unwrap().unread <= tcp_core::RCV_CAP);
+    // now B drains and the rest flows (the zero-window probe / window update restarts it)
+    let mut got = Vec::new();
+    for _ in 0..4000 {
+        if queued < data.len() {
+            queued += w.a.write(c, &data[queued..]).unwrap();
+        }
+        w.run(20);
+        while let Read::Data(d) = w.b.read(s, 4096) {
+            got.extend(d);
+        }
+        if got.len() == data.len() {
+            break;
+        }
+    }
+    assert_eq!(got, data);
+}
+
+#[test]
+fn tcp_listener_backlog_is_bounded_and_close_resets_the_queue() {
+    let mut w = Wire::new();
+    let l = w.b.new_sock();
+    w.b.bind(l, 80).unwrap();
+    w.b.listen(l, 2).unwrap();
+    let mut clients = Vec::new();
+    for _ in 0..4 {
+        let c = w.a.new_sock();
+        let out = w.a.connect(c, w.now, A_IP, B_IP, 80).unwrap();
+        for o in out {
+            for r in w.b.input(w.now, o.src, o.dst, &o.bytes) {
+                for ack in w.a.input(w.now, r.src, r.dst, &r.bytes) {
+                    w.b.input(w.now, ack.src, ack.dst, &ack.bytes);
+                }
+            }
+        }
+        clients.push(c);
+        w.run(20);
+    }
+    let mut n = 0;
+    while w.b.accept(l).unwrap().is_some() {
+        n += 1;
+    }
+    assert_eq!(n, 2, "backlog 2: the others were not queued");
+    let other = w.b.new_sock();
+    assert_eq!(w.b.bind(other, 80), Err(tcp_core::EADDRINUSE));
 }
