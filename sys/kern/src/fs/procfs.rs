@@ -48,6 +48,7 @@ const MOUNTS: u64 = 7;
 const SELF: u64 = 8;
 const PCI: u64 = 9;
 const ROUTE: u64 = 10;
+const RESOLV: u64 = 11;
 
 /// First inode of a pid's block: `pid_base(pid) + n`, n = 0 the directory,
 /// 1 cmdline, 2 stat, 3 status, 4 exe, 5 cwd, 6 the fd directory,
@@ -200,6 +201,7 @@ fn content(ino: u64) -> Option<String> {
         MOUNTS => mounts_str(),
         PCI => pci_str(),
         ROUTE => crate::net::route_str(),
+        RESOLV => crate::net::resolv_conf_str(),
         _ => return pid_content(ino),
     })
 }
@@ -331,7 +333,7 @@ impl FileSystem for ProcFs {
     fn stat(&mut self, ino: u64) -> FsResult<Stat> {
         match ino {
             ROOT => Ok(stat_of(ROOT, FileType::Dir)),
-            VERSION | UPTIME | MEMINFO | CPUINFO | CMDLINE | MOUNTS | PCI | ROUTE => {
+            VERSION | UPTIME | MEMINFO | CPUINFO | CMDLINE | MOUNTS | PCI | ROUTE | RESOLV => {
                 Ok(stat_of(ino, FileType::Regular))
             }
             SELF => Ok(stat_of(SELF, FileType::Symlink)),
@@ -359,6 +361,7 @@ impl FileSystem for ProcFs {
                 "cpuinfo" => Ok(CPUINFO),
                 "pci" => Ok(PCI),
                 "route" => Ok(ROUTE),
+                "resolv.conf" => Ok(RESOLV),
                 "cmdline" => Ok(CMDLINE),
                 "mounts" => Ok(MOUNTS),
                 "self" => Ok(SELF),
@@ -412,6 +415,7 @@ impl FileSystem for ProcFs {
                 ("cpuinfo", CPUINFO, FileType::Regular),
                 ("pci", PCI, FileType::Regular),
                 ("route", ROUTE, FileType::Regular),
+                ("resolv.conf", RESOLV, FileType::Regular),
                 ("cmdline", CMDLINE, FileType::Regular),
                 ("mounts", MOUNTS, FileType::Regular),
                 ("self", SELF, FileType::Symlink),
