@@ -14,8 +14,8 @@ tests/fstest/target/
 !sys/kern/data/unifont.bin
 __pycache__/
 
-rootfs/usr/share/games/doom/doom1.wad
-pkg/sm64/rom
+usr/rootfs/usr/share/games/doom/doom1.wad
+usr/pkg/sm64/rom
 
 boot/loader/gfx_*.h
 
