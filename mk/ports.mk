@@ -1,0 +1,289 @@
+#- Ports: binutils, gcc, bash, busybox, nano, C++, Xorg
+
+# ---- phase 4.1: the binutils utilities as PrismOS programs --------------------
+# ports/binutils cross-builds ar, ranlib, strip, objdump and nm -- and, since
+# phase 5.1, the native assembler `as` and linker `ld` -- for
+# x86_64-prismos (binutils 2.44, --host=x86_64-prismos, the same triplet
+# the toolchain teaches it) and links each one as the static PIE the
+# kernel's loader expects.  The build runs on the cross binutils itself:
+# AR / RANLIB archive libbfd and friends, the cross strip stages the five,
+# and verify.sh disassembles them through the prefixed objdump / nm /
+# readelf.  The mlibc port checksum is a dependency because the port owns
+# the libc surface the tools need (the glibc option's getopt_long, phase
+# 4.1's addition) -- an edited sysdep rebuilds the library, and this
+# stamp follows.
+#
+#   make binutils   the seven into build/binutils-out, verified, plus the
+#                   inputs of 5.1's proof in build/binutils-out/selfhost
+#   make root       installs them into the image's /usr/bin below, the
+#                   proof's inputs into /usr/share/prismos/selfhost
+
+BINUTILS_PORT_FILES := $(shell find ports/binutils -type f | sort)
+
+binutils: $B/binutils.stamp
+$B/binutils.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(BINUTILS_PORT_FILES)
+	@mkdir -p $(@D)
+	sh ports/binutils/build.sh
+	@touch $@
+
+# ---- phase 5.2: the native gcc ---------------------------------------------------
+# ports/gcc-native cross-builds gcc 14.2.0's compiler proper (cc1, cc1plus,
+# collect2 and the gcc / g++ / cpp drivers) for x86_64-prismos, host = target:
+# the compiler that runs ON PrismOS and produces PrismOS code.  The runtime
+# (libgcc, libstdc++, the crt objects) is not rebuilt: the dev image already
+# embeds the cross-built one where the native driver looks.  Dev image only
+# (the programs weigh tens of MiB): `make root` is untouched.
+#
+#   make gccnative   build/gcc-native-out, verified
+#   make devroot     merges it into the dev tree (devroot.sh)
+#   make devtest     QEMU: gcc / g++ compile, link and run a program on the target
+
+GCCNATIVE_PORT_FILES := $(shell find ports/gcc-native -type f | sort)
+
+gccnative: $B/gcc-native.stamp
+$B/gcc-native.stamp: $B/toolchain/usr/.stamp $B/binutils.stamp $B/cxx.stamp $(GCCNATIVE_PORT_FILES)
+	@mkdir -p $(@D)
+	sh ports/gcc-native/build.sh
+	@touch $@
+
+# ---- phase 4.4: the userspace built with the PrismOS toolchain ----------------
+# ports/userland cross-builds GNU make, coreutils (one binary, symlinked per
+# program), diffutils, findutils and pkg-config for x86_64-prismos, the way
+# ports/binutils does (prism-cc driver, static PIEs under the loader's 4 MiB
+# cap).  Everything installs in /usr/bin, as on Linux; BusyBox is still built
+# whole (`busybox ls` works) but the root rule links an applet only where no
+# GNU program already owns the name.
+#
+#   make userland   build/userland-out, verified
+#   make root       installs them into the image below
+
+USERLAND_PORT_FILES := $(shell find ports/userland -type f | sort)
+
+userland: $B/userland.stamp
+$B/userland.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(USERLAND_PORT_FILES)
+	@mkdir -p $(@D)
+	sh ports/userland/build.sh
+	@touch $@
+
+# ---- the bash port: GNU bash 5.3, the real shell ------------------------------
+# ports/bash cross-builds bash 5.3 for x86_64-prismos -- readline and
+# GNU termcap are part of bash's own tree and are welded in, one static
+# PIE under the kernel's 4 MiB whole-file read.  Bash's start-up found
+# three mlibc gaps (getresuid / getresgid / gethostname), so the port
+# grew them in ports/mlibc rather than patching bash.  The image gets
+# /usr/bin/bash and a /etc/termcap entry generated from ports/nano/
+# prism.src by the host tic's -C mode (bash's bundled termcap reads the
+# termcap database; readline's line editor needs it).  /usr/bin/sh stays
+# BusyBox's ash on purpose: the scripts and the boot tests keep the shell
+# they were written against, and `bash` is there when you want it.
+#
+#   make bash         build/bash-out/{bash,termcap}, verified + smoked
+#   make bashtest     the host-side proof: the cross bash under prism_emu
+#                     against the host's own bash, text for text
+#   make root         installs the shell into /usr/bin and the termcap
+#                     into /etc below
+
+BASH_PORT_FILES := $(shell find ports/bash -type f | sort)
+
+bash: $B/bash.stamp
+$B/bash.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(BASH_PORT_FILES)
+	@mkdir -p $(@D)
+	sh ports/bash/build.sh
+	@touch $@
+
+bashtest: $B/bash.stamp
+	$(PYTHON) tests/bash_test.py $B/bash-out/bash
+
+# ---- phase 3.4: BusyBox and a userspace shell ------------------------------
+# ports/busybox cross-builds busybox 1.37.0 (the committed minimal config:
+# ash + the roadmap's applet list) as one static PIE against the mlibc
+# sysroot -- which this phase turned the linux + bsd options on for
+# (mount(2) / statfs(2) / the mntent family, the tags the `mount` and `df`
+# applets speak through), and taught the seven syscalls the applets found
+# missing (fchdir fsync chmod fchmod wait4 getrusage utimensat, numbers
+# 62..68).  The mlibc port checksum is a dependency like binutils': an
+# edited sysdep rebuilds the library, and this stamp follows.
+#
+#   make busybox      the one binary into build/busybox-out, verified
+#   make root         installs it and the applet symlinks into /usr/bin
+#                     below; init spawns it as the session shell (3.4.5)
+#   make busyboxtest  the emulated proof: every single-process applet run
+#                     under prism_emu against a host busybox of the same
+#                     tarball and config (no QEMU needed)
+
+BUSYBOX_PORT_FILES := $(shell find ports/busybox -type f | sort)
+
+busybox: $B/busybox.stamp
+$B/busybox.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(BUSYBOX_PORT_FILES)
+	@mkdir -p $(@D)
+	sh ports/busybox/build.sh
+	@touch $@
+
+# ---- phase 4.2: nano, a full-screen editor on the console -------------------
+# ports/nano cross-builds GNU nano 9.3 on ncurses 6.6 -- the curses layer
+# is part of the port and ships DYNAMIC: ncurses builds both models
+# (libncursesw.a for the static twin, the DSO libncursesw.so.6 -- SONAME
+# libncursesw.so.6 -- for the image), then nano twice against the port's
+# own sysroot, the dynamic PIE for the image (PT_INTERP /lib/ld.so,
+# DT_NEEDED libc.so + libncursesw.so.6, BIND_NOW) and a static twin that
+# stays out of it (the smoke vehicle prism_emu can run).  Both stripped
+# under the kernel's 4 MiB whole-file read -- plus the TERM=prism
+# terminfo entry, the host tic compiling ports/nano/prism.src (the
+# faithful description of what console/ansi.rs implements, keymap strings
+# included).  The mlibc port checksum is a dependency like the other
+# ports': an edited sysdep (or the UTF-8 charcode patch) rebuilds the
+# library, and this stamp follows.
+#
+#   make nano         build/nano-out/{nano,libncursesw.so.6,terminfo},
+#                     the couple verified + the twin smoked
+#   make root         installs the editor into /usr/bin, the DSO beside
+#                     ld.so and libc.so in /usr/lib, the entry into
+#                     /usr/share/terminfo/p/prism below
+
+NANO_PORT_FILES := $(shell find ports/nano -type f | sort)
+
+# doom's data: the shareware IWAD is not redistributable, so the build
+# does not fetch it -- the user drops one in the tree and the root
+# target copies it into the image at the directory doom's d_iwad.c
+# search starts from (the cwd the port chdir()s to).  A doom1.wad or
+# doom.wad at the repo root is picked up automatically; anything else,
+# spell it on the make line (make DOOM_WAD=/path/to/doom2.wad root).
+# Without one the image still builds and /usr/bin/doom still runs -- it
+# exits with the game's own "no IWAD found" report.
+DOOM_WAD ?= $(firstword $(wildcard doom1.wad DOOM1.WAD doom.wad))
+DOOM_PORT_FILES := $(shell find pkg/doom/src/main.c pkg/doom/prism.toml | sort)
+
+nano: $B/nano.stamp
+$B/nano.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(NANO_PORT_FILES)
+	@mkdir -p $(@D)
+	sh ports/nano/build.sh
+	@touch $@
+
+# ---- phase 4.3: C++ -- libstdc++ with threads, the shared libgcc ---------------
+# ports/libstdcxx is the "gcc pass 2": a second gcc build, after mlibc,
+# that the bootstrap compiler of ports/toolchain could not be -- it has
+# headers to compile against, the posix thread model (mlibc's pthreads,
+# phase 4.2), and the shared libgcc.  It installs libgcc_s.so.1 and
+# libstdc++.so.6 into the toolchain, then builds /usr/bin/cxxtest (iostream,
+# exceptions, std::thread: the roadmap's hello.cpp) as a dynamic PIE and
+# verifies the three: the thread model, the ELF shape, every DT_NEEDED
+# shipped, and the symbol closure -- a gap in libc.so is named at build
+# time, not found at boot.  The triplet patch and the port's own build
+# script are dependencies: an edited patch rebuilds the compiler, and this
+# stamp follows.  Needs the REAL cross toolchain (`sh
+# ports/toolchain/build.sh`) -- not the bootstrap wrappers -- and the
+# toolchain's dynamic half (libc.so).
+#
+#   make cxx         build/cxx-out/{libstdc++.so.6,libgcc_s.so.1,cxxtest},
+#                    verified (the long one: a second gcc build)
+#   make cxxprep     the host-side self-test of ports/libstdcxx/prep.py (no
+#                    toolchain, no network): the anchors of the libstdc++
+#                    configure edits, against fixtures
+#   make root        installs the three into the image: /usr/bin/cxxtest,
+#                    the two libraries beside libc.so in /usr/lib
+
+CXX_PORT_FILES := $(shell find ports/libstdcxx -type f | sort)
+
+cxx: $B/cxx.stamp
+$B/cxx.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(CXX_PORT_FILES) \
+		ports/toolchain/patches/gcc-14.2.0-prismos.patch ports/toolchain/verify.sh
+	@mkdir -p $(@D)
+	sh ports/libstdcxx/build.sh
+	@touch $@
+
+cxxprep:
+	$(PYTHON) -I ports/libstdcxx/prep.py --selftest
+
+# ---- Xorg, step 1: util-macros, xorgproto, xtrans -----------------------------
+# ports/xorg installs the three architecture-independent packages every
+# later X port configures against (xorg-macros.m4, the protocol headers,
+# the transport sources, and their .pc files) into its own sysroot,
+# build/xorg-native/sysroot.  They are built with the host's tools: no
+# target compiler is involved, so this stamp does not depend on the
+# toolchain, and nothing is installed into the image.
+#
+#   make xorg         fetch, install into the sysroot, verify
+
+XORG_PORT_FILES := $(shell find ports/xorg -type f | sort)
+
+xorg: $B/xorg.stamp
+$B/xorg.stamp: $(XORG_PORT_FILES)
+	@mkdir -p $(@D)
+	sh ports/xorg/build.sh
+	@touch $@
+
+# ---- Xorg, step 2: libdrm ----------------------------------------------------
+# ports/libdrm cross-builds libdrm 2.4.124 with meson, core library only (no
+# GPU driver), after a patch that takes its `#ifdef __linux__` branches --
+# the /sys/dev/char node discovery the kernel's sysfs serves -- for
+# __prismos__ too.  The compiler of its cross file is the port's own
+# prism-cc driver (x86_64-prismos-gcc does not link by itself).  It
+# installs into the same sysroot as ports/xorg, build/xorg-native/sysroot,
+# and builds build/libdrm-out/drmtest, the milestone-M3 program; nothing
+# goes into the image.  The libdrm tarball is not fetched through the
+# network if it is already in build/xorg-src.  The mlibc port checksum is
+# a dependency like the other ports': an edited sysdep rebuilds the
+# library, and this stamp follows.
+#
+#   make libdrm       fetch + patch, meson setup / build / install,
+#                     verify, build drmtest
+#   LIBDRM_LIBRARY=both make libdrm   also builds libdrm.so.2.124.0
+
+LIBDRM_PORT_FILES := $(shell find ports/libdrm -type f | sort)
+
+libdrm: $B/libdrm.stamp
+$B/libdrm.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(LIBDRM_PORT_FILES)
+	@mkdir -p $(@D)
+	sh ports/libdrm/build.sh
+	@touch $@
+
+# ---- Xorg, step 3: pixman ----------------------------------------------------
+# ports/pixman cross-builds pixman 0.44.2 with meson (no patch needed on
+# x86), through the same prism-cc driver as libdrm.  It installs into the
+# same sysroot as ports/xorg, build/xorg-native/sysroot, and builds
+# build/pixman-out/pixmantest; nothing goes into the image.  The tarball is
+# not fetched through the network if it is already in build/xorg-src.
+#
+#   make pixman       fetch, meson setup / build / install, verify,
+#                     build pixmantest
+#   PIXMAN_LIBRARY=both make pixman   also builds libpixman-1.so
+#   PIXMAN_SIMD=off make pixman       no mmx / sse2 / ssse3
+
+PIXMAN_PORT_FILES := $(shell find ports/pixman -type f | sort) ports/libdrm/prism-cc
+
+pixman: $B/pixman.stamp
+$B/pixman.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(PIXMAN_PORT_FILES)
+	@mkdir -p $(@D)
+	sh ports/pixman/build.sh
+	@touch $@
+
+# The applets the image carries as /usr/bin symlinks to busybox: the
+# roadmap's own list (3.4.1's ash ls cat echo mkdir rm cp mv + 3.4.4's ps
+# mount df grep sed awk tar vi) plus the small utilities a session leans
+# on -- `time` among them: its report is the wait4 / rusage pair's proof,
+# the new syscall 66 answering with the child's own user / system ticks.
+# `sh` is in the list on purpose: busybox's ash owns the name now, what
+# every #!/bin/sh and every PATH walk means on this system.
+# Then every other applet the config enables (ports/busybox/*.config: all
+# that need no syscall or device PrismOS lacks) -- keep the two in step.
+BUSYBOX_APPLETS := sh ash ls cat echo printf test [ mkdir rmdir rm cp mv ln \
+                   touch chmod readlink pwd true false env sleep uname wc \
+                   head tail id whoami basename dirname time ps mount \
+                   umount df grep sed awk tar vi loadkmap dumpkmap kbd_mode showkey hostname \
+                   clear setsid cttyhack find chown chgrp login su adduser addgroup sync \
+                   date which reboot poweroff kill tree \
+                   [[ add-shell ar arch ascii base32 base64 bbconfig bunzip2 bzcat bzip2 \
+                   cal chpasswd chvt cksum cmp comm cpio crc32 cryptpw cut dd deallocvt \
+                   delgroup deluser diff dos2unix dpkg dpkg-deb du ed egrep envdir envuidgid \
+                   expand expr factor fgconsole fgrep fold fsync getopt groups gunzip \
+                   gzip halt hd hexdump hexedit hostid hush install ipcalc killall \
+                   killall5 less link logname lzcat lzma lzop lzopcat makemime man md5sum \
+                   mesg mkpasswd mktemp modinfo more mountpoint nl nohup od \
+                   openvt passwd paste patch pgrep pidof pipe_progress pkill printenv pstree \
+                   pwdx realpath reformime remove-shell reset resize rev rpm rpm2cpio \
+                   run-parts scriptreplay seq setuidgid sha1sum sha256sum sha3sum \
+                   sha512sum shred shuf sort split start-stop-daemon stat strings stty \
+                   sulogin sum tac tee timeout tr ts tsort tty ttysize uncompress \
+                   unexpand uniq unix2dos unlink unlzma unlzop unxz unzip usleep uudecode \
+                   uuencode watch xargs xxd xz xzcat yes zcat
+

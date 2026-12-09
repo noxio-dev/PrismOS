@@ -1,0 +1,247 @@
+#- Disk images (ESP, ext4 root, dev, data, ISO)
+
+# ---- P1 (ESP) and P3 (ext4 root) trees -------------------------------------------
+
+# P1: minimal FAT ESP - only the UEFI stub the firmware launches.
+esp: $B/esp.stamp
+$B/esp.stamp: $B/loader.efi
+	rm -rf $B/esp
+	mkdir -p $B/esp/EFI/BOOT
+	cp $B/loader.efi $B/esp/EFI/BOOT/BOOTX64.EFI
+	touch $@
+
+# P3: ext4 root, read by the loader (boot tree) and the kernel (root fs).
+root: $B/root.stamp
+# The root tree is usr-merged (phase 3.3): the binaries live in /usr/bin
+# -- the packages (tools/prism.py installs them, stripped from
+# build/pkg-out, at each manifest's [install] path) plus the dynamic
+# proof hello-dyn and the not-an-ELF sample -- and the shared half in
+# /usr/lib: ld.so (the interpreter the kernel's PT_INTERP handling loads
+# at USER_INTERP_BASE) and libc.so (the library ld.so maps with file
+# mmap).  The root carries the four /usr-merge symlinks -- bin and sbin
+# -> usr/bin, lib and lib64 -> usr/lib -- and the kernel's path walk
+# follows symlinks end to end, so the /bin/<prog> of `exec` and the
+# /lib/ld.so of PT_INTERP change nothing but their spelling.  /tmp is
+# here as well: the tmpfs the kernel mounts on it at boot needs an
+# existing directory (1777, the classic /tmp).  Stripped: the kernel
+# reads whole files (MAX_ELF_FILE is 4 MiB) and the debug sections buy
+# it nothing.
+ROOTFS_FILES := $(shell find rootfs -type f | sort)
+# The root state records the WAD spell-out: a 1995-vintage IWAD (the
+# zip carries its own date) reads older than this stamp, so a first
+# `make DOOM_WAD=...` would otherwise look up to date without ever
+# copying.  The file holds the last value; a change re-runs the root.
+$B/root.wad: FORCE
+	@echo '$(DOOM_WAD)' > $@.new; cmp -s $@.new $@ || mv $@.new $@; rm -f $@.new
+.PHONY: FORCE
+FORCE:
+
+$B/root.stamp: $B/kernel $(wildcard boot/lua/*.lua) $(wildcard boot/conf/*) \
+	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp $B/cxx.stamp $B/userland.stamp $B/bash.stamp $B/gcc-native.stamp \
+	$(DOOM_WAD) $B/root.wad $(ROOTFS_FILES)
+	rm -rf $B/root
+	mkdir -p $B/root/boot/lua $B/root/boot/defaults $B/root/boot/kernel \
+                 $B/root/dev $B/root/etc $B/root/proc $B/root/sys $B/root/tmp \
+                 $B/root/usr/bin $B/root/usr/lib
+	chmod 1777 $B/root/tmp
+	# The hand-edited files live in rootfs/ and are copied verbatim, before
+	# the packages land on top: /etc/passwd + group (the identity lookups a
+	# libc's getpwnam serves, root only), the motd, the profile a login ash
+	# reads (the PATH walks the usr-merge first, the prompt is the session's
+	# own spelling), /etc/rc (the start-up script init runs) and the notelf
+	# sample.  /proc is created above: the procfs the kernel mounts on it
+	# needs the directory.  rootfs/README.md documents the directory and
+	# stays out of the image.
+	cp -a rootfs/. $B/root/
+	rm -f $B/root/README.md
+	cp boot/lua/*.lua $B/root/boot/lua/
+	cp boot/conf/defaults-loader.conf $B/root/boot/defaults/loader.conf
+	cp boot/conf/loader.conf $B/root/boot/loader.conf
+	cp $B/kernel $B/root/boot/kernel/kernel
+	$(PYTHON) tools/prism.py install --all --dest $B/root
+	cp $(HELLO_DYN) $B/root/usr/bin/hello-dyn
+	# dlopen proof: the host program and the plug-in it loads by path
+	# (/usr/lib is where the rtld's default search path looks, too).
+	cp $(DLTEST) $B/root/usr/bin/dltest
+	cp $(DLPLUG_SO) $B/root/usr/lib/libdlplug.so
+	# Phase 4.1: the binutils utilities, cross-built for x86_64-prismos --
+	# the first tools the target itself owns, the seed of phase 5's
+	# self-hosting.  Phase 5.1 adds `as` and `ld`: with them the target
+	# assembles and links a program itself (tests/selfhost_test.py).
+	# Stripped already: the cross strip did it at staging.
+	cp $B/binutils-out/ar $B/binutils-out/ranlib $B/binutils-out/nm \
+	   $B/binutils-out/objdump $B/binutils-out/strip \
+	   $B/binutils-out/as $B/binutils-out/ld $B/root/usr/bin/
+	# Phase 5.1: the proof's inputs (an assembly source, a libc-linked object)
+	mkdir -p $B/root/usr/share/prismos/selfhost
+	cp $B/binutils-out/selfhost/* $B/root/usr/share/prismos/selfhost/
+	# Phase 4.4: the build tools, straight into /usr/bin like on Linux: make,
+	# pkg-config, the GNU diffutils / findutils, and coreutils as one binary
+	# + a symlink per program.  They land BEFORE the busybox links below,
+	# which skip every name already taken.
+	cp $B/userland-out/make $B/userland-out/pkg-config $B/root/usr/bin/
+	cp $B/userland-out/gnu/* $B/root/usr/bin/
+	for a in $$(cat $B/userland-out/coreutils.list); do \
+		ln -sf coreutils $B/root/usr/bin/$$a; \
+	done
+	# Phase 3.4: busybox, one static PIE, and the applets as symlinks --
+	# `sh` among them, the name ash owns now (pkg/sh stays as the
+	# /usr/bin/minish test rig).  argv[0] is the whole dispatch: a
+	# symlink called `ls` runs ls, one called `sh` runs ash.
+	cp $B/busybox-out/busybox $B/root/usr/bin/busybox
+	for a in $(BUSYBOX_APPLETS); do \
+		[ -e $B/root/usr/bin/$$a ] || ln -s busybox $B/root/usr/bin/$$a; \
+	done
+	# Phase 4.2: nano on ncurses, the image's full-screen editor -- a
+	# dynamic PIE: the curses layer travels with it as /usr/lib/
+	# libncursesw.so.6, the image's first own DSO beside ld.so and
+	# libc.so (the rtld's default paths look there), its file name
+	# exactly the SONAME its DT_NEEDED record says.  The terminfo entry
+	# (TERM=prism) travels beside it: ncurses looks the console up in
+	# /usr/share/terminfo/<letter>/<name>.
+	# Phase 4.3: C++.  cxxtest is a dynamic PIE needing three DSOs, all
+	# in /usr/lib where the rtld's default paths look -- each file named
+	# exactly the SONAME its DT_NEEDED record says: libstdc++.so.6 (the
+	# C++ runtime, threads included), libgcc_s.so.1 (the ONE unwinder,
+	# shared by the program and libstdc++ so exceptions cross them) and
+	# libc.so beside them already.
+	cp $B/cxx-out/cxxtest $B/root/usr/bin/cxxtest
+	cp $B/cxx-out/libstdc++.so.6 $B/cxx-out/libgcc_s.so.1 $B/cxx-out/libm.so $B/root/usr/lib/
+	cp $B/nano-out/nano $B/root/usr/bin/nano
+	cp $B/nano-out/libncursesw.so.6 $B/root/usr/lib/libncursesw.so.6
+	mkdir -p $B/root/usr/share/terminfo/p
+	cp $B/nano-out/terminfo/p/prism $B/root/usr/share/terminfo/p/prism
+	# The bash port: the real shell in /usr/bin/bash (the login shell
+	# stays ash, /usr/bin/sh), and the termcap database its bundled
+	# readline / termcap link reads for the prism console.
+	cp $B/bash-out/bash $B/root/usr/bin/bash
+	cp $B/bash-out/termcap $B/root/etc/termcap
+
+	# Phase 5.2: native GCC compiler, drivers, libraries and headers.
+	mkdir -p $B/root/usr
+	cp -a $B/gcc-native-out/usr/. $B/root/usr/
+
+	# doom: the game lands in /usr/bin through pkg/doom's manifest; its
+	# data does not ride in the package -- the shareware IWAD is the
+	# user's to supply (see DOOM_WAD above).  The port chdir()s to the
+	# directory the copy lands in, which is where d_iwad.c's search
+	# starts, and where the game's own saves land beside it.
+	mkdir -p $B/root/usr/share/games/doom
+	if [ -n "$(DOOM_WAD)" ]; then \
+		cp "$(DOOM_WAD)" $B/root/usr/share/games/doom/doom1.wad; \
+		echo "  doom   $(DOOM_WAD) -> /usr/share/games/doom/doom1.wad"; \
+	else \
+		echo "  doom   no IWAD in the tree: /usr/bin/doom runs without data"; \
+		echo "         (drop doom1.wad here, or make DOOM_WAD=... root)"; \
+	fi
+	chmod 755 $B/root/usr/bin/* $B/root/usr/lib/libncursesw.so.6
+	$(TOOLCHAIN)/bin/x86_64-prismos-strip --strip-all \
+		-o $B/root/usr/lib/ld.so $(SYSROOT)/usr/lib/ld.so
+	$(TOOLCHAIN)/bin/x86_64-prismos-strip --strip-all \
+		-o $B/root/usr/lib/libc.so $(SYSROOT)/usr/lib/libc.so
+	chmod 755 $B/root/usr/lib/ld.so $B/root/usr/lib/libc.so
+	ln -s usr/bin $B/root/bin
+	ln -s usr/sbin $B/root/sbin
+	ln -s usr/lib $B/root/lib
+	ln -s usr/lib $B/root/lib64
+	touch $@
+
+$B/$(NAME).img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root.stamp tools/mkimage.py include/prism.inc
+	$(PYTHON) tools/mkimage.py --boot0 $B/boot0.bin --boot1 $B/boot1.bin \
+                --loader $B/loader.bin --esp-dir $B/esp --root-dir $B/root -o $@
+
+# ---- phase 4.5: the "dev" image -- the sysroot embedded in the boot image -------
+# The normal image carries programs; the dev image also carries what builds
+# them: mlibc's headers in /usr/include, libstdc++'s in /usr/include/c++, the
+# static libc + the crt sandwich in /usr/lib, libgcc and crtbegin/crtend in
+# /usr/lib/gcc/x86_64-prismos/<ver>, so that on the target the sysroot is
+# simply "/" -- what a native gcc (phase 5.2) is configured with.  It is a
+# separate image on purpose: the sysroot is tens of MiB the everyday image
+# does not need, and its root partition is DEV_ROOT_SIZE instead of 96.
+#
+#   make devroot   build/root-dev, the root tree plus the sysroot (verified)
+#   make dev       build/prismos-dev.img, boot it with `make run-dev`
+#   make devtest   QEMU: the embedded sysroot is there and complete
+
+DEV_ROOT_SIZE ?= 512
+DEVROOT_SCRIPT := ports/toolchain/devroot.sh
+
+devroot: $B/root-dev.stamp
+$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $(DEVROOT_SCRIPT)
+	sh $(DEVROOT_SCRIPT) $(abspath $(TOOLCHAIN)) $(abspath $B/root) $(abspath $B/root-dev) $(abspath $B/gcc-native-out)
+	touch $@
+
+dev: $B/$(NAME)-dev.img
+$B/$(NAME)-dev.img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root-dev.stamp tools/mkimage.py include/prism.inc
+	$(PYTHON) tools/mkimage.py --boot0 $B/boot0.bin --boot1 $B/boot1.bin \
+	        --loader $B/loader.bin --esp-dir $B/esp --root-dir $B/root-dev \
+	        --root-size $(DEV_ROOT_SIZE) -o $@
+
+run-dev: $B/$(NAME)-dev.img $(DATA_IMG)
+	$(QEMU) $(QEMUFLAGS) $(QEMU_DISPLAY_FLAGS) $(call qemu_boot_drive,$<) -serial stdio
+
+run-dev-kvm: $B/$(NAME)-dev.img $(DATA_IMG)
+	$(QEMU) $(QEMUFLAGS) $(QEMU_DISPLAY_FLAGS) -enable-kvm $(call qemu_boot_drive,$<) -serial stdio
+	
+devtest: $B/$(NAME)-dev.img
+	$(PYTHON) -u tests/dev_test.py $< "$(QEMU)"
+
+.PHONY: run-dev devtest
+
+# ---- ext4 data disk (AHCI port 1) -----------------------------------------------
+# Created once and kept between runs (so what you write in the shell survives);
+# `make clean` or `rm build/data.img` starts over.  The kernel root is P3 of
+# the boot disk; this one is mounted from the shell (mount disk1 /mnt).
+
+data: $(DATA_IMG)
+$(DATA_IMG):
+	@mkdir -p $(@D) $(@D)/datatree
+	printf 'Hello from the PrismOS ext4 data disk.\n' > $(@D)/datatree/hello.txt
+	truncate -s $(DATA_SIZE) $@
+	mke2fs -q -F -t ext4 -L PRISMDATA -d $(@D)/datatree $@
+
+# ---- ISO --------------------------------------------------------------------
+
+iso: build/prismos.iso
+
+build/isoesp.stamp: build/loader.efi build/kernel
+	rm -rf build/iso-esp
+	mkdir -p build/iso-esp/EFI/BOOT \
+		build/iso-esp/boot/lua \
+		build/iso-esp/boot/defaults \
+		build/iso-esp/boot/kernel
+
+	cp build/loader.efi build/iso-esp/EFI/BOOT/BOOTX64.EFI
+	cp boot/lua/*.lua build/iso-esp/boot/lua/
+	cp boot/conf/defaults-loader.conf build/iso-esp/boot/defaults/
+	cp boot/conf/loader.conf build/iso-esp/boot/
+	cp build/kernel build/iso-esp/boot/kernel/
+
+	touch $@
+
+build/esp.img: build/isoesp.stamp
+	rm -f $@
+	truncate -s $(ESPIMG_SIZE) $@
+	$(MKFS_FAT) -n PRISMESP $@
+	$(MCOPY) -s -i $@ build/iso-esp/* ::/
+
+build/prismos.iso: build/esp.img build/root.img build/data.img
+	rm -rf build/iso
+	mkdir -p build/iso
+
+	cp build/esp.img build/iso/esp.img
+	cp build/root.img build/iso/root.img
+	cp build/data.img build/iso/data.img
+
+	$(XORRISO) -as mkisofs -quiet \
+		-V PRISMOS \
+		-J -joliet-long -rational-rock \
+		-e esp.img -no-emul-boot -isohybrid-gpt-basdat \
+		-o $@ build/iso
+
+build/root.img: build/prismos.img
+	mkdir -p build
+	@LOOP=$$(sudo losetup --find --show --partscan $<); \
+	sudo dd if=$${LOOP}p3 of=$@ bs=4M status=progress; \
+	sudo losetup -d $$LOOP
+
