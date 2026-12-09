@@ -3,7 +3,7 @@
 What the kernel now offers for it: AF_INET `SOCK_STREAM` / `SOCK_DGRAM`,
 non-blocking `connect` + `poll` + `getsockopt(SO_ERROR)`, `setsockopt`
 (`TCP_NODELAY`, `SO_KEEPALIVE`, timeouts), `getsockname/getpeername`,
-`/etc/hosts`, `/etc/resolv.conf` (10.0.2.3), `/etc/services`, `/etc/protocols`.
+`/etc/hosts`, `/etc/resolv.conf` (the DHCP lease's DNS, via `/proc/resolv.conf`), `/etc/services`, `/etc/protocols`.
 No IPv6, no `socketpair` over INET, no raw sockets, no TLS library.
 
 ## Recipe (same shape as ports/nano/build.sh: prism-cc, static first)
