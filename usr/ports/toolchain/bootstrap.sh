@@ -14,7 +14,7 @@
 # verification used (meson 1.12, gcc 14), because mlibc isolates its own
 # includes (-nostdinc for the C++ sources, -ffreestanding, its internal
 # include dirs first) and the cross file is what makes the build *PrismOS*
-# rather than the host system.  ports/toolchain/build.sh replaces the
+# rather than the host system.  usr/ports/toolchain/build.sh replaces the
 # wrappers with the real binutils + GCC cross tools under the same names,
 # then rebuilds this very pipeline; nothing else changes.
 #
@@ -25,7 +25,7 @@
 #   stage headers   mlibc's headers, installed into the sysroot
 #   stage library   mlibc proper: libc.a + the four crt objects, static,
 #                   the whole ansi + posix surface the kernel serves
-#   stage hello     the step-3 proof (ports/toolchain/hello.c), kept as the
+#   stage hello     the step-3 proof (usr/ports/toolchain/hello.c), kept as the
 #                   regression it was
 #   stage verify    the proof under verify.sh's checks, statically
 #
@@ -34,9 +34,9 @@
 # toolchain and the library they build against.
 #
 # Usage:
-#   sh ports/toolchain/bootstrap.sh                 # all stages, in order
-#   sh ports/toolchain/bootstrap.sh stage <name>    # one stage
-#   sh ports/toolchain/bootstrap.sh list            # the stage names
+#   sh usr/ports/toolchain/bootstrap.sh                 # all stages, in order
+#   sh usr/ports/toolchain/bootstrap.sh stage <name>    # one stage
+#   sh usr/ports/toolchain/bootstrap.sh list            # the stage names
 #
 # Environment / flags:
 #   --mlibc <dir>   prepared mlibc checkout (default build/mlibc)
@@ -52,7 +52,7 @@
 #   build/usr/hello-mlibc/hello                    the step-3 proof, a static PIE
 set -e
 
-REPO=$(cd "$(dirname "$0")/../.." && pwd)
+REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 PREFIX=$REPO/build/toolchain/usr
 SYSROOT=$PREFIX/x86_64-prismos
 MLIBC=$REPO/build/mlibc
@@ -65,14 +65,14 @@ STAGE=all
 # sysroot beside mlibc's own headers, the way a real cross toolchain ships
 # kernel headers -- what mlibc's glibc-option <sys/ioctl.h> (with the linux
 # option on) and every <linux/*.h> an app includes resolve against.
-# ports/mlibc/linux-headers/PROVENANCE.txt says what it is and why it is
+# usr/ports/mlibc/linux-headers/PROVENANCE.txt says what it is and why it is
 # exactly this small.
 install_uapi() {
         mkdir -p "$SYSROOT/usr/include"
-        cp -r "$REPO/ports/mlibc/linux-headers/linux" "$SYSROOT/usr/include/"
-        cp -r "$REPO/ports/mlibc/linux-headers/asm" "$SYSROOT/usr/include/"
-        cp -r "$REPO/ports/mlibc/linux-headers/asm-generic" "$SYSROOT/usr/include/"
-        cp -r "$REPO/ports/mlibc/linux-headers/drm" "$SYSROOT/usr/include/"
+        cp -r "$REPO/usr/ports/mlibc/linux-headers/linux" "$SYSROOT/usr/include/"
+        cp -r "$REPO/usr/ports/mlibc/linux-headers/asm" "$SYSROOT/usr/include/"
+        cp -r "$REPO/usr/ports/mlibc/linux-headers/asm-generic" "$SYSROOT/usr/include/"
+        cp -r "$REPO/usr/ports/mlibc/linux-headers/drm" "$SYSROOT/usr/include/"
 }
 
 while [ $# -gt 0 ]; do
@@ -123,7 +123,7 @@ do_wrappers() {
                         && continue
                 cat > "$dst" <<EOF
 #!/bin/sh
-# bootstrap wrapper -- phase 3.2, step 3 (ports/toolchain/bootstrap.sh)
+# bootstrap wrapper -- phase 3.2, step 3 (usr/ports/toolchain/bootstrap.sh)
 # Pass-through to the host tool; the cross file and the sysroot are what make
 # the build PrismOS.  build.sh's real x86_64-prismos tools replace this file.
 exec $tool "\$@"
@@ -143,7 +143,7 @@ do_mlibc() {
         fi
         (cd "$MLIBC"
          git checkout -q "$MLIBC_REF"
-         PATCH="$REPO/ports/mlibc/mlibc-prismos.patch"
+         PATCH="$REPO/usr/ports/mlibc/mlibc-prismos.patch"
          # A patch git cannot even read ("corrupt patch": most often an editor
          # that dropped the final newline) would otherwise look like an older
          # revision and have its files restored for nothing.
@@ -167,7 +167,7 @@ do_mlibc() {
                 say mlibc "registration patch applied"
          fi
          rm -rf sysdeps/prismos
-         cp -r "$REPO/ports/mlibc/sysdeps/prismos" sysdeps/
+         cp -r "$REPO/usr/ports/mlibc/sysdeps/prismos" sysdeps/
          say mlibc "sysdeps/prismos in place")
 }
 
@@ -180,10 +180,10 @@ do_headers() {
         rm -rf "$REPO/build/mlibc-headers"
         say headers "meson setup (headers_only)"
         meson setup "$REPO/build/mlibc-headers" "$MLIBC" \
-                --cross-file "$REPO/ports/toolchain/cross.txt" \
+                --cross-file "$REPO/usr/ports/toolchain/cross.txt" \
                 --prefix=/usr \
                 -Dheaders_only=true -Ddefault_library=static -Dbuild_tests=false \
-                -Dlinux_kernel_headers="$REPO/ports/mlibc/linux-headers" \
+                -Dlinux_kernel_headers="$REPO/usr/ports/mlibc/linux-headers" \
                 >/dev/null
         ninja -C "$REPO/build/mlibc-headers"
         meson install -C "$REPO/build/mlibc-headers" --destdir "$SYSROOT" >/dev/null
@@ -200,10 +200,10 @@ do_library() {
         rm -rf "$REPO/build/mlibc-full"
         say library "meson setup (ansi + posix + linux, static)"
         meson setup "$REPO/build/mlibc-full" "$MLIBC" \
-                --cross-file "$REPO/ports/toolchain/cross.txt" \
+                --cross-file "$REPO/usr/ports/toolchain/cross.txt" \
                 --prefix=/usr \
                 -Ddefault_library=static -Dbuild_tests=false \
-                -Dlinux_kernel_headers="$REPO/ports/mlibc/linux-headers" \
+                -Dlinux_kernel_headers="$REPO/usr/ports/mlibc/linux-headers" \
                 >/dev/null
         ninja -C "$REPO/build/mlibc-full" -j "$JOBS"
         meson install -C "$REPO/build/mlibc-full" --destdir "$SYSROOT" >/dev/null
@@ -226,8 +226,8 @@ do_hello() {
         OUTDIR=$REPO/build/usr/hello-mlibc
         mkdir -p "$OUTDIR"
 
-        say hello "compiling ports/toolchain/hello.c"
-        $CC -c "$REPO/ports/toolchain/hello.c" -o "$OUTDIR/hello.o" \
+        say hello "compiling usr/ports/toolchain/hello.c"
+        $CC -c "$REPO/usr/ports/toolchain/hello.c" -o "$OUTDIR/hello.o" \
                 -O2 -Wall -Wextra -ffreestanding -fPIE \
                 -fno-stack-protector -fno-asynchronous-unwind-tables -fno-math-errno \
                 -nostdinc -isystem "$GCCINC" -isystem "$SYSROOT/usr/include"
@@ -267,7 +267,7 @@ do_hello() {
 # the packages' own checks run per package, from tools/prism.py, with the
 # manifest's [verify] diet.
 do_verify() {
-        sh "$REPO/ports/toolchain/verify.sh" "$REPO/build/usr/hello-mlibc/hello" "$SYSROOT"
+        sh "$REPO/usr/ports/toolchain/verify.sh" "$REPO/build/usr/hello-mlibc/hello" "$SYSROOT"
 }
 
 case "$STAGE" in

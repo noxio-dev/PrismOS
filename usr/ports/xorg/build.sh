@@ -54,7 +54,7 @@
 # a generated configure).
 set -e
 
-REPO=$(cd "$(dirname "$0")/../.." && pwd)
+REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 SRC=$REPO/build/xorg-src
 SYSROOT=$REPO/build/xorg-native/sysroot
 JOBS=$(nproc 2>/dev/null || echo 2)

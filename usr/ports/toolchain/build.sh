@@ -45,9 +45,9 @@
 #                 everything else the same sandwich of crt objects.
 #
 # Usage:
-#   sh ports/toolchain/build.sh                # every stage, in order
-#   sh ports/toolchain/build.sh stage <name>   # one stage
-#   sh ports/toolchain/build.sh list
+#   sh usr/ports/toolchain/build.sh                # every stage, in order
+#   sh usr/ports/toolchain/build.sh stage <name>   # one stage
+#   sh usr/ports/toolchain/build.sh list
 #
 # Environment / flags:
 #   --prefix <dir>    toolchain prefix (default build/toolchain/usr)
@@ -63,7 +63,7 @@
 # the bin/x86_64-prismos-* tools and the x86_64-prismos/ sysroot.
 set -e
 
-REPO=$(cd "$(dirname "$0")/../.." && pwd)
+REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 PREFIX=$REPO/build/toolchain/usr
 SRC=$REPO/build/toolchain-src
 SYSROOT=$PREFIX/x86_64-prismos
@@ -78,13 +78,13 @@ MPC_VER=${MPC_VER:-1.3.1}
 STAGE=all
 
 # The Linux UAPI set the port carries (phase 3.4), installed beside
-# mlibc's own headers -- see ports/mlibc/linux-headers/PROVENANCE.txt.
+# mlibc's own headers -- see usr/ports/mlibc/linux-headers/PROVENANCE.txt.
 install_uapi() {
         mkdir -p "$SYSROOT/usr/include"
-        cp -r "$REPO/ports/mlibc/linux-headers/linux" "$SYSROOT/usr/include/"
-        cp -r "$REPO/ports/mlibc/linux-headers/asm" "$SYSROOT/usr/include/"
-        cp -r "$REPO/ports/mlibc/linux-headers/asm-generic" "$SYSROOT/usr/include/"
-        cp -r "$REPO/ports/mlibc/linux-headers/drm" "$SYSROOT/usr/include/"
+        cp -r "$REPO/usr/ports/mlibc/linux-headers/linux" "$SYSROOT/usr/include/"
+        cp -r "$REPO/usr/ports/mlibc/linux-headers/asm" "$SYSROOT/usr/include/"
+        cp -r "$REPO/usr/ports/mlibc/linux-headers/asm-generic" "$SYSROOT/usr/include/"
+        cp -r "$REPO/usr/ports/mlibc/linux-headers/drm" "$SYSROOT/usr/include/"
 }
 
 while [ $# -gt 0 ]; do
@@ -98,7 +98,7 @@ while [ $# -gt 0 ]; do
         esac
 done
 
-PATCHES=$REPO/ports/toolchain/patches
+PATCHES=$REPO/usr/ports/toolchain/patches
 say() { printf '[build/%s] %s\n' "$1" "$2"; }
 
 # fetch_tar file url [url ...] -- the first URL that yields a readable
@@ -123,7 +123,7 @@ fetch_tar() { # file url [url ...]
                         sleep 2
                 done
         done
-        echo "ports/toolchain: $f: the download failed or is not a tarball" >&2
+        echo "usr/ports/toolchain: $f: the download failed or is not a tarball" >&2
         exit 1
 }
 
@@ -236,15 +236,15 @@ do_gcc() {
 # file as bootstrap.sh used -- the names it asks for are now real tools.
 do_mlibc() {
         MLIBC=$REPO/build/mlibc
-        [ -d "$MLIBC" ] || sh "$REPO/ports/toolchain/bootstrap.sh" stage mlibc
+        [ -d "$MLIBC" ] || sh "$REPO/usr/ports/toolchain/bootstrap.sh" stage mlibc
         export PATH="$PREFIX/bin:$PATH"
         rm -rf "$REPO/build/mlibc-cross"
         say mlibc "meson setup against the cross gcc"
         meson setup "$REPO/build/mlibc-cross" "$MLIBC" \
-                --cross-file "$REPO/ports/toolchain/cross.txt" \
+                --cross-file "$REPO/usr/ports/toolchain/cross.txt" \
                 --prefix=/usr \
                 -Ddefault_library=static -Dbuild_tests=false \
-                -Dlinux_kernel_headers="$REPO/ports/mlibc/linux-headers" \
+                -Dlinux_kernel_headers="$REPO/usr/ports/mlibc/linux-headers" \
                 >/dev/null
         ninja -C "$REPO/build/mlibc-cross" -j "$JOBS"
         meson install -C "$REPO/build/mlibc-cross" --destdir "$SYSROOT" >/dev/null
@@ -253,8 +253,8 @@ do_mlibc() {
 }
 
 # ---- stages: hello + verify (bootstrap.sh's, now on the real tools) ----------
-do_hello()  { sh "$REPO/ports/toolchain/bootstrap.sh" stage hello; }
-do_verify() { sh "$REPO/ports/toolchain/bootstrap.sh" stage verify; }
+do_hello()  { sh "$REPO/usr/ports/toolchain/bootstrap.sh" stage hello; }
+do_verify() { sh "$REPO/usr/ports/toolchain/bootstrap.sh" stage verify; }
 
 # ---- stage: dynlib -----------------------------------------------------------
 # The dynamic half of the library (phase 3.2's last step).  A second meson
@@ -271,15 +271,15 @@ do_verify() { sh "$REPO/ports/toolchain/bootstrap.sh" stage verify; }
 # anonymous PROT_NONE mmap first -- the kernel's supervisor-only pages).
 do_dynlib() {
         MLIBC=$REPO/build/mlibc
-        [ -d "$MLIBC" ] || sh "$REPO/ports/toolchain/bootstrap.sh" stage mlibc
+        [ -d "$MLIBC" ] || sh "$REPO/usr/ports/toolchain/bootstrap.sh" stage mlibc
         export PATH="$PREFIX/bin:$PATH"
         rm -rf "$REPO/build/mlibc-shared"
         say dynlib "meson setup against the cross gcc (default_library=both)"
         meson setup "$REPO/build/mlibc-shared" "$MLIBC" \
-                --cross-file "$REPO/ports/toolchain/cross.txt" \
+                --cross-file "$REPO/usr/ports/toolchain/cross.txt" \
                 --prefix=/usr \
                 -Ddefault_library=both -Dbuild_tests=false \
-                -Dlinux_kernel_headers="$REPO/ports/mlibc/linux-headers" \
+                -Dlinux_kernel_headers="$REPO/usr/ports/mlibc/linux-headers" \
                 >/dev/null
         ninja -C "$REPO/build/mlibc-shared" -j "$JOBS"
         meson install -C "$REPO/build/mlibc-shared" --destdir "$SYSROOT" >/dev/null
@@ -304,11 +304,11 @@ do_dyn() {
         # sysdep added after its build into mlibc's missing-sysdep
         # ENOSYS at run time (a nano whose ncurses could not load the
         # terminfo, its access() riding an Access-less libc -- found the
-        # hard way, phase 4.2).  Current when nothing under ports/mlibc
+        # hard way, phase 4.2).  Current when nothing under usr/ports/mlibc
         # is newer than the libc.so this stage produced; the static half
         # is the stamp's business (bootstrap.sh).
         if [ -f "$SYSROOT/usr/lib/libc.so" ] \
-                        && [ -z "$(find "$REPO/ports/mlibc" -newer "$SYSROOT/usr/lib/libc.so" -print -quit)" ]; then
+                        && [ -z "$(find "$REPO/usr/ports/mlibc" -newer "$SYSROOT/usr/lib/libc.so" -print -quit)" ]; then
                 say dyn "dynamic libc current with the port -- keep it"
         else
                 do_dynlib
@@ -320,10 +320,10 @@ do_dyn() {
         mkdir -p "$OUTDIR"
 
         say dyn "compiling pkg/hello/src/hello.c (same flags as the static port)"
-        $CC -c "$REPO/pkg/hello/src/hello.c" -o "$OUTDIR/hello.o" \
+        $CC -c "$REPO/usr/pkg/hello/src/hello.c" -o "$OUTDIR/hello.o" \
                 -O2 -Wall -Wextra -ffreestanding -fPIE \
                 -fno-stack-protector -fno-asynchronous-unwind-tables -fno-math-errno \
-                -nostdinc -isystem "$GCCINC" -isystem "$SYSROOT/usr/include" -I "$REPO/pkg/include"
+                -nostdinc -isystem "$GCCINC" -isystem "$SYSROOT/usr/include" -I "$REPO/usr/pkg/include"
 
         say dyn "linking the dynamic PIE (PT_INTERP /lib/ld.so, DT_NEEDED libc.so, -z now)"
         CRTBEGIN=$($CC -print-file-name=crtbeginS.o)
@@ -358,7 +358,7 @@ do_dyn() {
 # proof, shaped like an Xorg module and the server that loads it:
 #
 #   libdlplug.so   the plug-in: a DSO with no crt and no entry (the recipe
-#                  of ports/nano's -shared answer -- -z norelro because the
+#                  of usr/ports/nano's -shared answer -- -z norelro because the
 #                  rtld ignores PT_GNU_RELRO of a DSO, one protection per
 #                  page because ld.so maps segments with file mmap), linked
 #                  against libc.so, importing a symbol from the host
@@ -381,7 +381,7 @@ do_dl() {
         READELF=$PREFIX/bin/x86_64-prismos-readelf
         GCCINC=$($CC -print-file-name=include)
         LIBGCC=$($CC -print-libgcc-file-name)
-        SRCDIR=$REPO/ports/toolchain/dltest
+        SRCDIR=$REPO/usr/ports/toolchain/dltest
         OUTDIR=$REPO/build/usr/bin-mlibc-dyn
         mkdir -p "$OUTDIR"
         CFLAGS="-O2 -Wall -Wextra -ffreestanding -fno-stack-protector \
@@ -456,7 +456,7 @@ do_dl() {
 # rtld's shape (self-contained ET_DYN, RELATIVE-only relocations) and its
 # syscall diet under disassembly, and libc.so's exports.
 do_dynverify() {
-        sh "$REPO/ports/toolchain/verify.sh" "$REPO/build/usr/bin-mlibc-dyn/hello" "$SYSROOT" dyn
+        sh "$REPO/usr/ports/toolchain/verify.sh" "$REPO/build/usr/bin-mlibc-dyn/hello" "$SYSROOT" dyn
 }
 
 case "$STAGE" in

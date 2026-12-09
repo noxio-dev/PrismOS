@@ -70,7 +70,7 @@
 # generators), curl and tar; the host tic (ncurses-bin) for the termcap.
 set -e
 
-REPO=$(cd "$(dirname "$0")/../.." && pwd)
+REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 PREFIX=$REPO/build/toolchain/usr
 SYSROOT=$PREFIX/x86_64-prismos
 SRC=$REPO/build/toolchain-src
@@ -336,7 +336,7 @@ do_stage() {
                 exit 1
         }
         say stage "the termcap (host tic -C <- ports/nano/prism.src)"
-        tic -C "$REPO/ports/nano/prism.src" > "$OUT/termcap" 2> "$WORK/tic.log" \
+        tic -C "$REPO/usr/ports/nano/prism.src" > "$OUT/termcap" 2> "$WORK/tic.log" \
                 || { cat "$WORK/tic.log"; exit 1; }
         grep -q '^prism|' "$OUT/termcap" \
                 || { echo "ports/bash: the termcap has no prism entry" >&2; exit 1; }
@@ -361,7 +361,7 @@ do_verify() {
         [ -f "$OUT/bash" ] || do_stage
         say verify "the loader contract + symbols (verify.sh custom)"
         PRISM_VERIFY_SYMBOLS="rl_initialize tgetent getresuid getresgid gethostname" \
-        sh "$REPO/ports/toolchain/verify.sh" "$WORK/obj/bash" "$SYSROOT" custom
+        sh "$REPO/usr/ports/toolchain/verify.sh" "$WORK/obj/bash" "$SYSROOT" custom
         say verify "smoke: bash --version under prism_emu"
         cc -O2 -w -o "$WORK/prism_emu" "$REPO/prism_emu.c" > /dev/null 2>&1
         version=$("$WORK/prism_emu" "$OUT/bash" "$OUT/bash" --version 2>/dev/null | head -1)

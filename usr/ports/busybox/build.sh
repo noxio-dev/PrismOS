@@ -55,7 +55,7 @@
 # symlinks are the image's business (the Makefile's root rule).
 set -e
 
-REPO=$(cd "$(dirname "$0")/../.." && pwd)
+REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 PREFIX=$REPO/build/toolchain/usr
 SYSROOT=$PREFIX/x86_64-prismos
 SRC=$REPO/build/toolchain-src
@@ -181,7 +181,7 @@ BASE="-O2 -ffreestanding -fPIE -fno-stack-protector -fno-asynchronous-unwind-tab
 
 compile() {
         exec "$CCRAW" $BASE -nostdinc -isystem "$GCCINC" \
-                -isystem "$SYSROOT/usr/include" -isystem "$REPO/ports/busybox/include" -isystem "$REPO/ports/mlibc/linux-headers" "$@"
+                -isystem "$SYSROOT/usr/include" -isystem "$REPO/usr/ports/busybox/include" -isystem "$REPO/usr/ports/mlibc/linux-headers" "$@"
 }
 
 # ---- the link: the sandwich of tools/prism.py's compile_and_link ----
@@ -235,7 +235,7 @@ link() {
         for f in $srcs; do
                 o=$(mktemp "$(dirname "$0")/prism-cc.XXXXXX")
                 if ! "$CCRAW" $BASE -nostdinc -isystem "$GCCINC" \
-                                -isystem "$SYSROOT/usr/include" -isystem "$REPO/ports/busybox/include" -isystem "$REPO/ports/mlibc/linux-headers" -c "$f" -o "$o"; then
+                                -isystem "$SYSROOT/usr/include" -isystem "$REPO/usr/ports/busybox/include" -isystem "$REPO/usr/ports/mlibc/linux-headers" -c "$f" -o "$o"; then
                         rm -f "$o"
                         exit 1
                 fi
@@ -295,7 +295,7 @@ do_config() {
         [ -d "$SRC/busybox-$BUSYBOX_VER" ] || do_fetch
         [ -x "$WORK/prism-cc" ] || do_cc
         cd "$SRC/busybox-$BUSYBOX_VER"
-        cfg=$REPO/ports/busybox/busybox-$BUSYBOX_VER-prismos.config
+        cfg=$REPO/usr/ports/busybox/busybox-$BUSYBOX_VER-prismos.config
         [ -f "$cfg" ] || {
                 echo "ports/busybox: $cfg missing (the committed config IS the port)" >&2
                 exit 1
@@ -356,7 +356,7 @@ do_verify() {
         say verify "verify.sh busybox (loader contract + syscall diet)"
         PRISM_VERIFY_SYSCALLS="$diet_busybox" \
         PRISM_VERIFY_SYMBOLS="ash_main applet_main" \
-        sh "$REPO/ports/toolchain/verify.sh" \
+        sh "$REPO/usr/ports/toolchain/verify.sh" \
                 "$SRC/busybox-$BUSYBOX_VER/busybox_unstripped" "$SYSROOT" custom
 }
 

@@ -71,7 +71,7 @@ NM=${NM:-nm}
 # checks below parse is produced by binutils either way; without a
 # toolchain the host's own answer.  Explicit READELF / OBJDUMP / NM in the
 # environment still win.
-XBIN=$(cd "$(dirname "$0")/../.." && pwd)/build/toolchain/usr/bin
+XBIN=$(cd "$(dirname "$0")/../../.." && pwd)/build/toolchain/usr/bin
 [ -x "$XBIN/x86_64-prismos-readelf" ] && READELF=$XBIN/x86_64-prismos-readelf
 [ -x "$XBIN/x86_64-prismos-objdump" ] && OBJDUMP=$XBIN/x86_64-prismos-objdump
 [ -x "$XBIN/x86_64-prismos-nm" ] && NM=$XBIN/x86_64-prismos-nm

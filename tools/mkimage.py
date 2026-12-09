@@ -127,7 +127,7 @@ def validate_root(root_dir):
     if not os.path.isdir(root_dir):
         sys.exit("root tree: %s is not a directory" % root_dir)
     if not os.path.isfile(os.path.join(root_dir, "boot", "kernel", "kernel")):
-        sys.exit("root tree: boot/kernel/kernel missing (the loader reads it)")
+        sys.exit("root tree: sys/boot/kernel/kernel missing (the loader reads it)")
     for d in ("usr/bin", "usr/lib", "dev", "etc", "tmp"):
         if not os.path.isdir(os.path.join(root_dir, d)):
             sys.exit("root tree: /%s missing" % d)
@@ -184,7 +184,7 @@ def chown_root(root_dir, img, workdir):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("--inc", default="include/prism.inc")
+    ap.add_argument("--inc", default="sys/include/prism.inc")
     ap.add_argument("--boot0", required=True)
     ap.add_argument("--boot1", required=True)
     ap.add_argument("--loader", required=True, help="64-bit BIOS loader image")

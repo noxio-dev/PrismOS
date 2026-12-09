@@ -62,7 +62,7 @@
 # is used as it is, so the download can be skipped.
 set -e
 
-REPO=$(cd "$(dirname "$0")/../.." && pwd)
+REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 PREFIX=$REPO/build/toolchain/usr
 SYSROOT_T=$PREFIX/x86_64-prismos
 SRC=$REPO/build/xorg-src
@@ -89,7 +89,7 @@ while [ $# -gt 0 ]; do
 done
 
 D=libdrm-$LIBDRM_VER
-PORT=$REPO/ports/libdrm
+PORT=$REPO/usr/ports/libdrm
 CC=$PORT/prism-cc
 say() { printf '[libdrm/%s] %s\n' "$1" "$2"; }
 die() { echo "ports/libdrm: $*" >&2; exit 1; }

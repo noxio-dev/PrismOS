@@ -75,7 +75,7 @@
 # the ncurses DSO, and the DSO's by itself or libc.so.
 set -e
 
-REPO=$(cd "$(dirname "$0")/../.." && pwd)
+REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 PREFIX=$REPO/build/toolchain/usr
 SYSROOT=$PREFIX/x86_64-prismos
 SRC=$REPO/build/nano-src
@@ -102,7 +102,7 @@ while [ $# -gt 0 ]; do
         esac
 done
 
-PATCHES=$REPO/ports/nano/patches
+PATCHES=$REPO/usr/ports/nano/patches
 say() { printf '[nano/%s] %s\n' "$1" "$2"; }
 
 # fetch_tar file url [url ...] -- the first URL that yields a readable
@@ -655,7 +655,7 @@ do_stage() {
         [ -f "$OUT/$soname" ] || { echo "ports/nano: the DSO strip failed" >&2; exit 1; }
         say stage "the terminfo (host tic -> $TERMINFO_FILE)"
         rm -rf "$OUT/terminfo"
-        tic -o "$OUT/terminfo" "$REPO/ports/nano/prism.src" > "$WORK/tic.log" 2>&1 \
+        tic -o "$OUT/terminfo" "$REPO/usr/ports/nano/prism.src" > "$WORK/tic.log" 2>&1 \
                 || { cat "$WORK/tic.log"; exit 1; }
         [ -f "$OUT/terminfo/$TERMINFO_FILE" ] \
                 || { echo "ports/nano: terminfo/$TERMINFO_FILE missing" >&2; exit 1; }
@@ -691,7 +691,7 @@ do_verify() {
         RE=$PREFIX/bin/x86_64-prismos-readelf
         say verify "the static twin: verify.sh custom (loader contract + symbols)"
         PRISM_VERIFY_SYMBOLS="mbstowcs wcrtomb" \
-        sh "$REPO/ports/toolchain/verify.sh" \
+        sh "$REPO/usr/ports/toolchain/verify.sh" \
                 "$WORK/nano-obj-static/src/nano" "$SYSROOT" custom
         say verify "smoke: nano --version under prism_emu (the twin -- the runner is static-PIE only)"
         cc -O2 -Wall -o "$WORK/prism_emu" "$REPO/prism_emu.c" > /dev/null 2>&1
@@ -713,7 +713,7 @@ do_verify() {
         PRISM_VERIFY_DSO="$dsofile" \
         PRISM_VERIFY_DSO_SONAME="$soname" \
         PRISM_VERIFY_DSO_SYMBOLS="initscr endwin tgetent setupterm" \
-        sh "$REPO/ports/toolchain/verify.sh" "$OUT/nano" "$SYSROOT" dyn
+        sh "$REPO/usr/ports/toolchain/verify.sh" "$OUT/nano" "$SYSROOT" dyn
         say verify "symbol closure (the rtld's own promise, checked statically)"
         und_of() { $RE --dyn-syms -W "$1" | awk '$7 == "UND" && $5 != "WEAK" && $8 != "" {print $8}' | sort -u; }
         def_of() { $RE --dyn-syms -W "$1" | awk '$7 != "UND" && $8 != "" {print $8}' | sort -u; }

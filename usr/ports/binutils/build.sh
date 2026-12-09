@@ -65,7 +65,7 @@
 # phase 5.1's proof (an assembly source and a libc-linked object).
 set -e
 
-REPO=$(cd "$(dirname "$0")/../.." && pwd)
+REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 PREFIX=$REPO/build/toolchain/usr
 SYSROOT=$PREFIX/x86_64-prismos
 SRC=$REPO/build/toolchain-src
@@ -89,7 +89,7 @@ BUILD_NAME_LD=ld/ld-new
 # the 64 MiB image span (elf.rs: MAX_IMAGE_SPAN); the stage refuses
 # anything above 16 MiB, far beyond what a stripped binutils tool weighs.
 MAX_STAGED=${MAX_STAGED:-16777216}
-SELFHOST=$REPO/ports/binutils/selfhost
+SELFHOST=$REPO/usr/ports/binutils/selfhost
 STAGE=all
 
 while [ $# -gt 0 ]; do
@@ -103,7 +103,7 @@ while [ $# -gt 0 ]; do
         esac
 done
 
-PATCHES=$REPO/ports/toolchain/patches
+PATCHES=$REPO/usr/ports/toolchain/patches
 say() { printf '[binutils/%s] %s\n' "$1" "$2"; }
 
 # fetch_tar file url [url ...] -- the first URL that yields a readable
@@ -487,7 +487,7 @@ do_verify() {
                 say verify "verify.sh $t (loader contract + syscall diet)"
                 PRISM_VERIFY_SYSCALLS="$diet" \
                 PRISM_VERIFY_SYMBOLS="$syms" \
-                sh "$REPO/ports/toolchain/verify.sh" \
+                sh "$REPO/usr/ports/toolchain/verify.sh" \
                         "$WORK/obj/$(built_name "$t")" "$SYSROOT" custom
         done
         # the proof's staged object is a PrismOS object like any other: the

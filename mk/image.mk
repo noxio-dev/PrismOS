@@ -26,7 +26,7 @@ root: $B/root.stamp
 # existing directory (1777, the classic /tmp).  Stripped: the kernel
 # reads whole files (MAX_ELF_FILE is 4 MiB) and the debug sections buy
 # it nothing.
-ROOTFS_FILES := $(shell find rootfs -type f | sort)
+ROOTFS_FILES := $(shell find usr/rootfs -type f | sort)
 # The root state records the WAD spell-out: a 1995-vintage IWAD (the
 # zip carries its own date) reads older than this stamp, so a first
 # `make DOOM_WAD=...` would otherwise look up to date without ever
@@ -36,7 +36,7 @@ $B/root.wad: FORCE
 .PHONY: FORCE
 FORCE:
 
-$B/root.stamp: $B/kernel $(wildcard boot/lua/*.lua) $(wildcard boot/conf/*) \
+$B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf/*) \
 	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp $B/cxx.stamp $B/userland.stamp $B/bash.stamp $B/gcc-native.stamp \
 	$(DOOM_WAD) $B/root.wad $(ROOTFS_FILES)
 	rm -rf $B/root
@@ -44,19 +44,19 @@ $B/root.stamp: $B/kernel $(wildcard boot/lua/*.lua) $(wildcard boot/conf/*) \
                  $B/root/dev $B/root/etc $B/root/proc $B/root/sys $B/root/tmp \
                  $B/root/usr/bin $B/root/usr/lib
 	chmod 1777 $B/root/tmp
-	# The hand-edited files live in rootfs/ and are copied verbatim, before
+	# The hand-edited files live in usr/rootfs/ and are copied verbatim, before
 	# the packages land on top: /etc/passwd + group (the identity lookups a
 	# libc's getpwnam serves, root only), the motd, the profile a login ash
 	# reads (the PATH walks the usr-merge first, the prompt is the session's
 	# own spelling), /etc/rc (the start-up script init runs) and the notelf
 	# sample.  /proc is created above: the procfs the kernel mounts on it
-	# needs the directory.  rootfs/README.md documents the directory and
+	# needs the directory.  usr/rootfs/README.md documents the directory and
 	# stays out of the image.
-	cp -a rootfs/. $B/root/
+	cp -a usr/rootfs/. $B/root/
 	rm -f $B/root/README.md
-	cp boot/lua/*.lua $B/root/boot/lua/
-	cp boot/conf/defaults-loader.conf $B/root/boot/defaults/loader.conf
-	cp boot/conf/loader.conf $B/root/boot/loader.conf
+	cp sys/boot/lua/*.lua $B/root/boot/lua/
+	cp sys/boot/conf/defaults-loader.conf $B/root/boot/defaults/loader.conf
+	cp sys/boot/conf/loader.conf $B/root/boot/loader.conf
 	cp $B/kernel $B/root/boot/kernel/kernel
 	$(PYTHON) tools/prism.py install --all --dest $B/root
 	cp $(HELLO_DYN) $B/root/usr/bin/hello-dyn
@@ -85,7 +85,7 @@ $B/root.stamp: $B/kernel $(wildcard boot/lua/*.lua) $(wildcard boot/conf/*) \
 		ln -sf coreutils $B/root/usr/bin/$$a; \
 	done
 	# Phase 3.4: busybox, one static PIE, and the applets as symlinks --
-	# `sh` among them, the name ash owns now (pkg/sh stays as the
+	# `sh` among them, the name ash owns now (usr/pkg/sh stays as the
 	# /usr/bin/minish test rig).  argv[0] is the whole dispatch: a
 	# symlink called `ls` runs ls, one called `sh` runs ash.
 	cp $B/busybox-out/busybox $B/root/usr/bin/busybox
@@ -121,7 +121,7 @@ $B/root.stamp: $B/kernel $(wildcard boot/lua/*.lua) $(wildcard boot/conf/*) \
 	mkdir -p $B/root/usr
 	cp -a $B/gcc-native-out/usr/. $B/root/usr/
 
-	# doom: the game lands in /usr/bin through pkg/doom's manifest; its
+	# doom: the game lands in /usr/bin through usr/pkg/doom's manifest; its
 	# data does not ride in the package -- the shareware IWAD is the
 	# user's to supply (see DOOM_WAD above).  The port chdir()s to the
 	# directory the copy lands in, which is where d_iwad.c's search
@@ -146,9 +146,10 @@ $B/root.stamp: $B/kernel $(wildcard boot/lua/*.lua) $(wildcard boot/conf/*) \
 	ln -s usr/lib $B/root/lib64
 	touch $@
 
-$B/$(NAME).img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root.stamp tools/mkimage.py include/prism.inc
+$B/$(NAME).img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root.stamp tools/mkimage.py sys/include/prism.inc
 	$(PYTHON) tools/mkimage.py --boot0 $B/boot0.bin --boot1 $B/boot1.bin \
-                --loader $B/loader.bin --esp-dir $B/esp --root-dir $B/root -o $@
+                --loader $B/loader.bin --esp-dir $B/esp --root-dir $B/root \
+                --root-size $(ROOT_SIZE) -o $@
 
 # ---- phase 4.5: the "dev" image -- the sysroot embedded in the boot image -------
 # The normal image carries programs; the dev image also carries what builds
@@ -164,7 +165,7 @@ $B/$(NAME).img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root.sta
 #   make devtest   QEMU: the embedded sysroot is there and complete
 
 DEV_ROOT_SIZE ?= 512
-DEVROOT_SCRIPT := ports/toolchain/devroot.sh
+DEVROOT_SCRIPT := usr/ports/toolchain/devroot.sh
 
 devroot: $B/root-dev.stamp
 $B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $(DEVROOT_SCRIPT)
@@ -172,7 +173,7 @@ $B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $(DEVROOT_SCRI
 	touch $@
 
 dev: $B/$(NAME)-dev.img
-$B/$(NAME)-dev.img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root-dev.stamp tools/mkimage.py include/prism.inc
+$B/$(NAME)-dev.img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root-dev.stamp tools/mkimage.py sys/include/prism.inc
 	$(PYTHON) tools/mkimage.py --boot0 $B/boot0.bin --boot1 $B/boot1.bin \
 	        --loader $B/loader.bin --esp-dir $B/esp --root-dir $B/root-dev \
 	        --root-size $(DEV_ROOT_SIZE) -o $@
@@ -212,9 +213,9 @@ build/isoesp.stamp: build/loader.efi build/kernel
 		build/iso-esp/boot/kernel
 
 	cp build/loader.efi build/iso-esp/EFI/BOOT/BOOTX64.EFI
-	cp boot/lua/*.lua build/iso-esp/boot/lua/
-	cp boot/conf/defaults-loader.conf build/iso-esp/boot/defaults/
-	cp boot/conf/loader.conf build/iso-esp/boot/
+	cp sys/boot/lua/*.lua build/iso-esp/boot/lua/
+	cp sys/boot/conf/defaults-loader.conf build/iso-esp/boot/defaults/
+	cp sys/boot/conf/loader.conf build/iso-esp/boot/
 	cp build/kernel build/iso-esp/boot/kernel/
 
 	touch $@

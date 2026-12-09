@@ -4,26 +4,26 @@
 """
 mkgfxassets.py - pack the boot picker's assets into C headers.
 
-    tools/mkgfxassets.py                    # everything, into boot/loader
+    tools/mkgfxassets.py                    # everything, into sys/boot/loader
     tools/mkgfxassets.py --only icons       # just gfx_icons.h
     tools/mkgfxassets.py --font Inter-Regular.otf --only font
 
-writes into boot/loader (--out):
+writes into sys/boot/loader (--out):
 
   gfx_font.h    the font, rasterised with FreeType (through Pillow) at a few
                 sizes: 8-bit coverage per glyph, ASCII 32..126, proportional
-                advances.  Inter (SIL OFL 1.1), see boot/assets/README.md.
+                advances.  Inter (SIL OFL 1.1), see sys/boot/assets/README.md.
   gfx_cursor.h  the pointer: the KDE Breeze cursor's left_ptr (an Xcursor
                 file), 24, 32 and 48 px, straight 0xAARRGGBB, with its hot spot.
   gfx_icons.h   the boot disk and the terminal, 128x128, straight 0xAARRGGBB.
 
-Inputs are looked up in boot/assets (disk.png, terminal.png, cursors/left_ptr).
+Inputs are looked up in sys/boot/assets (disk.png, terminal.png, cursors/left_ptr).
 What is not in the repository is downloaded once, checked against a pinned
 SHA-256 and kept in .gfx-cache/: the Inter font (--font to use your own file).
-The cursor is downloaded too when boot/assets/cursors/left_ptr is missing.
+The cursor is downloaded too when sys/boot/assets/cursors/left_ptr is missing.
 
 `make` runs this by itself whenever an image or this script changes, so the
-headers follow the files: just replace boot/assets/disk.png and build.  The
+headers follow the files: just replace sys/boot/assets/disk.png and build.  The
 headers are checked in, so building the loader needs neither Python, Pillow
 nor a network as long as nothing changed.
 """
@@ -220,12 +220,12 @@ def main():
     ap = argparse.ArgumentParser(description="Pack the boot picker's assets into C headers.")
     ap.add_argument("--only", action="append", choices=["font", "cursor", "icons"],
                     help="make only this header (repeatable); default: all three")
-    ap.add_argument("--out", default=os.path.join(ROOT, "boot/loader"), help="output directory")
+    ap.add_argument("--out", default=os.path.join(ROOT, "sys/boot/loader"), help="output directory")
     ap.add_argument("--font", help="Inter-Regular.otf (default: downloaded into the cache)")
-    ap.add_argument("--cursor", default=os.path.join(ROOT, "boot/assets/cursors/left_ptr"),
-                    help="Xcursor file (default: boot/assets/cursors/left_ptr, downloaded if missing)")
-    ap.add_argument("--disk", default=os.path.join(ROOT, "boot/assets/disk.png"))
-    ap.add_argument("--terminal", default=os.path.join(ROOT, "boot/assets/terminal.png"))
+    ap.add_argument("--cursor", default=os.path.join(ROOT, "sys/boot/assets/cursors/left_ptr"),
+                    help="Xcursor file (default: sys/boot/assets/cursors/left_ptr, downloaded if missing)")
+    ap.add_argument("--disk", default=os.path.join(ROOT, "sys/boot/assets/disk.png"))
+    ap.add_argument("--terminal", default=os.path.join(ROOT, "sys/boot/assets/terminal.png"))
     ap.add_argument("--cache", default=os.path.join(ROOT, ".gfx-cache"))
     a = ap.parse_args()
     only = set(a.only or ["font", "cursor", "icons"])
