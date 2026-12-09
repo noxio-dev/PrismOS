@@ -2,7 +2,7 @@
 //
 // Writes the built-in keymaps as BusyBox `loadkmap` files:
 //
-//   rustc --edition 2021 tools/mkkmap.rs -o /tmp/mkkmap && /tmp/mkkmap rootfs/usr/share/keymaps
+//   rustc --edition 2021 tools/mkkmap.rs -o /tmp/mkkmap && /tmp/mkkmap usr/rootfs/usr/share/keymaps
 //
 // -> us.bkmap, fr.bkmap (same format as `loadkeys --bkeymap`).
 

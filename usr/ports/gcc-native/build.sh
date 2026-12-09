@@ -85,7 +85,7 @@
 # which devroot.sh merges into the dev image.
 set -e
 
-REPO=$(cd "$(dirname "$0")/../.." && pwd)
+REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 PREFIX=$REPO/build/toolchain/usr
 SYSROOT=$PREFIX/x86_64-prismos
 SRC=$REPO/build/toolchain-src
@@ -101,7 +101,7 @@ GCC_HOST_CFLAGS=${GCC_HOST_CFLAGS:--O2}
 MAX_STAGED=${MAX_STAGED:-50331648}
 # elf.rs: MAX_IMAGE_SPAN, the window the loader maps a program in.
 MAX_IMAGE_SPAN=${MAX_IMAGE_SPAN:-67108864}
-SELFHOST=$REPO/ports/gcc-native/selfhost
+SELFHOST=$REPO/usr/ports/gcc-native/selfhost
 STAGE=all
 
 while [ $# -gt 0 ]; do
@@ -165,7 +165,7 @@ TARGET_DUMMY=x86_64-prismos/lib
 do_fetch() {
         if [ ! -d "$GCCSRC" ] || [ ! -e "$GCCSRC/gmp" ] || [ ! -e "$GCCSRC/mpfr" ] || [ ! -e "$GCCSRC/mpc" ]; then
                 say fetch "gcc-$GCC_VER and prerequisites: ports/toolchain/build.sh stage fetch"
-                sh "$REPO/ports/toolchain/build.sh" --src "$SRC" stage fetch
+                sh "$REPO/usr/ports/toolchain/build.sh" --src "$SRC" stage fetch
         fi
         [ -f "$GCCSRC/gcc/config/i386/prismos.h" ] \
                 || fail "$GCCSRC is not patched for x86_64-prismos (gcc/config/i386/prismos.h missing)"
@@ -202,7 +202,7 @@ do_prep() {
 do_cc() {
         need_toolchain
         mkdir -p "$WORK"
-        sh "$REPO/ports/binutils/build.sh" --prefix "$PREFIX" --src "$SRC" stage cc
+        sh "$REPO/usr/ports/binutils/build.sh" --prefix "$PREFIX" --src "$SRC" stage cc
         cp "$REPO/build/binutils-native/prism-cc" "$WORK/prism-cc"
         cat > "$WORK/prism-c++" <<'EOF'
 #!/bin/sh
@@ -490,7 +490,7 @@ do_verify() {
                 say verify "verify.sh $t (loader contract + syscall diet)"
                 PRISM_VERIFY_SYSCALLS="$diet" \
                 PRISM_VERIFY_SYMBOLS="main" \
-                sh "$REPO/ports/toolchain/verify.sh" "$WORK/obj/gcc/$t" "$SYSROOT" custom
+                sh "$REPO/usr/ports/toolchain/verify.sh" "$WORK/obj/gcc/$t" "$SYSROOT" custom
         done
         if [ -d "$OUT/usr" ]; then
                 for f in $(find "$OUT/usr" -type f); do

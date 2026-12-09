@@ -5,7 +5,7 @@
 #
 # tools/prism.py -- the PrismOS package tool.
 #
-# A userland program on PrismOS is a *package*: a directory under pkg/ with
+# A userland program on PrismOS is a *package*: a directory under usr/pkg/ with
 # a prism.toml manifest.  prism reads the manifest and does everything the
 # way the kernel's ELF loader (sys/kern/src/user/elf.rs) wants it:
 #
@@ -15,7 +15,7 @@
 #            libc.a / crtendS / crtn, the sandwich a -static-pie driver
 #            assembles, with the segment geometry the loader requires
 #            (-z separate-code -z max-page-size=4096)
-#   verify   ports/toolchain/verify.sh against the built binary: the
+#   verify   usr/ports/toolchain/verify.sh against the built binary: the
 #            loader-contract shape checks, plus the program's own syscall
 #            and symbol diet when the manifest declares one ([verify])
 #   stage    the stripped binary into build/pkg-out/<name> -- the kernel
@@ -24,7 +24,7 @@
 #   install  the staged binary into an image root tree, at [install] path
 #
 # Usage (or, the same through the ./prism shim at the repo root):
-#   python3 tools/prism.py init <name>     scaffold pkg/<name>
+#   python3 tools/prism.py init <name>     scaffold usr/pkg/<name>
 #   python3 tools/prism.py build [name]    build one package, or all of them
 #   python3 tools/prism.py install [name]  install into a root tree
 #   python3 tools/prism.py verify [name]   the contract checks, alone
@@ -52,7 +52,7 @@ STRIP = os.path.join(PREFIX, "bin", "x86_64-prismos-strip")
 VERIFY_SH = os.path.join(REPO, "ports", "toolchain", "verify.sh")
 SHARED_HEADERS = [os.path.join(PKG_DIR, "include", "prism_raw.h")]
 
-# The do_prog discipline of ports/toolchain/bootstrap.sh, verbatim.
+# The do_prog discipline of usr/ports/toolchain/bootstrap.sh, verbatim.
 BASE_CFLAGS = [
     "-O2", "-Wall", "-Wextra", "-ffreestanding", "-fPIE",
     "-fno-stack-protector", "-fno-asynchronous-unwind-tables",
@@ -202,7 +202,7 @@ class App:
         self.syscalls = [str(n) for n in verify.get("syscalls", [])]
         self.symbols = list(verify.get("symbols", []))
 
-        # identity: the directory under pkg/ is the package's name
+        # identity: the directory under usr/pkg/ is the package's name
         dirname = os.path.basename(os.path.normpath(directory))
         if self.name != dirname:
             raise ManifestError("package name %r must match its directory %r"
@@ -451,7 +451,7 @@ def install(app, dest):
 INIT_MAIN_C = """\
 /* %(name)s -- a PrismOS app, started from `prism init`.
  * The C library (mlibc, in the sysroot) for the portable surface; the raw
- * shim (pkg/include/prism_raw.h) for the calls it has no word for. */
+ * shim (usr/pkg/include/prism_raw.h) for the calls it has no word for. */
 #include <stdio.h>
 #include "prism_raw.h"
 
@@ -467,7 +467,7 @@ INIT_TOML = """\
 # in the builtin mode: prism compiles the sources against the mlibc sysroot
 # and links the static PIE the kernel's loader expects, then verify.sh
 # checks the loader contract, then the stripped binary is staged for the
-# image.  See pkg/README.md for every field.
+# image.  See usr/pkg/README.md for every field.
 [package]
 name = "%(name)s"
 version = "0.1.0"
@@ -502,13 +502,13 @@ def cmd_init(args):
         die("package name %r must be lowercase [a-z0-9-]" % name)
     directory = os.path.join(PKG_DIR, name)
     if os.path.exists(directory):
-        die("pkg/%s already exists" % name)
+        die("usr/pkg/%s already exists" % name)
     os.makedirs(os.path.join(directory, "src"))
     with open(os.path.join(directory, "prism.toml"), "w") as f:
         f.write(INIT_TOML % {"name": name})
     with open(os.path.join(directory, "src", "main.c"), "w") as f:
         f.write(INIT_MAIN_C % {"name": name})
-    print("prism: pkg/%s scaffolded -- build it with "
+    print("prism: usr/pkg/%s scaffolded -- build it with "
           "`python3 tools/prism.py build %s`" % (name, name))
     print("prism: `make` picks it up: the image installs /usr/bin/%s" % name)
 
@@ -559,7 +559,7 @@ def cmd_verify(args):
 def cmd_list(_args):
     pkgs = find_apps()
     if not pkgs:
-        print("prism: no packages (pkg/*/prism.toml) -- `prism init <name>`")
+        print("prism: no packages (usr/pkg/*/prism.toml) -- `prism init <name>`")
         return
     width = max(len(a.name) for a in pkgs)
     for a in pkgs:
@@ -600,11 +600,11 @@ def cmd_clean(args):
 USAGE = """\
 usage: python3 tools/prism.py <command> [args]
 
-  init <name>      scaffold a new package under pkg/<name>
+  init <name>      scaffold a new package under usr/pkg/<name>
   build [name]     build one package, or all of them
   install [name]   install built binaries into a root tree (--dest DIR)
   verify [name]    run verify.sh's contract checks alone
-  list             list the packages under pkg/
+  list             list the packages under usr/pkg/
   run              make the image and boot it (--bios, --tcg select the mode)
   clean [name]     remove a package's outputs, or all of them (--all)
 """

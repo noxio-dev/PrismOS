@@ -49,7 +49,7 @@
 # table generator), curl and tar.
 set -e
 
-REPO=$(cd "$(dirname "$0")/../.." && pwd)
+REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 PREFIX=$REPO/build/toolchain/usr
 SYSROOT=$PREFIX/x86_64-prismos
 SRC=$REPO/build/toolchain-src
@@ -588,7 +588,7 @@ do_stage() {
 verify_one() { # file
         PRISM_VERIFY_SYSCALLS="" \
         PRISM_VERIFY_SYMBOLS="write read open close" \
-        sh "$REPO/ports/toolchain/verify.sh" "$1" "$SYSROOT" custom
+        sh "$REPO/usr/ports/toolchain/verify.sh" "$1" "$SYSROOT" custom
 }
 
 do_verify() {

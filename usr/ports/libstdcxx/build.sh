@@ -58,7 +58,7 @@ set -e
 # readelf / ld / gcc answers are parsed below: never in a translated wording
 export LC_ALL=C
 
-REPO=$(cd "$(dirname "$0")/../.." && pwd)
+REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 PREFIX=$REPO/build/toolchain/usr
 SYSROOT=$PREFIX/x86_64-prismos
 TSRC=$REPO/build/toolchain-src
@@ -84,8 +84,8 @@ while [ $# -gt 0 ]; do
         esac
 done
 
-TOOLCHAIN_PORT=$REPO/ports/toolchain
-PORT=$REPO/ports/libstdcxx
+TOOLCHAIN_PORT=$REPO/usr/ports/toolchain
+PORT=$REPO/usr/ports/libstdcxx
 PATCH=$TOOLCHAIN_PORT/patches/gcc-$GCC_VER-prismos.patch
 say() { printf '[libstdcxx/%s] %s\n' "$1" "$2"; }
 fail() { echo "ports/libstdcxx: $*" >&2; exit 1; }

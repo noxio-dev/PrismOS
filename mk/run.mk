@@ -45,7 +45,7 @@ run-iso: build/prismos.iso
 		-serial stdio
 
 clean:
-	rm -rf $B sys/kern/target pkg/*/build
+	rm -rf $B sys/kern/target usr/pkg/*/build
 
 # Host-side tests of the loader's boot-time KMS (no QEMU needed): the policy,
 # EDID and mode-table code run unchanged against a fake firmware (under ASan +
