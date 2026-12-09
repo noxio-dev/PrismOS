@@ -33,7 +33,7 @@ qemu_boot_drive = -drive id=boot,file=$(1),format=raw,if=none -device ide-hd,dri
 # virtio-net on QEMU's user-mode network (guest 10.0.2.15, gateway 10.0.2.2); the
 # kernel driver speaks the legacy interface, hence disable-modern=on.
 QEMU_NET := -netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-modern=on
-QEMUFLAGS ?= -m 256M $(QEMU_AHCI) $(QEMU_DATA) $(QEMU_NET) -smp 2
+QEMUFLAGS ?= -m 2048M $(QEMU_AHCI) $(QEMU_DATA) $(QEMU_NET) -smp 2
 
 # NOSYSCHECK=1 skips the syscall-diet checks (verify.sh's disassembly, the slow
 # part of building the packages and ports):
