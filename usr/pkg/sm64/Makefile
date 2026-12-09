@@ -6,7 +6,7 @@
 # build the host tools and extract the assets from the ROM (host gcc),
 # then compile the game with the x86_64-prismos cross compiler and link
 # the static PIE.  Nothing from the ROM is ever copied outside build/.
-REPO      := $(abspath ../..)
+REPO      := $(abspath ../../..)
 PREFIX    := $(REPO)/build/toolchain/usr
 SYSROOT   := $(PREFIX)/x86_64-prismos
 CC_CROSS  := $(PREFIX)/bin/x86_64-prismos-gcc
@@ -26,10 +26,12 @@ PRISM_LDTAIL  := --start-group $(LIBDIR)/libc.a $(LIBGCC) --end-group $(CRTEND) 
 
 PRISM_CFLAGS := -ffreestanding -fPIE -nostdinc -fno-stack-protector \
   -fno-asynchronous-unwind-tables -fno-math-errno -isystem $(shell $(CC_CROSS) -print-file-name=include 2>/dev/null) \
-  -isystem $(SYSROOT)/usr/include -I $(REPO)/pkg/include -mno-red-zone
+  -isystem $(SYSROOT)/usr/include -I $(REPO)/usr/pkg/include -mno-red-zone
 
 
-# ROM is optional: generate a failure stub when unavailable.
+# ROM is optional: default to rom/baserom.us.z64 (or any *.z64 in rom/),
+# and generate a failure stub when unavailable.
+SM64_ROM ?= $(firstword $(wildcard rom/baserom.us.z64 rom/*.z64 $(REPO)/rom/baserom.us.z64 $(REPO)/rom/*.z64))
 SM64_ROM_VALID := $(if $(and $(SM64_ROM),$(wildcard $(SM64_ROM))),1,0)
 
 .PHONY: all

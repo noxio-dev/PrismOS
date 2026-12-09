@@ -42,14 +42,14 @@ import subprocess
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PKG_DIR = os.path.join(REPO, "pkg")
+PKG_DIR = os.path.join(REPO, "usr", "pkg")
 BUILD_DIR = os.path.join(REPO, "build")
 PREFIX = os.path.join(BUILD_DIR, "toolchain", "usr")
 SYSROOT = os.path.join(PREFIX, "x86_64-prismos")
 CC = os.path.join(PREFIX, "bin", "x86_64-prismos-gcc")
 LD = os.path.join(PREFIX, "bin", "x86_64-prismos-ld")
 STRIP = os.path.join(PREFIX, "bin", "x86_64-prismos-strip")
-VERIFY_SH = os.path.join(REPO, "ports", "toolchain", "verify.sh")
+VERIFY_SH = os.path.join(REPO, "usr", "ports", "toolchain", "verify.sh")
 SHARED_HEADERS = [os.path.join(PKG_DIR, "include", "prism_raw.h")]
 
 # The do_prog discipline of usr/ports/toolchain/bootstrap.sh, verbatim.
