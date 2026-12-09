@@ -27,6 +27,40 @@ fn main() {
     // the tree is a git checkout, 1 otherwise; the date is the build's.
     println!("cargo:rustc-env=PRISMOS_BUILD_NUMBER={}", build_number());
     println!("cargo:rustc-env=PRISMOS_BUILD_DATE={}", rfc2822(ts));
+
+    // Kernel configuration (.config at repo root, or conf/GENERIC fallback).
+    emit_kconfig(&dir);
+}
+
+fn emit_kconfig(manifest_dir: &str) {
+    let root_cfg = std::path::Path::new(manifest_dir).join("../../.config");
+    let generic_cfg = std::path::Path::new(manifest_dir).join("conf/GENERIC");
+    println!("cargo:rerun-if-changed={}", root_cfg.display());
+    println!("cargo:rerun-if-changed={}", generic_cfg.display());
+
+    let cfg_path = if root_cfg.exists() { root_cfg } else { generic_cfg };
+    let Ok(contents) = std::fs::read_to_string(&cfg_path) else {
+        return;
+    };
+
+    for raw in contents.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let key = k.trim();
+            let val = v.trim().trim_matches('"');
+            if let Some(name) = key.strip_prefix("CONFIG_") {
+                let cfg_name = format!("config_{}", name.to_lowercase());
+                println!("cargo:rustc-check-cfg=cfg({cfg_name})");
+                if val == "y" {
+                    println!("cargo:rustc-cfg={cfg_name}");
+                }
+            }
+            println!("cargo:rustc-env={key}={val}");
+        }
+    }
 }
 
 /// Commit count of the checkout (`git rev-list --count HEAD`), or 1 when

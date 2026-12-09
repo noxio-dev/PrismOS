@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# PrismOS Kernel Configuration (Kconfig)
+
+mainmenu "PrismOS Kernel Configuration"
+
+menu "General setup"
+
+config HOSTNAME
+	string "Default hostname"
+	default "prismos"
+	help
+	  Default system hostname reported by uname(2) before userland
+	  sets one.
+
+config HZ
+	int "Timer tick frequency (Hz)"
+	default 100
+	help
+	  Frequency of the kernel scheduler timer interrupt in Hz.
+
+config KALLSYMS
+	bool "Load all symbols for debugging/kallsyms"
+	default y
+	help
+	  Include kernel symbol table for stack traces and panics.
+
+endmenu
+
+menu "Processor type and features"
+
+config SMP
+	bool "Symmetric multi-processing support"
+	default y
+	help
+	  Enable support for multiple CPUs / cores via APIC/SMP.
+
+config MAX_CPUS
+	int "Maximum number of CPUs"
+	default 16
+	depends on SMP
+	help
+	  Maximum number of CPUs supported by the kernel.
+
+endmenu
+
+menu "Filesystems"
+
+config EXT4_FS
+	bool "Ext4 filesystem support"
+	default y
+	help
+	  Enable read/write support for the ext4 root filesystem.
+
+config PROC_FS
+	bool "/proc filesystem support"
+	default y
+	help
+	  Enable procfs virtual filesystem.
+
+config TMPFS
+	bool "Tmpfs virtual memory filesystem support"
+	default y
+	help
+	  Enable in-memory tmpfs filesystem.
+
+endmenu
+
+menu "Networking support"
+
+config NET
+	bool "Networking support"
+	default y
+	help
+	  Enable the kernel networking stack (sockets, IPv4, TCP/UDP).
+
+config VIRTIO_NET
+	bool "Virtio network driver"
+	default y
+	depends on NET
+	help
+	  Enable virtio-net PCI driver (used by QEMU).
+
+endmenu
+
+menu "Graphics, DRM, and Console"
+
+config DRM
+	bool "Direct Rendering Manager (DRM/KMS)"
+	default y
+	help
+	  Enable kernel mode setting and DRM framebuffer support.
+
+config FB_CONSOLE
+	bool "Framebuffer console"
+	default y
+	help
+	  Enable graphical framebuffer text console.
+
+config INPUT_PS2
+	bool "PS/2 keyboard and mouse support"
+	default y
+	help
+	  Enable i8042 PS/2 keyboard and mouse drivers.
+
+endmenu
+
+menu "Kernel hacking and debugging"
+
+config SERIAL_CONSOLE
+	bool "Serial port console (COM1)"
+	default y
+	help
+	  Enable 16550 UART serial console output.
+
+config DEBUG_KERNEL
+	bool "Kernel debugging"
+	default n
+	help
+	  Enable extra kernel debug logging and runtime checks.
+
+config DEBUG_SYSCALLS
+	bool "Trace system calls"
+	default n
+	depends on DEBUG_KERNEL
+	help
+	  Log system call entry/exit to the serial console.
+
+endmenu

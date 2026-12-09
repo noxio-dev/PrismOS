@@ -1,0 +1,17 @@
+# MINIMAL -- Minimal headless PrismOS kernel configuration
+
+CONFIG_HOSTNAME="prismos-min"
+CONFIG_HZ=100
+# CONFIG_KALLSYMS is not set
+# CONFIG_SMP is not set
+CONFIG_EXT4_FS=y
+CONFIG_PROC_FS=y
+CONFIG_TMPFS=y
+# CONFIG_NET is not set
+# CONFIG_VIRTIO_NET is not set
+# CONFIG_DRM is not set
+# CONFIG_FB_CONSOLE is not set
+# CONFIG_INPUT_PS2 is not set
+CONFIG_SERIAL_CONSOLE=y
+# CONFIG_DEBUG_KERNEL is not set
+# CONFIG_DEBUG_SYSCALLS is not set
