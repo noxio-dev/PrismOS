@@ -1,0 +1,36 @@
+# /etc/ssh/sshd_config -- PrismOS defaults (usr/ports/openssh/sshd_config).
+#
+# Public keys only: the image has no /etc/shadow and mlibc has no crypt(3),
+# so the server was built without password authentication.  Put the public
+# keys in ~/.ssh/authorized_keys (700 on the directory, 600 on the file).
+# Host keys are not shipped: generate them once on the target,
+#     ssh-keygen -A
+# (writes /etc/ssh/ssh_host_{rsa,ecdsa,ed25519}_key).  Start the server with
+# its full path -- sshd re-executes itself:  /usr/sbin/sshd
+
+# PrismOS has no IPv6 (docs/ROADMAP.md): listen on IPv4 only.
+AddressFamily inet
+ListenAddress 0.0.0.0
+Port 22
+
+PidFile /var/run/sshd.pid
+
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+PermitRootLogin prohibit-password
+UsePAM no
+
+# No zlib in this build.
+Compression no
+
+# No utmp/wtmp/lastlog files on the image, no pty yet: sessions run commands
+# and sftp/scp; `ssh -t` is answered with "PTY allocation request failed".
+PrintLastLog no
+PrintMotd no
+AllowTcpForwarding yes
+
+Subsystem sftp /usr/libexec/sftp-server
+
+LogLevel INFO

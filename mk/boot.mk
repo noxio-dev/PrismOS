@@ -73,7 +73,7 @@ $B/bios/%.o: %.c
 
 $B/bios/boot/bios/start.o: sys/boot/bios/start.S
 	@mkdir -p $(@D)
-	$(AS) -c -I include -o $@ $<
+	$(AS) -c -I sys/include -o $@ $<
 
 $B/efi/contrib/lua/%.o: contrib/lua/%.c sys/boot/loader/lua_prism.h
 	@mkdir -p $(@D)
@@ -91,12 +91,12 @@ $B/efi/%.o: %.c
 
 $B/boot0.bin: sys/boot/boot0/boot0.S sys/boot/boot0/boot0.ld sys/include/prism.inc
 	@mkdir -p $(@D)
-	$(AS) -c -x assembler-with-cpp -I include -o $B/boot0.o $<
+	$(AS) -c -x assembler-with-cpp -I sys/include -o $B/boot0.o $<
 	$(LD) -m elf_x86_64 -nostdlib -static --no-dynamic-linker -z noexecstack --build-id=none -T sys/boot/boot0/boot0.ld -o $@ $B/boot0.o
 
 $B/boot1.bin: sys/boot/boot1/boot1.S sys/boot/boot1/boot1.ld sys/include/prism.inc
 	@mkdir -p $(@D)
-	$(AS) -c -x assembler-with-cpp -I include -o $B/boot1.o $<
+	$(AS) -c -x assembler-with-cpp -I sys/include -o $B/boot1.o $<
 	$(LD) -m elf_x86_64 -nostdlib -static --no-dynamic-linker -z noexecstack --build-id=none -T sys/boot/boot1/boot1.ld -o $@ $B/boot1.o
 
 $B/loader.bin: $(BIOS_OBJS) sys/boot/bios/loader.ld

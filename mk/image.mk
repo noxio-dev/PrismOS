@@ -33,6 +33,10 @@ ROOTFS_FILES := $(shell find usr/rootfs -type f | sort)
 # copying.  The file holds the last value; a change re-runs the root.
 $B/root.wad: FORCE
 	@echo '$(DOOM_WAD)' > $@.new; cmp -s $@.new $@ || mv $@.new $@; rm -f $@.new
+# The OpenSSH opt-in is recorded the same way: toggling WITH_OPENSSH must
+# re-run the root, not keep whatever the previous run happened to copy.
+$B/root.openssh: FORCE
+	@echo 'WITH_OPENSSH=$(WITH_OPENSSH)' > $@.new; cmp -s $@.new $@ || mv $@.new $@; rm -f $@.new
 .PHONY: FORCE
 FORCE:
 
@@ -134,6 +138,28 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		echo "  doom   no IWAD in the tree: /usr/bin/doom runs without data"; \
 		echo "         (drop doom1.wad here, or make DOOM_WAD=... root)"; \
 	fi
+	# OpenSSH (opt-in, make WITH_OPENSSH=1): the clients in /usr/bin, sshd in
+	# /usr/sbin, its re-exec'd halves and sftp-server in /usr/libexec, the
+	# `sshd` privsep account (uid 74, home /var/empty -- the empty directory
+	# the pre-auth child is chrooted into) and a public-key-only sshd_config.
+	# Appended here, not in usr/rootfs, so the default image and the tests
+	# that read /etc/passwd are untouched.
+	if [ "$(WITH_OPENSSH)" = 1 ]; then \
+		mkdir -p $B/root/usr/sbin $B/root/usr/libexec $B/root/etc/ssh \
+			$B/root/var/empty $B/root/var/run; \
+		chmod 755 $B/root/var/empty; \
+		cp $B/openssh-out/bin/* $B/root/usr/bin/; \
+		cp $B/openssh-out/sbin/* $B/root/usr/sbin/; \
+		cp $B/openssh-out/libexec/* $B/root/usr/libexec/; \
+		chmod 755 $B/root/usr/sbin/sshd \
+			$B/root/usr/libexec/sshd-session \
+			$B/root/usr/libexec/sshd-auth \
+			$B/root/usr/libexec/sftp-server; \
+		cp usr/ports/openssh/sshd_config usr/ports/openssh/ssh_config $B/root/etc/ssh/; \
+		echo 'sshd:x:74:74:sshd privsep:/var/empty:/usr/bin/false' >> $B/root/etc/passwd; \
+		echo 'sshd:x:74:' >> $B/root/etc/group; \
+		echo "  ssh    OpenSSH in /usr/{bin,sbin,libexec}, sshd user 74"; \
+	fi
 	chmod 755 $B/root/usr/bin/* $B/root/usr/lib/libncursesw.so.6
 	$(TOOLCHAIN)/bin/x86_64-prismos-strip --strip-all \
 		-o $B/root/usr/lib/ld.so $(SYSROOT)/usr/lib/ld.so
@@ -145,6 +171,15 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 	ln -s usr/lib $B/root/lib
 	ln -s usr/lib $B/root/lib64
 	touch $@
+
+# OpenSSH is part of the root only when asked for (see its block above).
+$B/root.stamp: $(if $(filter 1,$(WITH_OPENSSH)),$B/openssh.stamp)
+# ... and only an explicit WITH_OPENSSH=... on the command line re-runs the
+# root when the value changes: a plain `make run` keeps the root it booted
+# last time instead of silently dropping (or adding) ssh.
+ifeq ($(origin WITH_OPENSSH),command line)
+$B/root.stamp: $B/root.openssh
+endif
 
 $B/$(NAME).img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root.stamp tools/mkimage.py sys/include/prism.inc
 	$(PYTHON) tools/mkimage.py --boot0 $B/boot0.bin --boot1 $B/boot1.bin \
