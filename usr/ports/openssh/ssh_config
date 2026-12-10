@@ -1,0 +1,10 @@
+# /etc/ssh/ssh_config -- PrismOS client defaults (usr/ports/openssh/ssh_config).
+
+# PrismOS has no IPv6 yet: do not try AAAA addresses first.
+AddressFamily inet
+
+# No zlib in this build.
+Compression no
+
+# Host keys are recorded in ~/.ssh/known_hosts, asked about on first contact.
+StrictHostKeyChecking ask

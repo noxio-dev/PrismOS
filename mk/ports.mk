@@ -287,3 +287,42 @@ BUSYBOX_APPLETS := sh ash ls cat echo printf test [ mkdir rmdir rm cp mv ln \
                    unexpand uniq unix2dos unlink unlzma unlzop unxz unzip usleep uudecode \
                    uuencode watch xargs xxd xz xzcat yes zcat
 
+
+# ---- OpenSSL (libcrypto) and OpenSSH -------------------------------------------
+# usr/ports/openssl cross-builds OpenSSL 3.5 LTS as static archives
+# (libcrypto.a, libssl.a) into build/openssl-out/sysroot; nothing of it ships
+# in the image.  usr/ports/openssh builds OpenSSH 10.6p2 on it: the clients
+# (ssh scp sftp ssh-keygen ssh-keyscan ssh-agent ssh-add) and the server
+# (sshd, sshd-session, sshd-auth, sftp-server) as static PIEs in
+# build/openssh-out/{bin,sbin,libexec}, verified.  Sources are fetched at
+# build time (OpenSSL's tarball by SHA-256, OpenSSH's git tag by commit).
+#
+#   make openssl                  build/openssl-out, verified
+#   make openssh                  build/openssh-out, verified (runs openssl)
+#   make WITH_OPENSSH=1 root      ... and install it in the image: ~30 MB, so
+#                                 it is opt-in -- mind the root partition size
+#   make OPENSSH_NO_CHROOT=1 openssh
+#                                 apply the opt-in patch for a kernel without
+#                                 chroot(2) (see usr/ports/openssh/README.md)
+
+OPENSSL_PORT_FILES := $(shell find usr/ports/openssl -type f | sort)
+OPENSSH_PORT_FILES := $(shell find usr/ports/openssh -type f | sort)
+OPENSSH_NO_CHROOT ?= 0
+WITH_OPENSSH ?= 0
+
+openssl: $B/openssl.stamp
+$B/openssl.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(OPENSSL_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/openssl/build.sh
+	@touch $@
+
+# The patch choice is part of the build's state, like the WAD of the root.
+$B/openssh.opts: FORCE
+	@mkdir -p $(@D); echo 'nochroot=$(OPENSSH_NO_CHROOT)' > $@.new; \
+	cmp -s $@.new $@ || mv $@.new $@; rm -f $@.new
+
+openssh: $B/openssh.stamp
+$B/openssh.stamp: $B/openssl.stamp $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/openssh.opts $(OPENSSH_PORT_FILES)
+	@mkdir -p $(@D)
+	OPENSSH_NO_CHROOT=$(OPENSSH_NO_CHROOT) sh usr/ports/openssh/build.sh
+	@touch $@

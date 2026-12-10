@@ -32,7 +32,7 @@ busyboxtest:
 .PHONY: kmstest
 kmstest:
 	@mkdir -p $(B)
-	$(HOSTCC) -std=gnu11 -Wall -Wextra -g -fsanitize=address,undefined -I include -I sys/boot/loader \
+	$(HOSTCC) -std=gnu11 -Wall -Wextra -g -fsanitize=address,undefined -I sys/include -I sys/boot/loader \
 	    tests/kms_host.c sys/boot/loader/kms_core.c sys/boot/loader/kms.c -o $(B)/kms_host
 	$(B)/kms_host
 	rustc --edition 2021 --test tests/boot_display_host.rs -o $(B)/boot_display_host
@@ -46,7 +46,7 @@ kmstest:
 .PHONY: inputtest
 inputtest:
 	@mkdir -p $(B)
-	$(HOSTCC) -std=gnu11 -Wall -Wextra -g -fsanitize=address,undefined -I include -I sys/boot/loader \
+	$(HOSTCC) -std=gnu11 -Wall -Wextra -g -fsanitize=address,undefined -I sys/include -I sys/boot/loader \
 	    tests/input_host.c -o $(B)/input_host
 	$(B)/input_host
 
@@ -55,7 +55,7 @@ inputtest:
 .PHONY: gfxtest
 gfxtest: $(GFX_HDRS)
 	@mkdir -p $(B)
-	$(HOSTCC) -std=gnu11 -Wall -Wextra -g -fsanitize=address,undefined -I include -I sys/boot/loader \
+	$(HOSTCC) -std=gnu11 -Wall -Wextra -g -fsanitize=address,undefined -I sys/include -I sys/boot/loader \
 	    tests/gfx_host.c -o $(B)/gfx_host
 	$(B)/gfx_host
 
@@ -64,7 +64,7 @@ gfxtest: $(GFX_HDRS)
 .PHONY: pickertest
 pickertest: $(GFX_HDRS)
 	@mkdir -p $(B)
-	$(HOSTCC) -std=gnu11 -Wall -Wextra -g -fsanitize=address,undefined -I include -I sys/boot/loader \
+	$(HOSTCC) -std=gnu11 -Wall -Wextra -g -fsanitize=address,undefined -I sys/include -I sys/boot/loader \
 	    tests/picker_host.c -o $(B)/picker_host
 	$(B)/picker_host
 
