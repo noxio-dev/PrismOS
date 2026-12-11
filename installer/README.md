@@ -278,6 +278,13 @@ the loader finds the ESP by scanning the GPT. `--check` on an older
 USB drive now reports "the ESP is partition P2, not P1" - reinstall
 to get the ESP first.
 
+**Fixed (protective MBR boot flag)**: the protective MBR's 0xEE entry used
+to be flagged active (0x80). The UEFI spec (5.2.3) says 0x00, and EDK2-based
+firmwares older than the 2021 "Ignore PMBR BootIndicator" fix discard the
+whole GPT in that case: no ESP, the USB key is not listed at all in UEFI,
+while BIOS boots fine. Recent OVMF ignores the flag, which is why the QEMU
+tests never caught it. The flag is now 0x00 and `--check` reports 0x80.
+
 In order of statistical probability:
 
 1. **Secure Boot** is active: the PrismOS boot file is **not

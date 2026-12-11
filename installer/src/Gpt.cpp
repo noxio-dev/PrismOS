@@ -90,7 +90,10 @@ std::vector<uint8_t> buildProtectiveMbr(const BootArtifacts& art,
     uint64_t sectors = plan.totalSectors - 1;
     if (sectors > 0xFFFFFFFFull) sectors = 0xFFFFFFFFull;
 
-    mbr[0x1BE] = 0x80;                       /* bootable (as upstream)   */
+    /* Boot indicator MUST be 0x00 (UEFI spec 5.2.3).  Firmwares based on
+     * EDK2 older than the 2021 "Ignore PMBR BootIndicator" fix drop the
+     * whole GPT when the 0xEE entry is active: no ESP, key invisible. */
+    mbr[0x1BE] = 0x00;
     mbr[0x1BF] = 0x00; mbr[0x1C0] = 0x02; mbr[0x1C1] = 0x00;  /* start CHS */
     mbr[0x1C2] = 0xEE;                       /* protective GPT type      */
     mbr[0x1C3] = 0xFF; mbr[0x1C4] = 0xFF; mbr[0x1C5] = 0xFF;  /* end CHS    */
@@ -133,8 +136,8 @@ std::vector<uint8_t> buildGptEntries(const PartitionPlan& plan)
      * OEM BIOSes (Insyde/AMI) only list a GPT disk in the boot menu
      * (F12) if a partition carries it: without it, the key can be
      * "invisible" even though it boots perfectly elsewhere (QEMU/OVMF
-     * for example).  The protective MBR already carries the 0x80 flag
-     * for the same reason. */
+     * for example).  The protective MBR must NOT be flagged
+     * active (UEFI spec); the GPT bit above replaces it (BIOS boots boot0 from LBA 0 regardless). */
     setEntry(0, GUID_ESP, PART_NAME_ESP,
              plan.espStart, plan.espStart + plan.espSectors - 1,
              plan.espGuid, 0x4);
