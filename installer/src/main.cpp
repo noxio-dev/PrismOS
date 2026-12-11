@@ -31,6 +31,21 @@ int main(int argc, char** argv)
 {
     prism::cli::Args args = prism::cli::parseArgs(argc, argv);
 
+    /* Artifacts directory: an explicit --source becomes absolute, and
+     * without one the build directory is looked up by itself (./build,
+     * ../build, next to the executable...).  This MUST happen before the
+     * elevation: pkexec starts the process in root's home, where a
+     * relative path would no longer mean anything. */
+    if (args.errors.empty() && !args.help && !args.version && !args.check) {
+        auto& src = args.options.sourceDir;
+        if (!src.empty()) {
+            src = prism::cli::absolutePath(src);
+        } else if (!args.yes && !args.guiSelfTest) {
+            auto found = prism::cli::findBuildDirs();
+            if (!found.empty()) src = found.front();
+        }
+    }
+
     /* Administrator rights: obtain them BEFORE anything else, by
      * relaunching ourselves via pkexec/sudo (see Elevate.h).
      * shouldElevate() returns false for help, version, option errors,

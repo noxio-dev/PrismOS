@@ -459,17 +459,10 @@ int runCheck(const Args& args)
     return 3;
 }
 
-/* Looks for a plausible build directory (./build, ../build, .). */
+/* Looks for a plausible build directory (see findBuildDirs). */
 std::vector<std::string> guessSources()
 {
-    std::vector<std::string> candidates;
-    for (const char* c : {"build", "../build", ".", ".."}) {
-        fs::path p(c);
-        if (fs::exists(p / "boot0.bin") && fs::exists(p / "esp")
-            && fs::exists(p / "root"))
-            candidates.push_back(p.string());
-    }
-    return candidates;
+    return findBuildDirs();
 }
 
 int runAssistant(const Args& args)
@@ -748,6 +741,46 @@ int cliMain(const Args& args)
         return runCheck(args);
 
     return runAssistant(args);
+}
+
+std::vector<std::string> findBuildDirs()
+{
+    std::error_code ec;
+    std::vector<fs::path> cands;
+    for (const char* c : {"build", "../build", ".", ".."})
+        cands.emplace_back(c);
+
+    /* Around the executable: <repo>/installer/build/prism-installer
+     * -> <repo>/build, wherever the installer is launched from. */
+    fs::path exe = fs::read_symlink("/proc/self/exe", ec);
+    if (!ec) {
+        fs::path d = exe.parent_path();
+        for (const char* c : {".", "..", "../..", "../build",
+                              "../../build", "../../../build"})
+            cands.push_back(d / c);
+    }
+
+    std::vector<std::string> out;
+    for (const auto& p : cands) {
+        std::error_code e2;
+        if (!fs::exists(p / "boot0.bin", e2) || !fs::exists(p / "esp", e2))
+            continue;
+        fs::path abs = fs::weakly_canonical(fs::absolute(p, e2), e2);
+        if (e2) continue;
+        std::string str = abs.string();
+        bool dup = false;
+        for (const auto& o : out) dup = dup || o == str;
+        if (!dup) out.push_back(str);
+    }
+    return out;
+}
+
+std::string absolutePath(const std::string& path)
+{
+    if (path.empty()) return path;
+    std::error_code ec;
+    fs::path abs = fs::weakly_canonical(fs::absolute(path, ec), ec);
+    return ec ? path : abs.string();
 }
 
 } // namespace prism::cli

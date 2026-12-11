@@ -249,7 +249,10 @@ def main():
     mbr[0:len(boot0)] = boot0
     struct.pack_into("<I", mbr, 0x1B8, 0x5052534D)         # disk signature
     pmbr_sectors = min(total - 1, 0xFFFFFFFF)
-    mbr[0x1BE:0x1CE] = struct.pack("<B3sB3sII", 0x80, b"\x00\x02\x00", 0xEE,
+    # Boot indicator MUST be 0x00 (UEFI spec 5.2.3): firmwares built on older
+    # EDK2 (before the 2021 "Ignore PMBR BootIndicator" fix) discard the GPT
+    # when the 0xEE entry is flagged active, so the USB key shows no ESP.
+    mbr[0x1BE:0x1CE] = struct.pack("<B3sB3sII", 0x00, b"\x00\x02\x00", 0xEE,
                                    b"\xFF\xFF\xFF", 1, pmbr_sectors)
     mbr[0x1FE:0x200] = b"\x55\xAA"
 

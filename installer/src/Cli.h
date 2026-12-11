@@ -35,6 +35,16 @@ struct Args {
 /* Parse argv (without the program name). */
 Args parseArgs(int argc, char** argv);
 
+/* Build directories found automatically (absolute paths, best first):
+ * ./build, ../build, ., .. relative to the current directory AND the
+ * locations around the executable (installer/build/prism-installer ->
+ * <repo>/build).  A directory qualifies when it holds boot0.bin and esp/. */
+std::vector<std::string> findBuildDirs();
+
+/* Absolute, normalised version of a path ("" stays ""): needed before an
+ * elevation, since pkexec starts the process in root's home directory. */
+std::string absolutePath(const std::string& path);
+
 /* Help text. */
 std::string usageText();
 

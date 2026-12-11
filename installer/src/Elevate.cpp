@@ -83,12 +83,32 @@ std::vector<std::string> displayEnvAssignments()
         "QT_SCALE_FACTOR", "QT_SCREEN_SCALE_FACTORS",
         "QT_AUTO_SCREEN_SCALE_FACTOR", "QT_ENABLE_HIGHDPI_SCALING",
         "QT_WAYLAND_DISABLE_WINDOWDECORATION",
+        /* Theme: desktop session, toolkits, cursor, fonts, plugins. */
+        "DESKTOP_SESSION", "KDE_SESSION_VERSION", "KDE_FULL_SESSION",
+        "GTK_THEME", "GTK2_RC_FILES", "GTK_USE_PORTAL",
+        "QT_QUICK_CONTROLS_STYLE", "QT_FONT_DPI", "QT_PLUGIN_PATH",
+        "QT_QPA_PLATFORM_PLUGIN_PATH", "QT_QPA_PLATFORMTHEME_OPTIONS",
+        "XCURSOR_THEME", "XCURSOR_SIZE", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS",
     };
     std::vector<std::string> out;
     for (const char* v : vars) {
         const char* val = ::getenv(v);
         if (val && *val) out.push_back(std::string(v) + "=" + val);
     }
+
+    /* The theme lives in the USER's configuration (kdeglobals, qt6ct,
+     * gtk-3.0/settings.ini, fontconfig, icons...), but the elevated
+     * process has HOME=/root: it would find none of it and fall back to
+     * the bare default style.  Point it to the user's directories
+     * (read access is enough for root). */
+    const char* home = ::getenv("HOME");
+    const char* cfg  = ::getenv("XDG_CONFIG_HOME");
+    const char* data = ::getenv("XDG_DATA_HOME");
+    std::string h = (home && *home) ? home : "";
+    if (cfg && *cfg)            out.push_back(std::string("XDG_CONFIG_HOME=") + cfg);
+    else if (!h.empty())        out.push_back("XDG_CONFIG_HOME=" + h + "/.config");
+    if (data && *data)          out.push_back(std::string("XDG_DATA_HOME=") + data);
+    else if (!h.empty())        out.push_back("XDG_DATA_HOME=" + h + "/.local/share");
     return out;
 }
 
@@ -195,6 +215,23 @@ int relaunchElevated(int argc, char** argv, const cli::Args& args)
     std::vector<std::string> rest;
     rest.reserve(size_t(argc > 1 ? argc - 1 : 0));
     for (int i = 1; i < argc; ++i) rest.emplace_back(argv[i]);
+
+    /* The artifacts directory (explicit or auto-detected by main.cpp,
+     * absolute) must survive the relaunch: pkexec starts in /root, and an
+     * auto-detected path is not on the original command line.  The last
+     * --source wins when parsing. */
+    const std::string& srcDir = args.options.sourceDir;
+    if (!srcDir.empty()) {
+        bool present = false;
+        for (size_t i = 0; i + 1 < rest.size(); ++i)
+            if ((rest[i] == "--source" || rest[i] == "-s")
+                && rest[i + 1] == srcDir)
+                present = true;
+        if (!present) {
+            rest.emplace_back("--source");
+            rest.emplace_back(srcDir);
+        }
+    }
 
     /* ---- Text mode: sudo in the terminal --------------------------- */
 

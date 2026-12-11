@@ -131,6 +131,9 @@ def check_mbr(img, source, boot_start):
         problem("MBR: 0x55AA signature missing")
     if mbr[0x1C2] != 0xEE:
         problem("MBR: protective 0xEE entry missing")
+    if mbr[0x1BE] != 0x00:
+        problem("MBR: 0xEE entry must have boot indicator 0x00 (UEFI spec; "
+                "older EDK2 firmwares drop the GPT otherwise)")
     if struct.unpack_from("<I", mbr, 0x1B8)[0] != MBR_DISK_SIG:
         problem("MBR: incorrect disk signature")
 

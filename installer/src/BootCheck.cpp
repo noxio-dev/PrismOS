@@ -141,6 +141,14 @@ Report auditTarget(const std::string& path)
         for (int i = 0; i < 4; ++i) {
             if (mbr[0x1BE + i * 16 + 4] == 0xEE) protective = true;
         }
+        for (int i = 0; i < 4; ++i) {
+            if (mbr[0x1BE + i * 16 + 4] == 0xEE && mbr[0x1BE + i * 16] != 0x00)
+                rep.problems.push_back("MBR: the 0xEE entry is flagged active"
+                                       " (0x80) - EDK2-based firmwares older"
+                                       " than 2021 then ignore the GPT and"
+                                       " the USB key is invisible in UEFI;"
+                                       " reinstall with this version");
+        }
         if (!protective)
             rep.problems.push_back("MBR: no protective 0xEE entry -"
                                    " a legacy tool could treat the disk"
