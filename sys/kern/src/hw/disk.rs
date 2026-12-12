@@ -53,6 +53,11 @@ enum Dev {
 static TABLE: Global<[Option<Dev>; MAX_DISKS]> = Global::new([None; MAX_DISKS]);
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
+/// Is there a USB mass storage disk in the registry?
+pub fn iter_has_usb() -> bool {
+    (0..count()).any(|i| get(i).map_or(false, |d| d.bus() == Bus::Usb))
+}
+
 /// Rebuild the registry from the drivers.  Called once the storage drivers
 /// have probed (and again after a USB rescan).
 pub fn rescan() {

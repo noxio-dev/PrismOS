@@ -957,8 +957,8 @@ impl Xhci {
         // A healthy device answers in milliseconds: do not let a dead port
         // or a stuck device cost seconds of boot.
         let (c, t) = (self.tmo_cmd, self.tmo_ctl);
-        self.tmo_cmd = 1000;
-        self.tmo_ctl = 600;
+        self.tmo_cmd = 2000;
+        self.tmo_ctl = 1500;
         self.enumerate_inner(ctrl, port, found);
         self.tmo_cmd = c;
         self.tmo_ctl = t;
@@ -1144,7 +1144,7 @@ impl Xhci {
             }
         }
         if powered {
-            hal::delay_ms(60); // connect debounce
+            hal::delay_ms(100); // connect debounce
         }
         for port in 1..=self.max_ports {
             let ps = self.portsc(port);
@@ -1247,6 +1247,7 @@ pub fn init() -> usize {
     }
     if n > 0 {
         ANY.store(true, Ordering::Release);
+        hal::delay_ms(100); // let devices come up after power-on / reset
         rescan();
     }
     n

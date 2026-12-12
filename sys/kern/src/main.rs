@@ -441,6 +441,19 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         }
     }
     disk::rescan();
+    // A USB stick often shows up (or finishes spinning up) well after the
+    // controller started: with no USB disk yet, keep rescanning for a few
+    // seconds before the root filesystem is looked for.  `usbwait=0` skips.
+    if !opt("usb=off") && !opt("usbwait=0") && !disk::iter_has_usb() {
+        let mut waited = 0;
+        while waited < 6000 && !disk::iter_has_usb() {
+            hw::hal::delay_ms(250);
+            waited += 250;
+            hw::xhci::rescan();
+            hw::usbhc::rescan();
+            disk::rescan();
+        }
+    }
     vprintln!("Probing disks: {} found.", disk::count());
     for i in 0..disk::count() {
         if let Some(d) = disk::get(i) {
