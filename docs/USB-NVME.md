@@ -10,7 +10,13 @@ Drivers: `sys/kern/src/hw/{nvme,xhci,usbhid,usbmsc,disk,hal}.rs`.
 * **Disk registry** (`disk.rs`): SATA, then NVMe, then USB, all as 512-byte
   sector `BlockDev`s; 4 KiB-block devices are adapted (read-modify-write).
   `fsys` mounts "/" from the first ext volume of any of them.
-* Command line: `nvme=off`, `xhci=off`. Shell: `disks`, `usb`, `usb rescan`.
+* **EHCI / OHCI / UHCI** (`usbhc.rs` + `ehci.rs`, `ohci.rs`, `uhci.rs`) -- polling,
+  root ports only: HID boot keyboard and Bulk-Only mass storage. EHCI hands
+  low/full speed devices to the OHCI/UHCI companions. Only exercised against
+  software models (`tests/hw_host`: `uhci`, `ohci`, `ehci`), not real hardware yet.
+* Enumeration uses short timeouts (0.6-1 s) and a busy-poll window before `hlt`,
+  so a dead port no longer stalls boot for seconds.
+* Command line: `nvme=off`, `xhci=off`, `usb=off`, `ehci=off`, `ohci=off`, `uhci=off`. Shell: `disks`, `usb`, `usb rescan`.
 
 QEMU:
 

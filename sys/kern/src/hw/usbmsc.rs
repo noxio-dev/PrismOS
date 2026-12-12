@@ -164,8 +164,14 @@ fn l_index(l: &Lun) -> usize {
     (l as *const Lun as usize - base) / core::mem::size_of::<Lun>()
 }
 
-fn request_sense(l: &mut Lun, b: &Bufs) {
-    let _ = bot(l, b, &[0x03, 0, 0, 0, 18, 0], 18, true);
+/// REQUEST SENSE; true when the unit says "no medium" (card reader without
+/// a card): there is no point waiting for it.
+fn request_sense(l: &mut Lun, b: &Bufs) -> bool {
+    if bot(l, b, &[0x03, 0, 0, 0, 18, 0], 18, true).map_or(true, |n| n < 14) {
+        return false;
+    }
+    let s = bytes(b.bounce, 14);
+    s[2] & 0x0F == 2 && s[12] == 0x3A
 }
 
 fn be32(b: &[u8]) -> u32 {
@@ -235,13 +241,15 @@ pub fn attach(f: &Found) -> bool {
 
     // TEST UNIT READY until the medium is up (clears unit attention).
     let mut ready = false;
-    for _ in 0..20 {
+    for i in 0..20 {
         if bot(l, b, &[0, 0, 0, 0, 0, 0], 0, false).is_ok() {
             ready = true;
             break;
         }
-        request_sense(l, b);
-        hal::delay_ms(100);
+        if request_sense(l, b) {
+            break; // no medium
+        }
+        hal::delay_ms(if i < 3 { 20 } else { 100 });
     }
     if !ready {
         kprintln!("usb: device not ready");

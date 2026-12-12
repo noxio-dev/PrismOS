@@ -425,6 +425,12 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         let n = xhci::init();
         vprintln!("Attaching xhci: {} controller(s).", n);
     }
+    // Classic USB controllers (EHCI, OHCI, UHCI): `usb=off` skips all three,
+    // `ehci=off` / `ohci=off` / `uhci=off` one each.
+    if !opt("usb=off") {
+        let n = hw::usbhc::init(!opt("ehci=off"), !opt("ohci=off"), !opt("uhci=off"));
+        vprintln!("Attaching usb: {} EHCI/OHCI/UHCI controller(s).", n);
+    }
     // Network: virtio-net, static address (`nonet` on the command line skips it).
     if !opt("nonet") && hw::virtio_net::init() && net::init(bi.cmdline()) {
         if let Some((_, ip, mask, gw)) = net::config() {

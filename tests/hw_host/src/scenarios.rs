@@ -4,15 +4,17 @@ use crate::models::*;
 use crate::xmodel::*;
 use std::sync::{Arc, Mutex};
 
+pub const NO_BAR: pci::Bar = pci::Bar { addr: 0, size: 0, io: false, prefetch: false, is64: false };
+
 /// Deterministic pseudo-random bytes.
-fn pat(seed: u32, n: usize) -> Vec<u8> {
+pub fn pat(seed: u32, n: usize) -> Vec<u8> {
     let mut x = seed.wrapping_mul(2654435761).wrapping_add(1);
     (0..n).map(|_| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x as u8 }).collect()
 }
 
 /// Write / read patterns through the 512-byte BlockDev view and compare with
 /// the model's own bytes.
-fn exercise(d: &disk::Disk, backing: &dyn Fn() -> Vec<u8>) {
+pub fn exercise(d: &disk::Disk, backing: &dyn Fn() -> Vec<u8>) {
     let total = d.sectors();
     assert!(total >= 1024);
     let cases: [(u64, usize); 9] = [(0, 1), (1, 1), (7, 3), (8, 8), (13, 1), (100, 256), (300, 7), (512, 512 + 3), (total - 5, 5)];
@@ -45,7 +47,7 @@ pub fn nvme(bs: usize) {
     add_region(bar, 0x4000, Box::new(NvmeHandle(m.clone())));
     pci::DEVS.lock().unwrap().push(pci::PciDev {
         bus: 0, dev: 4, func: 0, vendor: 0x1b36, device: 0x10, class: 1, subclass: 8, progif: 2,
-        bar0: pci::Bar { addr: bar, size: 0x4000, io: false, prefetch: false, is64: true },
+        bar0: pci::Bar { addr: bar, size: 0x4000, io: false, prefetch: false, is64: true }, bar4: NO_BAR,
     });
     let n = nvme::init();
     assert_eq!(n, 1, "one namespace expected");
@@ -80,7 +82,7 @@ pub fn usb(csz64: bool, double: bool) {
     add_region(bar, 0x1000, Box::new(XHandle(x.clone())));
     pci::DEVS.lock().unwrap().push(pci::PciDev {
         bus: 0, dev: 5, func: 0, vendor: 0x1b36, device: 0x0d, class: 0x0C, subclass: 3, progif: 0x30,
-        bar0: pci::Bar { addr: bar, size: 0x1000, io: false, prefetch: false, is64: true },
+        bar0: pci::Bar { addr: bar, size: 0x1000, io: false, prefetch: false, is64: true }, bar4: NO_BAR,
     });
     assert_eq!(xhci::init(), 1);
     disk::rescan();

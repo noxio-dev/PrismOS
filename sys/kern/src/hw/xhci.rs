@@ -26,7 +26,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::hw::hal::{self, mem_rd32, mem_rd64, mem_wr32, mem_wr64};
 use crate::hw::pci;
 use crate::kprintln;
-use crate::hw::{usbhid, usbmsc};
+use crate::hw::{usbhc, usbhid, usbmsc};
 use crate::lib::spin::SpinLock;
 
 pub const MAX_CTRL: usize = 2;
@@ -69,6 +69,8 @@ const PORT_PED: u32 = 1 << 1;
 const PORT_PR: u32 = 1 << 4;
 const PORT_PP: u32 = 1 << 9;
 const PORT_PRC: u32 = 1 << 21;
+const PORT_WRC: u32 = 1 << 19;
+const PORT_WPR: u32 = 1 << 31;
 /// CSC, PEC, WRC, OCC, PRC, PLC, CEC: write 1 to clear.
 const PORT_CHANGE: u32 = 0x00FE_0000;
 /// The only bit worth preserving when writing PORTSC: PP.  Everything else
@@ -241,6 +243,9 @@ struct Xhci {
     ev_deq: u32,
     ev_ccs: bool,
     devs: [Option<Dev>; MAX_SLOT],
+    /// Command / control timeouts (ms): short while enumerating.
+    tmo_cmd: u64,
+    tmo_ctl: u64,
 }
 
 impl Xhci {
@@ -262,6 +267,8 @@ impl Xhci {
         ev_deq: 0,
         ev_ccs: true,
         devs: [const { None }; MAX_SLOT],
+        tmo_cmd: 5000,
+        tmo_ctl: 5000,
     };
 }
 
@@ -427,7 +434,7 @@ impl Xhci {
         let Some(ring) = self.cmd.as_mut() else { return Err(XErr::NoDev) };
         let trb = ring.push(param, status, control);
         self.doorbell(0, 0);
-        match self.wait_for(5000, |ev| match ev {
+        match self.wait_for(self.tmo_cmd, |ev| match ev {
             Ev::Cmd { ptr, code, slot } if *ptr == trb => Some((*code, *slot)),
             _ => None,
         }) {
@@ -508,7 +515,8 @@ impl Xhci {
         self.doorbell(slot, 1);
 
         let mut resid = 0u32;
-        let r = self.wait_for(5000, |ev| match ev {
+        let tmo = self.tmo_ctl;
+        let r = self.wait_for(tmo, |ev| match ev {
             Ev::Xfer { ptr, code, resid: rs, slot: s, dci: 1 } if *s == slot => {
                 if data_trb != 0 && *ptr == data_trb {
                     if *code == CC_SHORT {
@@ -622,6 +630,9 @@ fn ctrl_lock(h: Handle) -> Option<crate::lib::spin::Guard<'static, Xhci>> {
 /// Control transfer on endpoint 0 of `h`.  `data` is the OUT payload or the
 /// IN buffer (at most 2 KiB); returns the byte count transferred.
 pub fn control(h: Handle, bm: u8, req: u8, val: u16, idx: u16, data: &mut [u8]) -> Result<usize, XErr> {
+    if h.ctrl >= usbhc::BASE {
+        return usbhc::control(h, bm, req, val, idx, data);
+    }
     if data.len() > 2048 {
         return Err(XErr::Fail(0));
     }
@@ -642,6 +653,9 @@ pub fn control(h: Handle, bm: u8, req: u8, val: u16, idx: u16, data: &mut [u8]) 
 /// Bulk transfer of `len` bytes between the device and the DMA buffer at bus
 /// address `phys` (identity mapped, below 4 GiB).  Returns bytes moved.
 pub fn bulk(h: Handle, dci: u8, phys: u64, len: usize, dir_in: bool) -> Result<usize, XErr> {
+    if h.ctrl >= usbhc::BASE {
+        return usbhc::bulk(h, dci, phys, len, dir_in);
+    }
     let mut g = ctrl_lock(h).ok_or(XErr::NoDev)?;
     let speed = g.devs.get(h.slot as usize).and_then(|d| d.as_ref()).ok_or(XErr::NoDev)?.speed;
     let mps = match speed {
@@ -655,6 +669,9 @@ pub fn bulk(h: Handle, dci: u8, phys: u64, len: usize, dir_in: bool) -> Result<u
 /// CLEAR_FEATURE(ENDPOINT_HALT) on the device and the controller's side of
 /// the same recovery (the ring was already re-pointed on the error path).
 pub fn clear_halt(h: Handle, dci: u8) -> Result<(), XErr> {
+    if h.ctrl >= usbhc::BASE {
+        return usbhc::clear_halt(h, dci);
+    }
     let ep_addr = (dci / 2) | if dci & 1 != 0 { 0x80 } else { 0 };
     {
         let mut g = ctrl_lock(h).ok_or(XErr::NoDev)?;
@@ -749,14 +766,37 @@ impl Xhci {
         if v & PORT_CCS == 0 {
             return None;
         }
-        let speed = (v >> 10) & 0xF;
+        let mut v = v;
+        let mut speed = (v >> 10) & 0xF;
+        if speed >= 4 && v & PORT_PED == 0 {
+            // SuperSpeed port still training: give it a moment, then a warm
+            // reset, instead of a blind hot reset that waits 500 ms.
+            hal::wait_event(150, || hal::rd32(ps) & (PORT_PED | PORT_CCS) != PORT_CCS);
+            v = hal::rd32(ps);
+            if v & PORT_CCS == 0 {
+                return None;
+            }
+            if v & PORT_PED == 0 {
+                hal::wr32(ps, (v & PORT_KEEP) | PORT_WPR);
+                if !hal::wait_event(300, || hal::rd32(ps) & (PORT_WRC | PORT_PRC) != 0) {
+                    return None;
+                }
+                v = hal::rd32(ps);
+                hal::wr32(ps, (v & PORT_KEEP) | PORT_CHANGE);
+                v = hal::rd32(ps);
+                if v & PORT_PED == 0 || v & PORT_CCS == 0 {
+                    return None;
+                }
+            }
+            speed = (v >> 10) & 0xF;
+        }
         if speed >= 4 && v & PORT_PED != 0 {
             // USB 3 ports train by themselves and come up enabled.
             hal::wr32(ps, (v & PORT_KEEP) | PORT_CHANGE);
             return Some(v);
         }
         hal::wr32(ps, (v & PORT_KEEP) | PORT_PR);
-        if !hal::wait_event(500, || hal::rd32(ps) & PORT_PRC != 0) {
+        if !hal::wait_event(250, || hal::rd32(ps) & PORT_PRC != 0) {
             return None;
         }
         let v = hal::rd32(ps);
@@ -914,6 +954,17 @@ impl Xhci {
     /// Full enumeration of the device on `port`.  Returns what to hand to a
     /// class driver once the lock is dropped.
     fn enumerate(&mut self, ctrl: u8, port: u8, found: &mut Vec<Found>) {
+        // A healthy device answers in milliseconds: do not let a dead port
+        // or a stuck device cost seconds of boot.
+        let (c, t) = (self.tmo_cmd, self.tmo_ctl);
+        self.tmo_cmd = 1000;
+        self.tmo_ctl = 600;
+        self.enumerate_inner(ctrl, port, found);
+        self.tmo_cmd = c;
+        self.tmo_ctl = t;
+    }
+
+    fn enumerate_inner(&mut self, ctrl: u8, port: u8, found: &mut Vec<Found>) {
         let mut tries = 0;
         let (slot, speed) = loop {
             let Some(v) = self.reset_port(port) else { return };
@@ -926,7 +977,7 @@ impl Xhci {
                     if tries >= 2 {
                         return;
                     }
-                    hal::delay_ms(100);
+                    hal::delay_ms(20);
                 }
             }
         };
@@ -1093,7 +1144,7 @@ impl Xhci {
             }
         }
         if powered {
-            hal::delay_ms(100); // connect debounce
+            hal::delay_ms(60); // connect debounce
         }
         for port in 1..=self.max_ports {
             let ps = self.portsc(port);
@@ -1144,7 +1195,7 @@ fn probe(d: &pci::PciDev, idx: usize) -> bool {
             if v & 0xFF == 1 {
                 if v & (1 << 16) != 0 {
                     hal::wr8(p + 3, 1);
-                    if !hal::wait_event(1000, || hal::rd32(p) & (1 << 16) == 0) {
+                    if !hal::wait_event(400, || hal::rd32(p) & (1 << 16) == 0) {
                         hal::wr8(p + 2, 0); // firmware did not let go: take it
                     }
                 }
@@ -1196,7 +1247,6 @@ pub fn init() -> usize {
     }
     if n > 0 {
         ANY.store(true, Ordering::Release);
-        hal::delay_ms(100); // let devices come up after power-on / reset
         rescan();
     }
     n
@@ -1266,17 +1316,21 @@ pub fn list() -> Vec<DevInfo> {
 
 /// Called from the timer tick: collect keyboard reports.  Never waits.
 pub fn poll() {
-    if !ANY.load(Ordering::Acquire) {
+    let x = ANY.load(Ordering::Acquire);
+    if !x && !usbhc::any() {
         return;
     }
-    for m in CTRL.iter() {
-        if let Some(mut g) = m.try_lock() {
-            if g.present {
-                while let Some(ev) = g.next_event() {
-                    let _ = g.dispatch(ev);
+    if x {
+        for m in CTRL.iter() {
+            if let Some(mut g) = m.try_lock() {
+                if g.present {
+                    while let Some(ev) = g.next_event() {
+                        let _ = g.dispatch(ev);
+                    }
                 }
             }
         }
     }
-    usbhid::tick();
+    usbhc::poll(); // EHCI / OHCI / UHCI keyboards
+    usbhid::tick(); // once per timer tick, whatever the controller
 }

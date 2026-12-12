@@ -70,6 +70,42 @@ mod prim {
         unsafe { (a as *mut u8).write_volatile(v) }
     }
 
+    #[inline]
+    pub fn io_rd8(p: u16) -> u8 {
+        // SAFETY: port I/O in ring 0; callers pass their controller's own ports.
+        unsafe { crate::arch::io::inb(p) }
+    }
+
+    #[inline]
+    pub fn io_rd16(p: u16) -> u16 {
+        // SAFETY: as above.
+        unsafe { crate::arch::io::inw(p) }
+    }
+
+    #[inline]
+    pub fn io_rd32(p: u16) -> u32 {
+        // SAFETY: as above.
+        unsafe { crate::arch::io::inl(p) }
+    }
+
+    #[inline]
+    pub fn io_wr8(p: u16, v: u8) {
+        // SAFETY: as above.
+        unsafe { crate::arch::io::outb(p, v) }
+    }
+
+    #[inline]
+    pub fn io_wr16(p: u16, v: u16) {
+        // SAFETY: as above.
+        unsafe { crate::arch::io::outw(p, v) }
+    }
+
+    #[inline]
+    pub fn io_wr32(p: u16, v: u32) {
+        // SAFETY: as above.
+        unsafe { crate::arch::io::outl(p, v) }
+    }
+
     /// Are interrupts enabled in RFLAGS right now?
     #[inline]
     pub fn interrupts_on() -> bool {
@@ -99,6 +135,18 @@ mod prim {
     #[inline]
     pub fn now_ms() -> u64 {
         crate::hw::clock::now_ns() / 1_000_000
+    }
+
+    /// Monotonic microseconds, and whether the clock is precise enough for
+    /// sub-tick busy waits (TSC / HPET).
+    #[inline]
+    pub fn now_us() -> u64 {
+        crate::hw::clock::now_ns() / 1_000
+    }
+
+    #[inline]
+    pub fn precise_clock() -> bool {
+        crate::hw::clock::precise()
     }
 
     /// Margin added to every wait: with only the 10 ms tick as a clock, a
@@ -133,6 +181,12 @@ mod prim {
         fn hostsim_wr32(a: u64, v: u32);
         fn hostsim_rd8(a: u64) -> u8;
         fn hostsim_wr8(a: u64, v: u8);
+        fn hostsim_io_rd8(p: u16) -> u8;
+        fn hostsim_io_rd16(p: u16) -> u16;
+        fn hostsim_io_rd32(p: u16) -> u32;
+        fn hostsim_io_wr8(p: u16, v: u8);
+        fn hostsim_io_wr16(p: u16, v: u16);
+        fn hostsim_io_wr32(p: u16, v: u32);
         fn hostsim_idle();
         fn hostsim_now_ms() -> u64;
         fn hostsim_dma_alloc(n: usize) -> u64;
@@ -143,9 +197,17 @@ mod prim {
     pub fn wr32(a: u64, v: u32) { unsafe { hostsim_wr32(a, v) } }
     pub fn rd8(a: u64) -> u8 { unsafe { hostsim_rd8(a) } }
     pub fn wr8(a: u64, v: u8) { unsafe { hostsim_wr8(a, v) } }
+    pub fn io_rd8(p: u16) -> u8 { unsafe { hostsim_io_rd8(p) } }
+    pub fn io_rd16(p: u16) -> u16 { unsafe { hostsim_io_rd16(p) } }
+    pub fn io_rd32(p: u16) -> u32 { unsafe { hostsim_io_rd32(p) } }
+    pub fn io_wr8(p: u16, v: u8) { unsafe { hostsim_io_wr8(p, v) } }
+    pub fn io_wr16(p: u16, v: u16) { unsafe { hostsim_io_wr16(p, v) } }
+    pub fn io_wr32(p: u16, v: u32) { unsafe { hostsim_io_wr32(p, v) } }
     pub fn interrupts_on() -> bool { true }
     pub fn idle() { unsafe { hostsim_idle() } }
     pub fn now_ms() -> u64 { unsafe { hostsim_now_ms() } }
+    pub fn now_us() -> u64 { now_ms() * 1000 }
+    pub fn precise_clock() -> bool { false }
     pub fn slack_ms() -> u64 { 1 }
     pub fn dma_alloc(n: usize) -> Option<u64> {
         let p = unsafe { hostsim_dma_alloc(n) };
@@ -155,7 +217,10 @@ mod prim {
     pub fn map_bar(phys: u64, _len: u64) -> Option<u64> { Some(phys) }
 }
 
-pub use prim::{dma_alloc, dma_free, idle, interrupts_on, map_bar, now_ms, rd32, rd8, slack_ms, wr32, wr8};
+pub use prim::{
+    dma_alloc, dma_free, idle, interrupts_on, io_rd16, io_rd32, io_rd8, io_wr16, io_wr32, io_wr8, map_bar, now_ms, now_us, precise_clock, rd32,
+    rd8, slack_ms, wr32, wr8,
+};
 
 /// 64-bit register read as two dwords (low first), which every NVMe and xHCI
 /// controller accepts, unlike a single 64-bit access on some of them.
@@ -219,6 +284,8 @@ pub unsafe fn mem_wr64(addr: u64, v: u64) {
 const FAST_SPINS: u32 = 20_000;
 /// Hard cap on loop iterations, so a machine whose clock is not advancing
 /// (interrupts off, tick-based uptime) cannot hang in a wait.
+/// Busy-poll window (us) after the fast spins when the clock is precise.
+const BUSY_US: u64 = 3000;
 const SPIN_CAP: u64 = 50_000_000;
 
 /// Poll `cond` for up to `ms` milliseconds without ever sleeping.
@@ -246,6 +313,19 @@ pub fn wait_event(ms: u64, mut cond: impl FnMut() -> bool) -> bool {
             return true;
         }
         core::hint::spin_loop();
+    }
+    // With a precise clock keep polling for a couple of ms before sleeping:
+    // USB / NVMe replies land in well under a frame, and a `hlt` costs up to
+    // a whole 10 ms timer tick of latency per command.
+    if precise_clock() {
+        let t0 = now_us();
+        let budget = (ms * 1000).min(BUSY_US);
+        while now_us().wrapping_sub(t0) < budget {
+            if cond() {
+                return true;
+            }
+            core::hint::spin_loop();
+        }
     }
     let start = now_ms();
     let mut spins = 0u64;
