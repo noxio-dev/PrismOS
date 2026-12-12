@@ -24,8 +24,8 @@ pub struct Msc {
     pub disk: Vec<u8>,
     pub bs: usize,
     phase: Phase,
-    halt_in: bool,
-    halt_out: bool,
+    pub halt_in: bool,
+    pub halt_out: bool,
     /// TEST UNIT READY fails this many times first (unit attention).
     pub tur_fail: u32,
     /// Stall the next data-in stage once.
@@ -112,7 +112,7 @@ impl Msc {
         }
     }
 
-    fn out(&mut self, b: &[u8]) -> Result<(), ()> {
+    pub fn out(&mut self, b: &[u8]) -> Result<(), ()> {
         if self.halt_out { return Err(()); }
         match std::mem::replace(&mut self.phase, Phase::Idle) {
             Phase::Idle => self.cbw(b),
@@ -127,7 +127,7 @@ impl Msc {
     }
 
     /// Bulk IN of up to `want` bytes.  Err = STALL.
-    fn input(&mut self, want: usize) -> Result<Vec<u8>, ()> {
+    pub fn input(&mut self, want: usize) -> Result<Vec<u8>, ()> {
         if self.halt_in { return Err(()); }
         match std::mem::replace(&mut self.phase, Phase::Idle) {
             Phase::DataIn(mut data, tag, dlen, status) => {
@@ -602,7 +602,7 @@ impl Xhci {
     pub fn slots_in_use(&self) -> usize { self.slots.iter().filter(|s| s.used).count() }
 }
 
-fn config_desc(dev: &Dev, speed: u8) -> Vec<u8> {
+pub fn config_desc(dev: &Dev, speed: u8) -> Vec<u8> {
     let mut d = vec![9, 2, 0, 0, 1, 1, 0, 0x80, 50];
     match dev {
         Dev::Kbd(_) => {

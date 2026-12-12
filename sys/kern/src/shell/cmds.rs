@@ -465,15 +465,25 @@ fn cmd_disks(_args: &mut Args) {
 }
 
 fn cmd_usb(args: &mut Args) {
-    use crate::hw::{disk, xhci};
+    use crate::hw::{disk, usbhc, xhci};
     match args.next() {
         None => {
             let n = xhci::controllers();
-            if n == 0 {
-                return crate::kprintln!("usb      : no xHCI controller");
+            let legacy = usbhc::controller_info();
+            if n == 0 && legacy.is_empty() {
+                return crate::kprintln!("usb      : no USB controller");
             }
-            crate::kprintln!("usb      : {} xHCI controller(s)", n);
-            for d in xhci::list() {
+            if n > 0 {
+                crate::kprintln!("usb      : {} xHCI controller(s)", n);
+                for d in xhci::list() {
+                    crate::kprintln!("  ctrl {} slot {} port {:2} {:6} {:04x}:{:04x} {}",
+                        d.h.ctrl, d.h.slot, d.port, d.speed, d.vid, d.pid, d.class);
+                }
+            }
+            for (c, kind, ports) in legacy {
+                crate::kprintln!("usb      : ctrl {} {} ({} ports)", c, kind, ports);
+            }
+            for d in usbhc::list() {
                 crate::kprintln!("  ctrl {} slot {} port {:2} {:6} {:04x}:{:04x} {}",
                     d.h.ctrl, d.h.slot, d.port, d.speed, d.vid, d.pid, d.class);
             }
@@ -482,7 +492,7 @@ fn cmd_usb(args: &mut Args) {
             }
         }
         Some("rescan") => {
-            let n = xhci::rescan();
+            let n = xhci::rescan() + usbhc::rescan();
             disk::rescan();
             crate::kprintln!("usb      : rescanned, {} new storage device(s), {} disk(s) in all", n, disk::count());
         }

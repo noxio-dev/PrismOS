@@ -21,7 +21,42 @@ pub trait Mmio: Send {
         (self.rd32(off & !3) >> ((off & 3) * 8)) as u8
     }
     fn wr8(&mut self, _off: u64, _v: u8) {}
+    fn rd16(&mut self, off: u64) -> u16 {
+        (self.rd32(off & !3) >> ((off & 2) * 8)) as u16
+    }
+    fn wr16(&mut self, _off: u64, _v: u16) {}
 }
+
+/// Port I/O regions (UHCI): same trait, `off` is the offset from the base port.
+static IOREGIONS: Mutex<Vec<Region>> = Mutex::new(Vec::new());
+
+pub fn add_io_region(base: u16, size: u16, dev: Box<dyn Mmio>) {
+    IOREGIONS.lock().unwrap().push(Region { base: base as u64, size: size as u64, dev });
+}
+
+fn with_io<R>(p: u16, f: impl FnOnce(&mut dyn Mmio, u64) -> R) -> R {
+    let a = p as u64;
+    let mut g = IOREGIONS.lock().unwrap();
+    for r in g.iter_mut() {
+        if a >= r.base && a < r.base + r.size {
+            return f(r.dev.as_mut(), a - r.base);
+        }
+    }
+    panic!("port I/O outside any region: {:#x}", p);
+}
+
+#[no_mangle]
+pub fn hostsim_io_rd8(p: u16) -> u8 { with_io(p, |d, o| d.rd8(o)) }
+#[no_mangle]
+pub fn hostsim_io_rd16(p: u16) -> u16 { with_io(p, |d, o| d.rd16(o)) }
+#[no_mangle]
+pub fn hostsim_io_rd32(p: u16) -> u32 { with_io(p, |d, o| d.rd32(o)) }
+#[no_mangle]
+pub fn hostsim_io_wr8(p: u16, v: u8) { with_io(p, |d, o| d.wr8(o, v)) }
+#[no_mangle]
+pub fn hostsim_io_wr16(p: u16, v: u16) { with_io(p, |d, o| d.wr16(o, v)) }
+#[no_mangle]
+pub fn hostsim_io_wr32(p: u16, v: u32) { with_io(p, |d, o| d.wr32(o, v)) }
 
 struct Region {
     base: u64,
@@ -74,8 +109,13 @@ static DMA_LIVE: AtomicU64 = AtomicU64::new(0);
 #[no_mangle]
 pub fn hostsim_dma_alloc(n: usize) -> u64 {
     DMA_LIVE.fetch_add(n as u64, Ordering::Relaxed);
-    // SAFETY: valid layout; zeroed memory handed to the "device".
-    unsafe { alloc_zeroed(Layout::from_size_align(n * 4096, 4096).unwrap()) as u64 }
+    // Below 4 GiB (MAP_32BIT), like the kernel's low DMA pages: UHCI / OHCI /
+    // EHCI descriptors hold 32-bit pointers.  mmap memory is zeroed.
+    extern "C" { fn mmap(a: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8; }
+    // SAFETY: anonymous private mapping; PROT_READ|WRITE, MAP_PRIVATE|ANON|32BIT.
+    let p = unsafe { mmap(std::ptr::null_mut(), n * 4096, 3, 0x02 | 0x20 | 0x40, -1, 0) };
+    assert!(p as isize != -1, "dma mmap failed");
+    p as u64
 }
 #[no_mangle]
 pub fn hostsim_dma_free(p: u64, n: usize) {
