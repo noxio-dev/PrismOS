@@ -43,7 +43,7 @@ pub const SPEED_HIGH: u8 = 3;
 
 /// Control transfer timeout while enumerating a device (a healthy device
 /// answers in a few ms; a dead one must not stall the boot for seconds).
-const ENUM_TMO_MS: u64 = 500;
+const ENUM_TMO_MS: u64 = 1500;
 /// Control transfer timeout once the device is up.
 const CTRL_TMO_MS: u64 = 3000;
 
