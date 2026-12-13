@@ -132,6 +132,13 @@ link() {
 		objs="$objs $o"
 		tmpobjs="$tmpobjs $o"
 	done
+	# meson identifies the linker with `cc -Wl,--version` (no input at all):
+	# answer with the real ld's banner, which names it "GNU ld"
+	if [ -z "$objs" ]; then
+		case " $wflags " in
+		*" --version "*|*" -v "*) exec "$LD" --version ;;
+		esac
+	fi
 	[ -n "$objs" ] || { echo "prism-cc: nothing to link" >&2; exit 1; }
 
 	resolve() { # name -> path (echoed) or nothing

@@ -67,20 +67,26 @@ Suggested build order:
         `xtrans` and `util-macros` still to run (not needed by `xorgproto` itself)
 2. [x] `libdrm` (no GPU drivers, e.g. `-Dintel=disabled` etc.) -- port in `ports/libdrm` (`make libdrm`: meson cross build,
         the `__linux__` branches taken for `__prismos__` by `patches/libdrm-2.4.124-prismos.patch`, static `libdrm.a` into
-        `build/xorg-native/sysroot`, `drmtest` for M3); **still to run** against the cross toolchain (needs `make mlibc`)
+        `build/xorg-native/sysroot`, `drmtest` for M3); **built and run**: `drmtest` under PrismOS reports driver `prismfb` 1.0.0, 1 CRTC / 1 connector (`Virtual-1`, 1920x1080@60) and PASS (M3)
 3. [x] `pixman` -- port in `ports/pixman` (`make pixman`: meson cross build of pixman 0.44.2 through libdrm's `prism-cc`,
         no patch needed on x86, other architectures' SIMD / OpenMP / libpng / GTK off, TLS off by default, static
-        `libpixman-1.a` into `build/xorg-native/sysroot`, `pixmantest` (19 checks) for the first boot); **still to run**
-        against the cross toolchain (needs `make mlibc`).  On the host: `build.sh` option lookup, the 31-symbol `verify`
-        list and `pixmantest` (19/19) checked against a system pixman 0.42.2; the 0.44.2 tarball itself was not fetched
-4. [ ] `freetype`, `libfontenc`, `libXfont2`
-5. [ ] `libxcvt`, `libxkbfile`
-6. [ ] `xkbcomp` + `xkeyboard-config`
-7. [ ] `xorg-server` (see 3.1)
-8. [ ] `libxcb`, `libX11`, `libXext`, ... (client libraries)
-9. [ ] test clients: `xdpyinfo`, `xev`, `xterm` or `xclock`
-10. [ ] build tooling: cross `meson` / `ninja`, `pkg-config` (the existing
-        `cross.txt` in `ports/toolchain` is the starting point)
+        `libpixman-1.a` into `build/xorg-native/sysroot`, `pixmantest` (19 checks) for the first boot); **built and run**: pixman 0.44.2 cross-built, `pixmantest: 19/19 checks passed` under PrismOS
+4. [x] `zlib`, `freetype`, `libfontenc`, `libXfont2` -- port in `ports/xfont` (`make xfont`: zlib 1.3.1, FreeType 2.13.3 (meson),
+        libfontenc 1.1.8 and libXfont2 2.0.7 (autotools, `--host=x86_64-prismos`), static, into
+        `build/xorg-native/sysroot`; `xfonttest` for the first boot).  **zlib was missing from this list**: nothing in the
+        tree built it and both libfontenc and libXfont2 link it.  **Built and run**: `make xfont` completes against the
+        cross toolchain (fontenc 1.1.8, xfont2 2.0.7, `xfont2 --static` closure `-lXfont2 -lm -lfontenc -lfreetype -lz`,
+        17 `xfont2_*` exports) and `/usr/bin`-style `xfonttest` prints `9/9 checks passed` under PrismOS
+5. [ ] `libxcvt` (meson), `libxkbfile` -- both are hard `xorg-server` dependencies of the xfree86 DDX
+6. [ ] client-side core, needed by `xkbcomp` and `xinit` (see 3.3): `libXau`, `xcb-proto` (data only, host python),
+        `libxcb`, `libX11` (builds a host `makekeys`: `CC_FOR_BUILD`), then `libXext`
+7. [ ] `xkbcomp` + `xkeyboard-config` (the server execs `xkbcomp` at start-up to compile keymaps)
+8. [ ] `xorg-server` (see 3.1)
+9. [ ] input driver: `xf86-input-evdev` (+ `libevdev`, `mtdev`) -- see 3.3
+10. [ ] `xinit` (`xinit` + `startx`), `xauth`, and a test client (see 3.3)
+11. [ ] build tooling: cross `meson` / `ninja`, `pkg-config` (the existing
+        `cross.txt` in `ports/toolchain` is the starting point; the xorg ports each write their own
+        cross file, FreeType's adds `sys_root`)
 
 ### 3.1 Target `xorg-server` configuration
 
@@ -115,18 +121,80 @@ with a minimal `xorg.conf` (`Driver "modesetting"`, `kmsdev
       TLS and host-import checks are the likeliest to show a kernel / rtld gap.
 - [ ] plan B: build `modesetting`, `fb`, `evdev` statically into the server
 
+### 3.3 Critical path to `startx`
+
+The shortest road from where the tree is to `startx` bringing up Xorg and one
+client.  Each step unlocks the next; nothing here needs more than the ports
+above plus the few kernel checks at the end.
+
+| # | Step | Needs | Gives |
+|---|------|-------|-------|
+| 1 | steps 1-4 of section 3 (`make xorg libdrm pixman xfont`) | `make mlibc` | `xfont2.pc`, `pixman-1.pc`, `libdrm.pc`, protocol headers |
+| 2 | `libxcvt`, `libxkbfile` | 1 | `libxcvt.pc`, `xkbfile.pc` |
+| 3 | `libXau`, `xcb-proto`, `libxcb`, `libX11` | `xtrans`, `xorgproto` (done) | `x11.pc`: needed by `xkbcomp` and `xinit` |
+| 4 | `xkbcomp`, `xkeyboard-config` | 2, 3 | keymap compiler + `/usr/share/X11/xkb` |
+| 5 | `xorg-server` (3.1) | 1, 2, 4 | `Xorg`, `modesetting_drv.so`, `libfb.so`, `libshadow.so`, ... |
+| 6 | `xf86-input-evdev` (+ `libevdev`, `mtdev`) | 5 | keyboard and mouse on `/dev/input/event0/1` |
+| 7 | `xinit` (`startx`), `xauth`, a test client | 3, 5 | `startx` |
+| 8 | image packaging (`make root`) | all | `/usr/bin/Xorg`, modules, xkb data, `xorg.conf` |
+
+Notes that change the order or the effort:
+
+- **`libX11` is on the path even though the server does not link it**:
+  `xkbcomp` and `xinit` do.  Without them the server starts, but nothing
+  compiles a keymap and `startx` cannot wait for the server.
+- **A test client of our own is faster than the usual ones.**  `xdpyinfo`,
+  `xev`, `xterm` pull `libXext`, `libXt`, `libXaw`, ... An in-tree `xhello`
+  (like `xfonttest`: opens the display through `libxcb`, maps one window,
+  paints it, exits) reaches M5 and M7 without the toolkit stack; `startx`
+  runs it from `~/.xinitrc`.  The real clients come after.
+- **Fonts need no data files on first boot**: libXfont2's built-in fonts
+  (`--enable-builtins`, on by default) provide `fixed` and `cursor`, which
+  is what the server insists on.  `xfont2.pc` is therefore the only font
+  requirement, `fonts-misc` can wait.
+- **`Xorg` is a dynamic PIE linked `--export-dynamic`** (plan A of 3.2):
+  `modesetting_drv.so` and the `libfb` / `libshadow` modules are `dlopen`ed
+  and bind to the server's own symbols.  `ports/toolchain/dltest` already
+  exercises exactly this shape, and the 4 MiB executable cap is gone
+  (phase 3, "streams each `PT_LOAD`"), so the server's size is not a
+  constraint.  Plan B (3.2, built-in drivers) stays the fallback.
+- **Decisions the first `meson setup` of `xorg-server` forces**, to take
+  from the tarball's own `meson_options.txt` rather than from here:
+  `libpciaccess` (build it, needing the `/sys/bus/pci` of 2.4b, or turn the
+  PCI probe off if the release has the option), a SHA-1 provider (the
+  `openssl` port's `libcrypto` is available), `-Dxdmcp=false`, and whether
+  `libXau` is mandatory (`os/auth.c`).
+
+Kernel checks before M4 (a grep of `sys/kern/src` for each, not a boot):
+
+- **present**: `VT_*` (`GETSTATE`, `OPENQRY`, `ACTIVATE`, `WAITACTIVE`,
+  `SETMODE`), `KDSETMODE` / `KD_GRAPHICS`, `KDSKBMODE` (`K_RAW`, `K_OFF`),
+  `/dev/tty0`, `/dev/console`, `setsid` + `TIOCSCTTY`, `EVIOCGRAB`,
+  `EVIOCGBIT`, `/dev/urandom`, `uname`.
+- **absent**: **`iopl` / `ioperm`**.  On x86 the server's `xf86EnableIO`
+  asks for I/O port access; with the `modesetting` driver nothing needs the
+  ports, so the cheap fix is a syscall that succeeds without granting
+  anything (to confirm at M4: if the server only warns, nothing to do).
+  There is also no `/dev/mem`, which is intended: nothing on this path
+  should open it.
+- **to watch at M4**: `DRM_IOCTL_SET_MASTER` / `DROP_MASTER` and the dumb
+  buffer `MAP_DUMB` + `mmap` of `/dev/dri/card0`, which the server uses and
+  `drmtest` (M3) only partly covers.
+
 ## 4. Validation milestones
 
 | Milestone | Test |
 |-----------|------|
 | M1 | a test program installs an `SA_SIGINFO` handler and receives `si_code` |
 | M2 | two processes share a page via `shm_open` + `MAP_SHARED` |
-| M3 | `libdrm`: `drmModeGetResources()` returns the virtual connector |
+| M3 | `libdrm`: `drmModeGetResources()` returns the virtual connector -- **done** (`drmtest` PASS) |
+| M3b | `xfonttest`: `xfonttest: N/N checks passed` (zlib, FreeType, libfontenc, libXfont2 linked and running) -- **done, 9/9** |
 | M4 | `Xorg :0` starts and shows a gray background (modesetting, shadow fb) |
 | M5 | `xdpyinfo` connects through `/tmp/.X11-unix/X0` |
 | M6 | keyboard and mouse respond (`xev`) |
 | M7 | `xterm` or `xclock` shows a window |
 | M8 | MIT-SHM active (`xdpyinfo` lists `MIT-SHM`) |
+| M9 | `startx` from a login shell: `Xorg` up on vt1, `~/.xinitrc` client visible, clean exit back to the shell |
 
 ## 5. After Xorg
 
