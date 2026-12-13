@@ -280,6 +280,23 @@ $B/xfont.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $(XFONT_
 	sh usr/ports/xfont/build.sh
 	@touch $@
 
+# ---- Xorg, step 2: libxcvt, libxkbfile ---------------------------------------
+# usr/ports/xkbcvtfile cross-builds libxcvt (meson) and libxkbfile
+# (autotools, --host=x86_64-prismos) against xorgproto and the mlibc
+# sysroot through libdrm's prism-cc driver.  Both install into the same
+# sysroot as usr/ports/xorg, build/xorg-native/sysroot; nothing goes into
+# the image.  Requires `make xorg` first for protocol headers and macros.
+#
+#   make xkbcvtfile   fetch, build libxcvt and libxkbfile, verify
+
+XKBCVTFILE_PORT_FILES := $(shell find usr/ports/xkbcvtfile -type f | sort) usr/ports/libdrm/prism-cc
+
+xkbcvtfile: $B/xkbcvtfile.stamp
+$B/xkbcvtfile.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $(XKBCVTFILE_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xkbcvtfile/build.sh
+	@touch $@
+
 # The applets the image carries as /usr/bin symlinks to busybox: the
 # roadmap's own list (3.4.1's ash ls cat echo mkdir rm cp mv + 3.4.4's ps
 # mount df grep sed awk tar vi) plus the small utilities a session leans
