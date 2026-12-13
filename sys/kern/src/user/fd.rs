@@ -122,7 +122,9 @@ const MAX_RW: usize = 4096;
 /// 5.2).  Pipes, ttys and devices keep MAX_RW.
 const MAX_RW_FILE: usize = 256 * 1024;
 /// Kernel scratch per chunk (a syscall must not eat the 16 KiB stack).
-const CHUNK: usize = 256;
+/// Shared with the Linux layer's write (linux/user/fd.rs), which uses the
+/// same scratch size for its own paths.
+pub(crate) const CHUNK: usize = 256;
 /// Pipe buffer size (classic 16 KiB, a quarter of Linux's 64 KiB).
 const PIPE_CAPACITY: usize = 16 * 1024;
 /// Longest a blocking read parks before -EAGAIN (see the header).
@@ -236,7 +238,10 @@ fn term_of(kind: &Kind) -> Option<tty::Term> {
 
 /// One open file description: Rc-shared by the fd tables that reference it.
 pub struct FileDesc {
-    kind: Kind,
+    /// What the description is connected to.  Read by both ABIs' syscall
+    /// implementations (this module for PrismOS, linux/user/fd.rs for
+    /// Linux) to dispatch on the connection.
+    pub(crate) kind: Kind,
     /// The flags `open` got (O_READ / O_WRITE / O_APPEND / O_NONBLOCK):
     /// readable and writable are checked here, uniformly for every kind.
     /// A `Cell` because fcntl(F_SETFL) rewrites what every sharer sees.
@@ -299,8 +304,10 @@ impl Drop for FileDesc {
 
 /// The shared state of one pipe: the ring buffer plus how many descriptions
 /// are alive on each end (a `dup` / a fork clone shares a description, so
-/// it does not count twice).
-struct Pipe {
+/// it does not count twice).  Visible to the crate so both ABIs' write
+/// implementations can carry the `Kind::Pipe*` payload around; the fields
+/// stay inside this module.
+pub(crate) struct Pipe {
     buf: VecDeque<u8>,
     readers: u32,
     writers: u32,
@@ -720,7 +727,7 @@ fn read_random(blocking: bool, nonblock: bool, buf: u64, len: usize) -> i64 {
 }
 
 /// A write to /dev/random stirs the bytes into the pool (no credit).
-fn write_random(buf: u64, len: usize) -> i64 {
+pub(crate) fn write_random(buf: u64, len: usize) -> i64 {
     let mut chunk = [0u8; CHUNK];
     let mut done = 0usize;
     while done < len {
@@ -953,7 +960,10 @@ pub fn sys_write(fd: u64, buf: u64, len: u64) -> i64 {
     }
 }
 
-fn write_vfs(slot: usize, buf: u64, len: usize) -> i64 {
+/// The VFS write primitive behind both ABIs' `write` (this file for
+/// PrismOS, linux/user/fd.rs for Linux): chunk the buffer through user
+/// memory onto the open VFS slot.
+pub(crate) fn write_vfs(slot: usize, buf: u64, len: usize) -> i64 {
     let mut chunk = [0u8; CHUNK];
     let mut done = 0usize;
     while done < len {
@@ -972,7 +982,8 @@ fn write_vfs(slot: usize, buf: u64, len: usize) -> i64 {
     done as i64
 }
 
-fn write_console(buf: u64, len: usize) -> i64 {
+/// The console write primitive behind both ABIs' `write`.
+pub(crate) fn write_console(buf: u64, len: usize) -> i64 {
     let mut chunk = [0u8; CHUNK];
     let mut done = 0usize;
     while done < len {
@@ -990,7 +1001,7 @@ fn write_console(buf: u64, len: usize) -> i64 {
 /// only it -- the sanitised write_bytes path minus its serial tee, which
 /// is what keeps a console session's prompt off ttyS0 (the serial session
 /// is busy answering the same keystrokes there itself).
-fn write_vga(buf: u64, len: usize) -> i64 {
+pub(crate) fn write_vga(buf: u64, len: usize) -> i64 {
     let mut chunk = [0u8; CHUNK];
     let mut done = 0usize;
     while done < len {
@@ -1008,7 +1019,7 @@ fn write_vga(buf: u64, len: usize) -> i64 {
 /// the one output translation a terminal needs -- OPOST / ONLCR, newline
 /// as CR LF (what the line's own termios asks for).  No sanitiser: a real
 /// terminal is exactly where a program may send its escapes.
-fn write_serial(buf: u64, len: usize) -> i64 {
+pub(crate) fn write_serial(buf: u64, len: usize) -> i64 {
     let onlcr = {
         let mut t = [0u8; tty::TERMIOS_LEN];
         tty::get_termios(tty::Term::Serial, &mut t);
@@ -1034,7 +1045,7 @@ fn write_serial(buf: u64, len: usize) -> i64 {
 }
 
 /// /dev/null and /dev/zero: validate the whole buffer, report it written.
-fn write_sink(buf: u64, len: usize) -> i64 {
+pub(crate) fn write_sink(buf: u64, len: usize) -> i64 {
     let mut chunk = [0u8; CHUNK];
     let mut done = 0usize;
     while done < len {
@@ -1047,7 +1058,9 @@ fn write_sink(buf: u64, len: usize) -> i64 {
     done as i64
 }
 
-fn write_pipe(pipe: &Rc<RefCell<Pipe>>, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 {
+/// The pipe-write primitive behind both ABIs' `write` (blocking, bounded,
+/// the SIGPIPE rule inside).
+pub(crate) fn write_pipe(pipe: &Rc<RefCell<Pipe>>, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 {
     let nonblock = desc.flags() & O_NONBLOCK != 0;
     let start = uptime_ms();
     let mut chunk = [0u8; CHUNK];

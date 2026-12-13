@@ -110,7 +110,7 @@ pub(super) fn read(c: &Counter, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i6
 /// `write(2)` on an eventfd: exactly 8 bytes in (the value to add),
 /// `-EINVAL` for a shorter buffer or the value u64::MAX.  Parks while the sum
 /// would overflow, unless O_NONBLOCK.
-pub(super) fn write(c: &Counter, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 {
+pub(crate) fn write(c: &Counter, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 {
     if len < 8 {
         return -EINVAL;
     }

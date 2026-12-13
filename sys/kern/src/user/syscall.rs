@@ -152,6 +152,7 @@
 
 use crate::arch::intr::IsrFrame;
 use crate::mem::vmm::AddressSpace;
+use crate::user::abi::Abi;
 use crate::user::elf;
 use crate::user::fd;
 use crate::user::futex;
@@ -274,6 +275,18 @@ fn sys_execve(frame: &mut IsrFrame, path_p: u64, argv_p: u64, envp_p: u64) -> i6
     unsafe { cur.aspace.as_ref().unwrap().activate() };
     drop(old);
     cur.name = elf::base_name(&abs);
+    // The ABI of the new image (the loader that built it decided, see
+    // user/abi.rs): from the next instruction in ring 3 on, the process's
+    // system calls speak that world's numbers to that world's dispatcher.
+    cur.abi = new.abi;
+    // A Linux image lives in the Linux system's namespace (linux/fs/
+    // path.rs): its cwd moves inside the Linux root -- what the process
+    // calls "/" -- so every path the Linux layer resolves for it from now
+    // on stays inside by construction.  A PrismOS image keeps the cwd it
+    // had: the two worlds' paths never mix.
+    if cur.abi == Abi::Linux {
+        cur.cwd = crate::linux::fs::path::clamp_cwd(&cur.cwd);
+    }
     // /proc's view of the new image (phase 3.3): the command line it was
     // started with and the binary it became.
     cur.argv = flat;
@@ -312,6 +325,14 @@ fn sys_execve(frame: &mut IsrFrame, path_p: u64, argv_p: u64, envp_p: u64) -> i6
 /// The dispatcher: called from `syscall_entry` (usermode.rs) with the trap
 /// frame on the current process's kernel stack.  `exit` never returns.
 pub extern "C" fn dispatch(frame: &mut IsrFrame) {
+    // One hardware entry, two syscall worlds (user/abi.rs): the ABI of the
+    // running process picks the dispatcher.  A Linux program's numbers go
+    // straight to the Linux implementations (linux/syscall.rs) -- no
+    // conversion, no wrapping, no PrismOS call in between; the same
+    // `syscall` stub built the same frame for either.
+    if process::current().map_or(false, |p| p.abi == Abi::Linux) {
+        return crate::linux::syscall::dispatch(frame);
+    }
     let (a0, a1, a2) = (frame.rdi, frame.rsi, frame.rdx);
     // TEMP: the ash exit(0) hunt -- every userland syscall trace.
     

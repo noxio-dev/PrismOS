@@ -3,13 +3,14 @@
 //
 // Which system-call ABI an ELF executable was built for.
 //
-// PrismOS has its own system call numbering, so a program built for Linux
-// cannot run here, whatever its ELF header says.  `execve` therefore looks
-// at the program before mapping it: a PrismOS program is loaded as always,
-// a Linux one is handed to the compatibility handler (`LINUX_COMPAT`), the
-// same way a `#!` script is handed to its interpreter.  Today the handler
-// only says that Linux programs are not supported; a real Linux layer can
-// replace it later without touching the kernel.
+// PrismOS has its own system call numbering, so the ABI decides the world
+// a program runs in: `execve` looks at the program before mapping it -- a
+// PrismOS one is loaded by the PrismOS loader (user/elf.rs), a Linux one
+// by the Linux layer's own loader (linux/fs/binfmt_elf) -- and the ABI the
+// loader served rides on the loaded image.  From its first instruction on
+// the process speaks that ABI's numbers to that ABI's dispatcher and
+// implementations (user/syscall.rs vs linux/syscall.rs): two syscall
+// worlds side by side, nothing converts between them.
 //
 // The decision is pure (it reads the program headers already in memory), so
 // the host tests include this file as it is (tests/abi_host.rs).
@@ -31,9 +32,6 @@ pub enum Abi {
     Prism,
     Linux,
 }
-
-/// Where the kernel sends Linux programs: `LINUX_COMPAT <program> args...`.
-pub const LINUX_COMPAT: &str = "/usr/sbin/linux-compat";
 
 const PT_INTERP: u32 = 3;
 const PT_NOTE: u32 = 4;

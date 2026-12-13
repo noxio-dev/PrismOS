@@ -222,6 +222,13 @@ pub struct Process {
     /// The binary path that was executed (phase 3.3, for /proc/<pid>/exe):
     /// absolute, set by `execve` and the boot hand-over.
     pub exe: String,
+    /// Which system call ABI this process speaks (user/abi.rs): PrismOS's
+    /// own numbers, or Linux's.  `execve` picks the loader from the ELF and
+    /// the ABI the loader served rides on the loaded image; `fork`
+    /// inherits it.  The syscall entry (user/syscall.rs) dispatches on it:
+    /// a Linux number goes straight to the Linux implementation, a PrismOS
+    /// number to PrismOS's own -- nothing in between.
+    pub abi: crate::user::abi::Abi,
     /// File creation mask (phase 3.3): applied by `mkdir` and kept across
     /// `fork` and `execve` (POSIX).  File creation through `open` keeps the
     /// VFS's fixed mode until chmod lands (roadmap 3.4.2).
@@ -601,6 +608,7 @@ fn spawn_common(
         cwd,
         argv: Vec::new(),
         exe: String::new(),
+        abi: crate::user::abi::Abi::Prism,
         umask: 0o022,
         rlim: crate::user::rlimit_core::RlimitTable::new(
             crate::user::usermode::USER_STACK_SIZE,
@@ -689,7 +697,25 @@ pub fn spawn_user_prio(prog: &Prog, prio: u8) -> Result<u64, &'static str> {
 pub fn spawn_loaded(name: String, prog: Loaded, prio: u8, timeout_ticks: u64) -> Result<u64, &'static str> {
     let brk = prog.image_end;
     let cwd = String::from(crate::fs::fsys::cwd());
-    spawn_common(name, Some(prog.aspace), Entry::User, (prog.entry, prog.rsp), timeout_ticks, prio, 0, cwd, brk, brk)
+    // The image's ABI is the process's (user/abi.rs): a Linux ELF loaded by
+    // the Linux layer's loader speaks Linux's numbers from its first system
+    // call on, a PrismOS one PrismOS's own.
+    let abi = prog.abi;
+    let spawned = spawn_common(name, Some(prog.aspace), Entry::User, (prog.entry, prog.rsp), timeout_ticks, prio, 0, cwd, brk, brk);
+    if let Ok(pid) = spawned {
+        // Single CPU: the child cannot run before the caller yields, so the
+        // fixup lands before its first switch -- the same pattern fork uses.
+        let _ = with_pid_mut(pid, |c| {
+            c.abi = abi;
+            // A Linux image also moves its cwd inside the Linux system's
+            // root (linux/fs/path.rs): what the process calls "/" is
+            // /usr/linux, and its relative paths must resolve there.
+            if abi == crate::user::abi::Abi::Linux {
+                c.cwd = crate::linux::fs::path::clamp_cwd(&c.cwd);
+            }
+        });
+    }
+    spawned
 }
 
 /// Spawn a kernel thread (runs `f` in ring 0 on its own kernel stack).
@@ -787,6 +813,9 @@ pub fn fork_current(frame: &IsrFrame) -> i64 {
     // The child shares the parent's open descriptions (Rc bumps): the
     // tables are separate, what they point at is not.
     let fds = cur.fds.fork_copy();
+    // The child speaks the parent's ABI: it returns into the same image,
+    // whose loader decided which syscall world it lives in.
+    let abi = cur.abi;
     // The child keeps the parent's working directory and program break
     // (phase 3.1: the COW clone copies the heap pages, so the break value
     // carries over as is) -- and its TLS pointers (phase 3.2: the child
@@ -833,6 +862,7 @@ pub fn fork_current(frame: &IsrFrame) -> i64 {
                 c.gs_base = gs_base;
                 c.argv = argv;
                 c.exe = exe;
+                c.abi = abi;
                 c.umask = umask;
                 c.rlim = rlim;
                 c.cred = cred;

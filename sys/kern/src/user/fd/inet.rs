@@ -779,7 +779,7 @@ pub(super) fn read(s: &Rc<RefCell<InetSock>>, desc: &Rc<FileDesc>, buf: u64, len
 }
 
 /// `write(2)` on an AF_INET socket.
-pub(super) fn write(s: &Rc<RefCell<InetSock>>, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 {
+pub(crate) fn write(s: &Rc<RefCell<InetSock>>, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 {
     let len = len.min(SEND_MAX);
     let mut data = alloc::vec![0u8; len];
     if len > 0 && !copy_in(buf, 0, &mut data) {
