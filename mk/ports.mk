@@ -326,3 +326,17 @@ $B/openssh.stamp: $B/openssl.stamp $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/
 	@mkdir -p $(@D)
 	OPENSSH_NO_CHROOT=$(OPENSSH_NO_CHROOT) sh usr/ports/openssh/build.sh
 	@touch $@
+
+# ---- rustc: a cross Rust compiler targeting x86_64-unknown-prismos ----------
+# usr/ports/rustc patches Rust 1.100.1 with a new tier-3 target and builds
+# std for it on mlibc.  Simple port, never run -- see usr/ports/rustc/README.md.
+#
+#   make rustc        build/rustc-out/bin/rustc
+
+RUSTC_PORT_FILES := $(shell find usr/ports/rustc -type f | sort)
+
+rustc: $B/rustc.stamp
+$B/rustc.stamp: $B/toolchain/usr/.stamp $(RUSTC_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/rustc/build.sh
+	@touch $@

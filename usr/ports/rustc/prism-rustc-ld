@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 noxio-dev
+#
+# prism-rustc-ld -- the linker rustc calls for x86_64-unknown-prismos.
+#
+# rustc drives the link like a gcc: objects, rlibs, -l/-L, and a dozen
+# flags aimed at a Linux libc.so.  PrismOS links its programs differently
+# (tools/prism.py's static-PIE sandwich: Scrt1 / crti / crtbeginS / objects /
+# libc.a + libgcc / crtendS / crtn, the layout the kernel's ELF loader
+# expects).  This wrapper keeps only what the sandwich needs -- the output,
+# the objects and archives, the -l libraries -- and drops the rest.
+#
+#   rustc --target x86_64-unknown-prismos \
+#         -C linker=build/rustc-out/bin/prism-rustc-ld hello.rs
+#
+# It finds the toolchain relative to itself: build/rustc-out/bin and
+# usr/ports/rustc are both three levels below the repo root.
+import os
+import shlex
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+PREFIX = os.environ.get("PRISM_PREFIX", os.path.join(REPO, "build", "toolchain", "usr"))
+SYSROOT = os.path.join(PREFIX, "x86_64-prismos")
+CC = os.path.join(PREFIX, "bin", "x86_64-prismos-gcc")
+LD = os.path.join(PREFIX, "bin", "x86_64-prismos-ld")
+LIBDIR = os.path.join(SYSROOT, "usr", "lib")
+
+# libraries rustc/std ask for by habit that mlibc does not ship as archives
+SKIP_LIBS = {"rt", "pthread", "dl", "util", "gcc_s", "c_nonshared"}
+
+
+def die(msg):
+    sys.stderr.write("prism-rustc-ld: %s\n" % msg)
+    sys.exit(1)
+
+
+def expand(argv):
+    """Expand @response files (rustc uses them for very long links)."""
+    out = []
+    for a in argv:
+        if a.startswith("@") and os.path.isfile(a[1:]):
+            with open(a[1:]) as f:
+                out.extend(expand(shlex.split(f.read())))
+        else:
+            out.append(a)
+    return out
+
+
+def cc_query(flag):
+    try:
+        return subprocess.check_output([CC, flag], text=True).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+
+
+def main():
+    args = expand(sys.argv[1:])
+    out = None
+    inputs = []   # objects and archives, in command-line order
+    libs = []     # -l names
+    ldirs = []    # -L directories
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-o":
+            out = args[i + 1]
+            i += 2
+            continue
+        if a == "-L":
+            ldirs.append(args[i + 1])
+            i += 2
+            continue
+        if a.startswith("-L"):
+            ldirs.append(a[2:])
+        elif a == "-l":
+            libs.append(args[i + 1])
+            i += 2
+            continue
+        elif a.startswith("-l"):
+            libs.append(a[2:])
+        elif not a.startswith("-") and a.endswith((".o", ".obj", ".a", ".rlib")):
+            inputs.append(a)
+        # everything else (-m64, -pie, -nodefaultlibs, -Wl,..., -Bstatic ...)
+        # is aimed at a Linux libc.so link and is dropped on purpose
+        i += 1
+    if not out:
+        die("no -o")
+    if not inputs:
+        die("nothing to link")
+
+    resolved = []
+    for l in libs:
+        if l in SKIP_LIBS:
+            continue
+        found = None
+        for d in ldirs + [LIBDIR]:
+            p = os.path.join(d, "lib%s.a" % l)
+            if os.path.isfile(p):
+                found = p
+                break
+        if not found:
+            # the compiler's own libraries (libgcc_eh.a lives in its dir)
+            p = cc_query("-print-file-name=lib%s.a" % l)
+            if os.path.isabs(p) and os.path.isfile(p):
+                found = p
+        if not found:
+            die("cannot resolve -l%s (no lib%s.a in -L dirs, the sysroot or the compiler)" % (l, l))
+        resolved.append(found)
+
+    libc = os.path.join(LIBDIR, "libc.a")
+    if not os.path.isfile(libc):
+        die("no libc.a in the sysroot -- run `make mlibc` first")
+    libgcc = cc_query("-print-libgcc-file-name")
+    crtbegin = cc_query("-print-file-name=crtbeginS.o")
+    crtend = cc_query("-print-file-name=crtendS.o")
+    if not (libgcc and os.path.isfile(crtbegin) and os.path.isfile(crtend)):
+        die("the toolchain's crtbeginS/crtendS/libgcc are not where %s says" % CC)
+
+    cmd = [
+        LD, "-m", "elf_x86_64", "-pie", "--no-dynamic-linker",
+        "-z", "separate-code", "-z", "max-page-size=4096",
+        "-z", "noexecstack", "-z", "norelro", "-e", "_start",
+        "--gc-sections", "--eh-frame-hdr",
+        "-o", out,
+        os.path.join(LIBDIR, "Scrt1.o"), os.path.join(LIBDIR, "crti.o"),
+        crtbegin,
+    ]
+    cmd += [x for x in inputs if x.endswith((".o", ".obj"))]
+    cmd += ["--start-group", libc]
+    cmd += [x for x in inputs if not x.endswith((".o", ".obj"))]
+    cmd += resolved
+    cmd += [libgcc, "--end-group", crtend, os.path.join(LIBDIR, "crtn.o")]
+    sys.exit(subprocess.call(cmd))
+
+
+main()
