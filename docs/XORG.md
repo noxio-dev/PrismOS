@@ -77,9 +77,13 @@ Suggested build order:
         tree built it and both libfontenc and libXfont2 link it.  **Built and run**: `make xfont` completes against the
         cross toolchain (fontenc 1.1.8, xfont2 2.0.7, `xfont2 --static` closure `-lXfont2 -lm -lfontenc -lfreetype -lz`,
         17 `xfont2_*` exports) and `/usr/bin`-style `xfonttest` prints `9/9 checks passed` under PrismOS
-5. [ ] `libxcvt` (meson), `libxkbfile` -- both are hard `xorg-server` dependencies of the xfree86 DDX; **`libxcvt` 0.1.3 built and installed** into `build/xorg-native/sysroot` via `usr/ports/xkbcvtfile/build.sh` (`make xkbcvtfile`), `libxkbfile` 1.1.3 deferred until `libX11` is in the sysroot (`Package 'x11' not found` at configure)
-6. [ ] client-side core, needed by `xkbcomp` and `xinit` (see 3.3): `libXau`, `xcb-proto` (data only, host python),
-        `libxcb`, `libX11` (builds a host `makekeys`: `CC_FOR_BUILD`), then `libXext`
+5. [x] `libxcvt` -- port `ports/xkbcvtfile` (stage `xcvt`), built static.  Its meson.build declares the library with
+        `shared_library()`, so `-Ddefault_library=static` was not enough: the port rewrites it to `library()`
+6. [ ] client-side core, `ports/xcore` (`make xcore`): `libpthread-stubs`, `libXau`, `xcb-proto` (host python,
+        data), `libxcb`, `libX11` (host-built `makekeys`, `--with-keysymdefdir` on the sysroot), `xcoretest`.
+        Written, tested on the host; **to run**.  Needed by `libxkbfile` (its configure stops with
+        "Package x11 was not found" -- confirmed), `xkbcomp` and `xinit`
+6b. [ ] `libxkbfile` (`ports/xkbcvtfile`, stage `xkbfile`) -- **after step 6**, a hard `xorg-server` dependency
 7. [ ] `xkbcomp` + `xkeyboard-config` (the server execs `xkbcomp` at start-up to compile keymaps)
 8. [ ] `xorg-server` (see 3.1)
 9. [ ] input driver: `xf86-input-evdev` (+ `libevdev`, `mtdev`) -- see 3.3
@@ -130,10 +134,11 @@ above plus the few kernel checks at the end.
 | # | Step | Needs | Gives |
 |---|------|-------|-------|
 | 1 | steps 1-4 of section 3 (`make xorg libdrm pixman xfont`) | `make mlibc` | `xfont2.pc`, `pixman-1.pc`, `libdrm.pc`, protocol headers |
-| 2 | `libxcvt`, `libxkbfile` | 1 | `libxcvt.pc`, `xkbfile.pc` |
-| 3 | `libXau`, `xcb-proto`, `libxcb`, `libX11` | `xtrans`, `xorgproto` (done) | `x11.pc`: needed by `xkbcomp` and `xinit` |
-| 4 | `xkbcomp`, `xkeyboard-config` | 2, 3 | keymap compiler + `/usr/share/X11/xkb` |
-| 5 | `xorg-server` (3.1) | 1, 2, 4 | `Xorg`, `modesetting_drv.so`, `libfb.so`, `libshadow.so`, ... |
+| 2 | `libxcvt` (done) | 1 | `libxcvt.pc`, `libxcvt.a` |
+| 3 | `libpthread-stubs`, `libXau`, `xcb-proto`, `libxcb`, `libX11` (`make xcore`) | `xtrans`, `xorgproto` (done) | `x11.pc`: needed by `libxkbfile`, `xkbcomp` and `xinit` |
+| 3b | `libxkbfile` | 3 | `xkbfile.pc` |
+| 4 | `xkbcomp`, `xkeyboard-config` | 3, 3b | keymap compiler + `/usr/share/X11/xkb` |
+| 5 | `xorg-server` (3.1) | 1, 2, 3b, 4 | `Xorg`, `modesetting_drv.so`, `libfb.so`, `libshadow.so`, ... |
 | 6 | `xf86-input-evdev` (+ `libevdev`, `mtdev`) | 5 | keyboard and mouse on `/dev/input/event0/1` |
 | 7 | `xinit` (`startx`), `xauth`, a test client | 3, 5 | `startx` |
 | 8 | image packaging (`make root`) | all | `/usr/bin/Xorg`, modules, xkb data, `xorg.conf` |
