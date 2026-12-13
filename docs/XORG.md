@@ -77,7 +77,7 @@ Suggested build order:
         tree built it and both libfontenc and libXfont2 link it.  **Built and run**: `make xfont` completes against the
         cross toolchain (fontenc 1.1.8, xfont2 2.0.7, `xfont2 --static` closure `-lXfont2 -lm -lfontenc -lfreetype -lz`,
         17 `xfont2_*` exports) and `/usr/bin`-style `xfonttest` prints `9/9 checks passed` under PrismOS
-5. [ ] `libxcvt` (meson), `libxkbfile` -- both are hard `xorg-server` dependencies of the xfree86 DDX
+5. [ ] `libxcvt` (meson), `libxkbfile` -- both are hard `xorg-server` dependencies of the xfree86 DDX; **`libxcvt` 0.1.3 built and installed** into `build/xorg-native/sysroot` via `usr/ports/xkbcvtfile/build.sh` (`make xkbcvtfile`), `libxkbfile` 1.1.3 deferred until `libX11` is in the sysroot (`Package 'x11' not found` at configure)
 6. [ ] client-side core, needed by `xkbcomp` and `xinit` (see 3.3): `libXau`, `xcb-proto` (data only, host python),
         `libxcb`, `libX11` (builds a host `makekeys`: `CC_FOR_BUILD`), then `libXext`
 7. [ ] `xkbcomp` + `xkeyboard-config` (the server execs `xkbcomp` at start-up to compile keymaps)
