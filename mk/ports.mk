@@ -257,6 +257,29 @@ $B/pixman.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(PIXMAN_PORT_FILES)
 	sh usr/ports/pixman/build.sh
 	@touch $@
 
+# ---- Xorg, step 4: zlib, FreeType, libfontenc, libXfont2 ---------------------
+# usr/ports/xfont cross-builds the font stack xorg-server's xfree86 DDX
+# configures against (xfont2.pc pulls the other three in): zlib 1.3.1
+# (nothing in the tree built it before), FreeType 2.13.3 (meson),
+# libfontenc 1.1.8 and libXfont2 2.0.7 (autotools, --host=x86_64-prismos,
+# config.sub taught the triplet), all static, through libdrm's prism-cc
+# driver.  They install into the same sysroot as usr/ports/xorg,
+# build/xorg-native/sysroot, and the port builds build/xfont-out/xfonttest;
+# nothing goes into the image.  libXfont2 configures against fontsproto and
+# xtrans, so `make xorg` runs first.
+#
+#   make xfont        fetch, build the four, verify, build xfonttest
+#   XFONT_FT_ZLIB=system make xfont   FreeType links the zlib built here
+#                                     instead of its own inflate
+
+XFONT_PORT_FILES := $(shell find usr/ports/xfont -type f | sort) usr/ports/libdrm/prism-cc
+
+xfont: $B/xfont.stamp
+$B/xfont.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $(XFONT_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xfont/build.sh
+	@touch $@
+
 # The applets the image carries as /usr/bin symlinks to busybox: the
 # roadmap's own list (3.4.1's ash ls cat echo mkdir rm cp mv + 3.4.4's ps
 # mount df grep sed awk tar vi) plus the small utilities a session leans
