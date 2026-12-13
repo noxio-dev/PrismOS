@@ -36,3 +36,26 @@
  MODULE_ID("$Id: new_pair.c,v 1.27 2025/12/27 12:41:23 tom Exp $")
  
  #if NCURSES_EXT_COLORS
+--- a/ncurses/base/lib_set_term.c
++++ b/ncurses/base/lib_set_term.c
+@@ -595,9 +595,17 @@
+ 			   && _nc_locale_breaks_acs(sp->_term));
+ #endif
+     env = _nc_get_locale();
+-    sp->_legacy_coding = ((env == NULL)
+-			  || !strcmp(env, "C")
+-			  || !strcmp(env, "POSIX"));
++    /*
++     * PrismOS: the C locale IS UTF-8 here (mlibc's codeset and charcode, see
++     * ports/mlibc), and no other locale exists.  Legacy coding would send
++     * every byte >= 0x80 that the C locale's isprint() rejects through
++     * unctrl() ("M-C" "M-)" for a typed e-acute) instead of building the
++     * wide character, so it only applies when the locale is not Unicode.
++     */
++    sp->_legacy_coding = (((env == NULL)
++			   || !strcmp(env, "C")
++			   || !strcmp(env, "POSIX"))
++			  && !sp->_screen_unicode);
+     T(("legacy-coding %d", sp->_legacy_coding));
+ 
+     sp->_nc_sp_idcok = TRUE;

@@ -145,6 +145,12 @@ UTF-8, unconditionally (the patch lives in `ports/mlibc`), because the
 PrismOS console IS UTF-8 — unifont, one glyph per codepoint — and the
 keymap already produces it (vi's 8-bit input rode the same decision).
 
+The codeset follows the same decision: the C locale's `_NL_CTYPE_CODESET_NAME`
+is `UTF-8` (same patch), because nano asks `nl_langinfo(CODESET)` to choose
+between its UTF-8 and 8-bit modes.  With `ANSI_X3.4-1968` it ran 8-bit: a
+typed é (two bytes) counted two columns while the console drew one glyph,
+leaving a stray space and a screen one keystroke behind.
+
 The Makefile's root rule copies the dynamic couple and the terminfo into
 the image: `nano` + `libncursesw.so.6` + the `prism` entry (the `make
 nano` target runs this script), then `make` repacks `build/prismos.img`.
