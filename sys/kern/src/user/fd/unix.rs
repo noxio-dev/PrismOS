@@ -712,7 +712,7 @@ pub(super) fn read(s: &Rc<RefCell<UnixSock>>, desc: &Rc<FileDesc>, buf: u64, len
 }
 
 /// write(2) on a socket.
-pub(super) fn write(s: &Rc<RefCell<UnixSock>>, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 {
+pub(crate) fn write(s: &Rc<RefCell<UnixSock>>, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 {
     let mut data = alloc::vec![0u8; len];
     if !copy_in(buf, 0, &mut data) {
         return -EFAULT;

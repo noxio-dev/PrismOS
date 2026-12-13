@@ -28,16 +28,23 @@
 //     PIE and static-PIE programs load;
 //   * the stack is the fixed size every PrismOS process gets.
 //
-// Nothing calls `load_elf_binary` yet: see linux/mod.rs.
+// `execve` calls this (user/elf.rs): the ELF's ABI picked the loader
+// before anything was mapped, a Linux ELF lands here, a PrismOS one in
+// user/elf.rs's own loader.  The ABI the image speaks rides on the
+// returned `Loaded`, so the process's system calls go to Linux's
+// dispatcher from its first instruction on.
 
 pub mod error;
 pub mod header;
 pub mod layout;
 pub mod stack;
 
+use crate::linux::fs::path;
 use crate::linux::uapi::errno::*;
 use crate::mem::vmm::{AddressSpace, PAGE, USER_BASE, USER_CODE_BASE, USER_INTERP_BASE, USER_SIGCODE, USER_STACK_TOP};
+use crate::user::abi::Abi;
 use crate::user::elf::{read_program, ExecError, Loaded, Source, ELF_STACK_SIZE};
+use alloc::string::String;
 use alloc::vec::Vec;
 use error::LoadError;
 use layout::{Layout, Limits};
@@ -84,9 +91,20 @@ pub fn load_elf_binary(
     // ELIBBAD, except a missing or unreadable file, which keeps its errno.
     let interp = match hdr.interp_path(head) {
         None => None,
-        Some(path) => {
-            let path = core::str::from_utf8(path).map_err(|_| LoadError::new(ELIBBAD, "non-UTF-8 PT_INTERP path"))?;
-            let prog = read_program(path).map_err(from_exec)?;
+        Some(raw) => {
+            let raw = core::str::from_utf8(raw).map_err(|_| LoadError::new(ELIBBAD, "non-UTF-8 PT_INTERP path"))?;
+            // The interpreter path the ELF carries is the Linux process's
+            // view ("/lib64/ld-linux-x86-64.so.2"): through the namespace
+            // (linux/fs/path.rs) the file lives under the Linux system's
+            // root in the VFS, not at the VFS root.  PT_INTERP paths are
+            // absolute in practice, so the cwd passed here (the shell's
+            // when no process is running) is never consulted.
+            let cwd = crate::user::process::current()
+                .map(|p| p.cwd.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| String::from("/"));
+            let kpath = path::to_kernel(&cwd, raw);
+            let prog = read_program(&kpath).map_err(from_exec)?;
             let ih = header::parse(prog.head(), prog.len()).map_err(|e| LoadError::new(ELIBBAD, e.what))?;
             let il = layout::plan(&ih, USER_INTERP_BASE, &limits).map_err(|e| LoadError::new(ELIBBAD, e.what))?;
             keep_clear_of_sigcode(&il)?;
@@ -129,12 +147,18 @@ pub fn load_elf_binary(
         egid: egid as u64,
         secure: false,
     };
+    // AT_EXECFN is the path the program sees: through the namespace the
+    // kernel path it was loaded from ("/usr/linux/bin/ls") is "/bin/ls".
+    // A path outside the Linux system has no name in the process's world;
+    // the kernel form stays then.  argv keeps what the caller passed: it
+    // is the caller's data, execve does not rewrite it, here either.
+    let execfn = execfn_view(execfn);
     let image = stack::build(
         USER_STACK_TOP,
         stack_bottom + STACK_HEADROOM,
         argv,
         envp,
-        execfn,
+        &execfn,
         &aux,
         crate::random::bytes16(),
     )?;
@@ -148,7 +172,27 @@ pub fn load_elf_binary(
     }
 
     let entry = interp.as_ref().map_or(main.entry, |(_, il)| il.entry);
-    Ok(Loaded { aspace, entry, rsp: image.rsp, argc: argv.len(), image_end: main.brk })
+    Ok(Loaded {
+        aspace,
+        entry,
+        rsp: image.rsp,
+        argc: argv.len(),
+        image_end: main.brk,
+        abi: Abi::Linux,
+    })
+}
+
+/// AT_EXECFN as the Linux process spells it: the namespace's reverse
+/// translation (linux/fs/path.rs) of the kernel path the program was
+/// loaded from.
+fn execfn_view(execfn: &[u8]) -> Vec<u8> {
+    match core::str::from_utf8(execfn) {
+        Ok(s) => match path::to_linux(s) {
+            Some(v) => Vec::from(v.as_bytes()),
+            None => Vec::from(execfn),
+        },
+        Err(_) => Vec::from(execfn),
+    }
 }
 
 /// The trampoline page sits at a fixed address; an image reaching it would
