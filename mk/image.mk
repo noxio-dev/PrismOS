@@ -41,7 +41,7 @@ $B/root.openssh: FORCE
 FORCE:
 
 $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf/*) \
-	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp $B/cxx.stamp $B/userland.stamp $B/bash.stamp $B/gcc-native.stamp \
+	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp $B/cxx.stamp $B/userland.stamp $B/bash.stamp $B/gcc-native.stamp $B/cpython.stamp \
 	$(DOOM_WAD) $B/root.wad $(ROOTFS_FILES)
 	rm -rf $B/root
 	mkdir -p $B/root/boot/lua $B/root/boot/defaults $B/root/boot/kernel \
@@ -120,6 +120,12 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 	# readline / termcap link reads for the prism console.
 	cp $B/bash-out/bash $B/root/usr/bin/bash
 	cp $B/bash-out/termcap $B/root/etc/termcap
+
+	# CPython: the interpreter in /usr/bin, its stdlib in /usr/lib/python3.x
+	# (prefix=/usr: getpath finds it from the executable's own directory).
+	cp $B/cpython-out/python3 $B/root/usr/bin/python3
+	ln -sf python3 $B/root/usr/bin/python
+	cp -a $B/cpython-out/usr/lib/. $B/root/usr/lib/
 
 	# Phase 5.2: native GCC compiler, drivers, libraries and headers.
 	mkdir -p $B/root/usr
