@@ -348,7 +348,7 @@ BUSYBOX_APPLETS := sh ash ls cat echo printf test [ mkdir rmdir rm cp mv ln \
 OPENSSL_PORT_FILES := $(shell find usr/ports/openssl -type f | sort)
 OPENSSH_PORT_FILES := $(shell find usr/ports/openssh -type f | sort)
 OPENSSH_NO_CHROOT ?= 0
-WITH_OPENSSH ?= 0
+WITH_OPENSSH ?= 1
 
 openssl: $B/openssl.stamp
 $B/openssl.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(OPENSSL_PORT_FILES)
@@ -379,4 +379,20 @@ rustc: $B/rustc.stamp
 $B/rustc.stamp: $B/toolchain/usr/.stamp $(RUSTC_PORT_FILES)
 	@mkdir -p $(@D)
 	sh usr/ports/rustc/build.sh
+	@touch $@
+
+# ---- CPython: cross-built Python interpreter for x86_64-prismos --------------
+# usr/ports/cpython cross-builds CPython for x86_64-prismos against the mlibc
+# sysroot via prism-cc, producing a stripped static PIE in build/cpython-out/
+# python3 under the kernel's 4 MiB whole-file read.  Requires a host Python
+# of matching major.minor version (PYTHON_FOR_BUILD, e.g. python3.12).
+#
+#   make cpython      fetch, build, stage, verify build/cpython-out/python3
+
+CPYTHON_PORT_FILES := $(shell find usr/ports/cpython -type f | sort)
+
+cpython: $B/cpython.stamp
+$B/cpython.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(CPYTHON_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/cpython/build.sh
 	@touch $@
