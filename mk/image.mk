@@ -124,6 +124,40 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 	# Phase 5.2: native GCC compiler, drivers, libraries and headers.
 	mkdir -p $B/root/usr
 	cp -a $B/gcc-native-out/usr/. $B/root/usr/
+	# ... and the sysroot it compiles against, in the NORMAL root too (what
+	# the installer flashes is build/root, not build/root-dev): without
+	# /usr/include, the crt sandwich, libc.a and libgcc the native gcc is
+	# there but `#include <stdio.h>` fails.  Same content as devroot.sh's
+	# header / libc / libgcc steps, ending with the native driver's specs.
+	set -e; \
+	CCX=$(TOOLCHAIN)/bin/x86_64-prismos-gcc; \
+	GCCDIR=$$(dirname "$$($$CCX -print-libgcc-file-name)"); \
+	GCCVER=$$($$CCX -dumpversion); \
+	GCCDEV=$B/root/usr/lib/gcc/x86_64-prismos/$$GCCVER; \
+	mkdir -p $B/root/usr/include $$GCCDEV; \
+	cp -a $(SYSROOT)/usr/include/. $B/root/usr/include/; \
+	for f in Scrt1.o crt1.o rcrt1.o crti.o crtn.o libc.a libm.a libpthread.a \
+	         libdl.a librt.a libutil.a libcrypt.a libresolv.a; do \
+		[ -f $(SYSROOT)/usr/lib/$$f ] && cp -a $(SYSROOT)/usr/lib/$$f $B/root/usr/lib/$$f; \
+	done; \
+	for f in libgcc.a libgcc_eh.a libgcov.a crtbegin.o crtbeginS.o crtbeginT.o \
+	         crtend.o crtendS.o crtfastmath.o; do \
+		[ -f $$GCCDIR/$$f ] && cp -a $$GCCDIR/$$f $$GCCDEV/$$f; \
+	done; \
+	[ -d $$GCCDIR/include ] && cp -a $$GCCDIR/include $$GCCDEV/ || true; \
+	for f in libstdc++.a libsupc++.a libstdc++.so libgcc_s.so; do \
+		for d in $$GCCDIR $$GCCDIR/.. $(SYSROOT)/usr/lib $(TOOLCHAIN)/x86_64-prismos/lib; do \
+			[ -f $$d/$$f ] && { cp -a $$d/$$f $B/root/usr/lib/$$f; break; }; \
+		done; \
+	done; \
+	$$CCX -dumpspecs | awk 'BEGIN { RS = ""; ORS = "\n\n" } /^\*libgcc:\n/ { print }' > $$GCCDEV/specs; \
+	for a in $B/root/usr/lib/*.a $$GCCDEV/*.a; do \
+		[ -f $$a ] && $(TOOLCHAIN)/bin/x86_64-prismos-strip --strip-debug $$a 2>/dev/null || true; \
+	done; \
+	[ -f $B/root/usr/include/stdio.h ] || { echo "root: stdio.h missing from the sysroot (run make mlibc)"; exit 1; }; \
+	mkdir -p $B/root/usr/share/prismos; \
+	printf 'sysroot=/\ntarget=x86_64-prismos\ngcc=%s\nnative-gcc=yes\n' $$GCCVER > $B/root/usr/share/prismos/dev-image; \
+	echo "  sysroot /usr/include + crt + libc.a + libgcc ($$GCCVER) in the root"
 
 	# doom: the game lands in /usr/bin through usr/pkg/doom's manifest; its
 	# data does not ride in the package -- the shareware IWAD is the
@@ -280,4 +314,3 @@ build/root.img: build/prismos.img
 	@LOOP=$$(sudo losetup --find --show --partscan $<); \
 	sudo dd if=$${LOOP}p3 of=$@ bs=4M status=progress; \
 	sudo losetup -d $$LOOP
-

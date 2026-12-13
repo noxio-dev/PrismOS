@@ -762,3 +762,69 @@ index bf8126ba..9867a1aa 100644
  		int i = optind;
  
  		for(;; i++) {
+diff --git a/options/internal/generic/locale-defaults.cpp b/options/internal/generic/locale-defaults.cpp
+--- a/options/internal/generic/locale-defaults.cpp
++++ b/options/internal/generic/locale-defaults.cpp
+@@ -48,7 +48,13 @@
+ 	set(_NL_CTYPE_CLASS_NAMES, frg::string_view{defaultCtypeClassNames, sizeof(defaultCtypeClassNames)});
+ 	set(_NL_CTYPE_MAP_NAMES, frg::string_view{defaultCtypeMapNames, sizeof(defaultCtypeMapNames)});
+ 	set(_NL_CTYPE_MB_CUR_MAX, uint32_t{1});
+-	set(_NL_CTYPE_CODESET_NAME, {"ANSI_X3.4-1968"});
++	// PrismOS: the C locale's codeset is UTF-8, like current_charcode()
++	// (charcode.cpp, above).  Programs ask nl_langinfo(CODESET) to decide
++	// whether the terminal is UTF-8 -- nano does, and with "ANSI_X3.4-1968"
++	// it runs in 8-bit mode: an é typed as two bytes counts two columns
++	// while the console draws one glyph, so a stray space shows up and the
++	// screen lags one keystroke behind.
++	set(_NL_CTYPE_CODESET_NAME, {"UTF-8"});
+ 	set(_NL_CTYPE_CLASS_OFFSET, uint32_t{72});
+ 	set(_NL_CTYPE_MAP_OFFSET, uint32_t{84});
+ 	set(_NL_CTYPE_INDIGITS_MB_LEN, uint32_t{1});
+diff --git a/options/internal/generic/charset.cpp b/options/internal/generic/charset.cpp
+index 975f294..4eb20e9 100644
+--- a/options/internal/generic/charset.cpp
++++ b/options/internal/generic/charset.cpp
+@@ -79,6 +79,32 @@ uint32_t wctrans_table_lookup(frg::span<const uint32_t> table, uint32_t wc) {
+ 	return wc;
+ }
+ 
++// PrismOS: the C locale's wide class tables only know ASCII, and the image
++// ships no locale database, so iswprint(U+00E9) was 0 and ncurses drew a
++// typed e-acute as "M-CM-)".  When the locale's own table has no answer for a
++// non-ASCII character, fall back to a coarse Unicode classification (the
++// console is UTF-8 and draws everything unifont has).  A real locale's table
++// still wins whenever it says yes.
++int fallback_class(uint32_t c, class_bits b) {
++	if (c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF))
++		return 0;
++	if (c < 0xA0)
++		return b == class_bits::cntrl;
++	bool letter = (c >= 0xC0 && c <= 0x24F && c != 0xD7 && c != 0xF7)
++		|| c == 0xAA || c == 0xB5 || c == 0xBA
++		|| (c >= 0x370 && c <= 0x52F)
++		|| (c >= 0x1E00 && c <= 0x1FFF)
++		|| (c >= 0x3040 && c <= 0xD7A3);
++	switch (b) {
++		case class_bits::print: return 1;
++		case class_bits::graph: return c != 0xA0;
++		case class_bits::alpha:
++		case class_bits::alnum: return letter;
++		case class_bits::punct: return c != 0xA0 && !letter;
++		default: return 0;
++	}
++}
++
+ int ctype_class_check(mlibc::codepoint c, class_bits b, mlibc::localeinfo *l) {
+ 	if (c <= 0x7F)
+ 		return l->ctype.ctype_class()[c + 128] & ctype_class_bit(b);
+@@ -86,7 +112,9 @@ int ctype_class_check(mlibc::codepoint c, class_bits b, mlibc::localeinfo *l) {
+ 	auto index = l->ctype.class_offset() + std::to_underlying(b);
+ 	auto entry = l->ctype.class_table(index);
+ 
+-	return wctype_table_lookup(entry, c);
++	if (wctype_table_lookup(entry, c))
++		return 1;
++	return fallback_class(c, b);
+ }
+ 
+ } // namespace
