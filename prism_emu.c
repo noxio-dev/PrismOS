@@ -435,6 +435,13 @@ static void serve_entry(struct user_regs_struct *r) {
         case P_CLOSE:      r->orig_rax = 3;   break;   /* close(fd) */
         case P_ARCH_PRCTL: r->orig_rax = 158; break;   /* arch_prctl: same regs */
         case P_GETPID:     r->orig_rax = 39;  break;   /* getpid() */
+        /* Rust's std start-up (and mlibc's abort) need these: PrismOS keeps the
+         * Linux layouts (struct pollfd; the kernel's sigaction = handler,
+         * flags, restorer, 8-byte mask), so they map onto the host's calls. */
+        case 41:           r->orig_rax = 7;   break;   /* poll(fds, nfds, ms) */
+        case 38:           r->r10 = 8; r->orig_rax = 13; break;  /* sigaction -> rt_sigaction(.., sigsetsize=8) */
+        case 39:           r->r10 = 8; r->orig_rax = 14; break;  /* sigprocmask -> rt_sigprocmask(.., sigsetsize=8) */
+        case 10:           r->orig_rax = 62;  break;   /* kill(pid, sig) */
         case 105:          r->orig_rax = 186; break;   /* gettid() -- mlibc's GetTid/FutexTid since phase 4.2; single-threaded here, host tid is fine */
         case P_GETPPID:    r->orig_rax = 110; break;   /* getppid() */
         case P_GETUID:     r->orig_rax = 102; break;   /* getuid() */
