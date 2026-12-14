@@ -247,6 +247,23 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
         return 0;
 }
 
+/* getentropy(): the kernel's getrandom (syscall 73).  Requests are served in
+ * chunks of at most 256 bytes, the getentropy(3) contract. */
+int Sysdeps<GetEntropy>::operator()(void *buffer, size_t length) {
+        auto *p = static_cast<unsigned char *>(buffer);
+        while(length) {
+                size_t n = length > 256 ? 256 : length;
+                auto ret = sys(PRISM_SYS_GETRANDOM, p, n, 0);
+                if(int e = sc_error(ret); e)
+                        return e;
+                if(!ret)
+                        return EIO;
+                p += static_cast<size_t>(ret);
+                length -= static_cast<size_t>(ret);
+        }
+        return 0;
+}
+
 int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
         /* PrismOS sleep() takes milliseconds, bounded at 10 s (the house
          * rule); it is not interruptible, so no remainder is reported. */

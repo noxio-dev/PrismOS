@@ -58,6 +58,7 @@ struct PrismOSSysdepTags :
         Dup2,
         Fcntl,
         Pipe,
+        GetEntropy,
         GetCwd,
         Chdir,
         Mkdir,
