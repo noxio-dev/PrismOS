@@ -474,6 +474,9 @@ do_stage() {
 	( cd "$LIBDST" && rm -rf test tests idlelib tkinter turtledemo turtle.py \
 		ensurepip lib2to3 pydoc_data site-packages/* \
 		sqlite3 dbm curses )
+	# getpath uses lib-dynload as its exec_prefix landmark (empty: static build)
+	mkdir -p "$LIBDST/lib-dynload"
+	: > "$LIBDST/lib-dynload/.keep"
 	find "$LIBDST" -name __pycache__ -type d -prune -exec rm -rf {} +
 	find "$LIBDST" -type d -name 'test*' -prune -exec rm -rf {} +
 	# build-time generated sysconfig data

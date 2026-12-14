@@ -680,10 +680,10 @@ index c7db3e0..feed1cd 100644
  
  int clone(int (*)(void *), void *, int, void *, ...) {
 diff --git a/options/posix/generic/unistd.cpp b/options/posix/generic/unistd.cpp
-index 1810415..17d40d6 100644
+index 1810415d..7f69cd9c 100644
 --- a/options/posix/generic/unistd.cpp
 +++ b/options/posix/generic/unistd.cpp
-@@ -987,10 +987,17 @@ long sysconf(int number) {
+@@ -987,14 +987,20 @@ long sysconf(int number) {
  			return NSS_BUFLEN_PASSWD;
  		case _SC_GETGR_R_SIZE_MAX:
  			return 1024;
@@ -700,8 +700,14 @@ index 1810415..17d40d6 100644
  			return 25;
 +		}
  		case _SC_CLK_TCK:
- 			// TODO: This should be obsolete?
- 			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_CLK_TCK) is obsolete and returns arbitrary value 1000000\e[39m" << frg::endlog;
+-			// TODO: This should be obsolete?
+-			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_CLK_TCK) is obsolete and returns arbitrary value 1000000\e[39m" << frg::endlog;
+-			return 1000000;
++			// PrismOS: the PIT ticks at 100 Hz (sys/kern/src/hw/pit.rs).
++			return 100;
+ 		case _SC_NPROCESSORS_CONF:
+ 			// TODO: actually return a proper value for _SC_NPROCESSORS_CONF
+ 			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_NPROCESSORS_CONF) unconditionally returns fallback value 1\e[39m" << frg::endlog;
 diff --git a/options/internal/generic/getopt.cpp b/options/internal/generic/getopt.cpp
 index bf8126ba..9867a1aa 100644
 --- a/options/internal/generic/getopt.cpp
