@@ -1,0 +1,216 @@
+#!/bin/sh
+#-
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 noxio-dev
+#
+# prism-dyncc -- the C compiler of the xserver port's meson cross file.
+#
+# ports/libdrm/prism-cc links every executable as a static PIE.  Xorg cannot
+# be one: its modules (modesetting_drv.so, libfb.so, libshadow.so ...) are
+# dlopen()ed DSOs that bind their undefined symbols against the SERVER, so
+# the server must be a dynamic PIE linked --export-dynamic, with libc.so as
+# DT_NEEDED and /lib/ld.so as interpreter (the recipe of the `dl` stage of
+# ports/toolchain/build.sh, which links dltest the same way).
+#
+# This driver delegates to prism-cc for everything but one case:
+#   compile / preprocess        -> prism-cc
+#   -shared (a module, a DSO)   -> prism-cc
+#   one-command .c probes       -> prism-cc (meson only needs the link to work)
+#   link of .o / .a objects     -> the dynamic PIE link below
+#
+# Unlike prism-cc, the order of the objects, archives, -l and -Wl,... words is
+# kept: meson wraps the server's archives in --whole-archive /
+# --start-group, and moving those words would change what gets linked.
+# -lc -lm -ldl -lpthread -lrt -lutil are not resolved to files: libc.so
+# carries them all (mlibc's libm / libdl / ... are empty dummies) and the
+# final `-lc` records DT_NEEDED libc.so.
+set -e
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/../../.." && pwd)
+PRISMCC=$REPO/usr/ports/libdrm/prism-cc
+PREFIX=${PRISM_PREFIX:-$REPO/build/toolchain/usr}
+SYSROOT=$PREFIX/x86_64-prismos
+PORTSYS=${PRISM_PORTSYS:-$REPO/build/xorg-native/sysroot}
+CCRAW=$PREFIX/bin/x86_64-prismos-gcc
+LD=$PREFIX/bin/x86_64-prismos-ld
+
+shared=0
+for a in "$@"; do
+	[ "$a" = -shared ] && shared=1
+done
+
+# libxorgserver.so welds the server's archives into a DSO between
+# -Wl,--whole-archive / --start-group words.  prism-cc collects every -Wl word
+# into one trailing list and the archives into another, so those words would
+# no longer bracket anything: the archives would be scanned once, in order, and
+# a symbol that an early archive defines and a later one needs (CoreKeyboardProc,
+# defined by the DDX, used by Xext/xtest.c) stays undefined.  A shared link
+# that carries such words is therefore done here, in command-line order, the
+# way the executable link below is -- with prism-cc's DSO ld flags.
+dso_ordered=0
+for a in "$@"; do
+	case "$a" in
+	-Wl,*--whole-archive*|-Wl,*--start-group*) dso_ordered=1 ;;
+	esac
+done
+if [ "$shared" -eq 1 ] && [ "$dso_ordered" -eq 1 ]; then
+	dout=a.out; dldirs=; dord=
+	dres() { # name -> lib<name>.a, else lib<name>.so[.N]
+		for d in $dldirs "$PORTSYS/usr/lib" "$SYSROOT/usr/lib"; do
+			[ -n "$d" ] || continue
+			if [ -f "$d/lib$1.a" ]; then echo "$d/lib$1.a"; return; fi
+		done
+		for d in $dldirs "$PORTSYS/usr/lib" "$SYSROOT/usr/lib"; do
+			[ -n "$d" ] || continue
+			if [ -f "$d/lib$1.so" ]; then echo "$d/lib$1.so"; return; fi
+			for s in "$d/lib$1".so.*; do
+				if [ -f "$s" ]; then echo "$s"; return; fi
+			done
+		done
+	}
+	dadd() {
+		case "$1" in c|m|dl|pthread|rt|util) return ;; esac
+		f=$(dres "$1")
+		[ -n "$f" ] || { echo "prism-dyncc: cannot resolve -l$1" >&2; exit 1; }
+		dord="$dord $f"
+	}
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		-o)    dout=$2; shift 2 ;;
+		-Wl,*) oifs=$IFS; IFS=,
+		       for w in ${1#-Wl,}; do
+			       case "$w" in
+			       -l*) dadd "${w#-l}" ;;
+			       -L*) dldirs="$dldirs ${w#-L}" ;;
+			       *)   dord="$dord $w" ;;
+			       esac
+		       done
+		       IFS=$oifs; shift ;;
+		-L)    dldirs="$dldirs $2"; shift 2 ;;
+		-L*)   dldirs="$dldirs ${1#-L}"; shift ;;
+		-l)    dadd "$2"; shift 2 ;;
+		-l*)   dadd "${1#-l}"; shift ;;
+		*.lo)  dord="$dord ${1%.lo}.o"; shift ;;
+		*.o|*.a|*.so|*.so.*) dord="$dord $1"; shift ;;
+		*)     shift ;;
+		esac
+	done
+	# shellcheck disable=SC2086
+	# -Bsymbolic: the welded static archives (libz.a ...) are position-
+	# dependent, built for the static PIE link; binding their global symbols
+	# inside this DSO lets ld accept their PC-relative data references
+	exec "$LD" -m elf_x86_64 -shared -Bsymbolic -z max-page-size=4096 \
+		-z separate-code -z noexecstack -z norelro -o "$dout" $dord \
+		"$SYSROOT/usr/lib/libc.so"
+fi
+
+# A -shared link goes to prism-cc, whose DSO mode resolves a bare -lNAME to a
+# shared object only.  The server's DSO (libxorgserver.so) welds in static
+# archives that have no .so (libcrypto.a): turn such an -lNAME into the
+# archive's full path, which prism-cc passes through to ld.  Libraries with a
+# .so, and the libc family, stay as they are.
+if [ "$shared" -eq 1 ]; then
+	sdirs=
+	for a in "$@"; do
+		case "$a" in -L?*) sdirs="$sdirs ${a#-L}" ;; esac
+	done
+	n=$#
+	while [ "$n" -gt 0 ]; do
+		a=$1; shift; n=$((n - 1))
+		case "$a" in
+		-l?*)
+			l=${a#-l}
+			case "$l" in
+			c|m|dl|pthread|rt|util) ;;
+			*)
+				has_so=; ar=
+				for d in $sdirs "$PORTSYS/usr/lib" "$SYSROOT/usr/lib"; do
+					[ -n "$d" ] || continue
+					if [ -f "$d/lib$l.so" ] || ls "$d/lib$l".so.* >/dev/null 2>&1; then
+						has_so=1; break
+					fi
+					[ -z "$ar" ] && [ -f "$d/lib$l.a" ] && ar=$d/lib$l.a
+				done
+				[ -n "$has_so" ] || [ -z "$ar" ] || a=$ar
+				;;
+			esac
+			;;
+		esac
+		set -- "$@" "$a"
+	done
+fi
+
+delegate=0
+nobj=0
+for a in "$@"; do
+	case "$a" in
+	-E|-M*|-c|-shared|--version|-v|-V|-qversion|-dumpversion|-dumpmachine|-print-*) delegate=1 ;;
+	*.c) delegate=1 ;;
+	*.o|*.a) nobj=$((nobj + 1)) ;;
+	esac
+done
+[ "$nobj" -gt 0 ] || delegate=1
+[ "$delegate" -eq 0 ] || exec "$PRISMCC" "$@"
+
+[ -x "$CCRAW" ] || { echo "prism-dyncc: no $CCRAW -- run \`make mlibc\` first" >&2; exit 1; }
+CRTBEGIN=$("$CCRAW" -print-file-name=crtbeginS.o)
+CRTEND=$("$CCRAW" -print-file-name=crtendS.o)
+LIBGCC=$("$CCRAW" -print-libgcc-file-name)
+
+out=a.out
+ldirs=
+ordered=
+resolve() { # name -> path of lib<name>.a, else lib<name>.so[.N], else nothing
+	for d in $ldirs "$PORTSYS/usr/lib" "$SYSROOT/usr/lib"; do
+		[ -n "$d" ] || continue
+		if [ -f "$d/lib$1.a" ]; then echo "$d/lib$1.a"; return; fi
+	done
+	for d in $ldirs "$PORTSYS/usr/lib" "$SYSROOT/usr/lib"; do
+		[ -n "$d" ] || continue
+		if [ -f "$d/lib$1.so" ]; then echo "$d/lib$1.so"; return; fi
+		for s in "$d/lib$1".so.*; do
+			if [ -f "$s" ]; then echo "$s"; return; fi
+		done
+	done
+}
+addlib() {
+	case "$1" in
+	c|m|dl|pthread|rt|util) return ;;
+	esac
+	f=$(resolve "$1")
+	[ -n "$f" ] || { echo "prism-dyncc: cannot resolve -l$1" >&2; exit 1; }
+	ordered="$ordered $f"
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-o)    out=$2; shift 2 ;;
+	-Wl,*) oifs=$IFS; IFS=,
+	       for w in ${1#-Wl,}; do
+		       case "$w" in
+		       -l*) addlib "${w#-l}" ;;
+		       -L*) ldirs="$ldirs ${w#-L}" ;;
+		       *)   ordered="$ordered $w" ;;
+		       esac
+	       done
+	       IFS=$oifs; shift ;;
+	-L)    ldirs="$ldirs $2"; shift 2 ;;
+	-L*)   ldirs="$ldirs ${1#-L}"; shift ;;
+	-l)    addlib "$2"; shift 2 ;;
+	-l*)   addlib "${1#-l}"; shift ;;
+	*.lo)  ordered="$ordered ${1%.lo}.o"; shift ;;
+	*.o|*.a) ordered="$ordered $1"; shift ;;
+	*)     shift ;;
+	esac
+done
+
+# shellcheck disable=SC2086
+exec "$LD" -m elf_x86_64 -pie --dynamic-linker /lib/ld.so -z now \
+	-z separate-code -z max-page-size=4096 -z noexecstack -z norelro \
+	-e _start -o "$out" \
+	"$SYSROOT/usr/lib/Scrt1.o" "$SYSROOT/usr/lib/crti.o" "$CRTBEGIN" \
+	$ordered \
+	-L"$SYSROOT/usr/lib" -rpath-link "$SYSROOT/usr/lib" \
+	-rpath-link "$PORTSYS/usr/lib" -lc "$LIBGCC" \
+	"$CRTEND" "$SYSROOT/usr/lib/crtn.o"
