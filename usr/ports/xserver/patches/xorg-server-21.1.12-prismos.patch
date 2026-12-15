@@ -1,0 +1,122 @@
+diff -ruN a/hw/xfree86/common/xf86AutoConfig.c b/hw/xfree86/common/xf86AutoConfig.c
+--- a/hw/xfree86/common/xf86AutoConfig.c	2024-04-03 20:50:12.000000000 +0000
++++ b/hw/xfree86/common/xf86AutoConfig.c	2026-12-14 18:26:25.581364960 +0000
+@@ -294,7 +294,7 @@
+     xf86PciMatchDriver(md);
+ #endif
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__prismos__)
+     xf86AddMatchedDriver(md, "modesetting");
+ #endif
+ 
+diff -ruN a/hw/xfree86/common/xf86Config.c b/hw/xfree86/common/xf86Config.c
+--- a/hw/xfree86/common/xf86Config.c	2024-04-03 20:50:12.000000000 +0000
++++ b/hw/xfree86/common/xf86Config.c	2026-12-14 18:26:25.581886435 +0000
+@@ -887,7 +887,7 @@
+ 
+     /* when forcing input devices, we use kbd. otherwise evdev, so use the
+      * evdev rules set. */
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__prismos__)
+     if (!xf86Info.forceInputDevices)
+         rules = "evdev";
+     else
+diff -ruN a/hw/xfree86/common/xf86str.h b/hw/xfree86/common/xf86str.h
+--- a/hw/xfree86/common/xf86str.h	2024-04-03 20:50:12.000000000 +0000
++++ b/hw/xfree86/common/xf86str.h	2026-12-14 18:26:25.582010121 +0000
+@@ -249,7 +249,7 @@
+  */
+ 
+ /* Tolerate prior #include <linux/input.h> */
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__prismos__)
+ #undef BUS_NONE
+ #undef BUS_PCI
+ #undef BUS_SBUS
+diff -ruN a/hw/xfree86/drivers/modesetting/driver.c b/hw/xfree86/drivers/modesetting/driver.c
+--- a/hw/xfree86/drivers/modesetting/driver.c	2024-04-03 20:50:12.000000000 +0000
++++ b/hw/xfree86/drivers/modesetting/driver.c	2026-12-14 18:26:25.582089122 +0000
+@@ -99,6 +99,10 @@
+ 
+     {0, 0, 0},
+ };
++#else
++/* no libpciaccess (PrismOS has no /sys/bus/pci): nothing to match, the device
++ * comes from the "kmsdev" option through Probe() */
++#define ms_device_match NULL
+ #endif
+ 
+ #ifndef XSERVER_PLATFORM_BUS
+diff -ruN a/hw/xfree86/os-support/linux/lnx_video.c b/hw/xfree86/os-support/linux/lnx_video.c
+--- a/hw/xfree86/os-support/linux/lnx_video.c	2024-04-03 20:50:12.000000000 +0000
++++ b/hw/xfree86/os-support/linux/lnx_video.c	2026-12-14 18:26:25.581302245 +0000
+@@ -41,7 +41,13 @@
+ 
+ static Bool ExtendedEnabled = FALSE;
+ 
+-#ifdef __ia64__
++#ifdef __prismos__
++
++/* PrismOS has no iopl / ioperm and no /proc/ioports: the modesetting driver
++ * never touches an I/O port, so xf86EnableIO() succeeds without granting
++ * anything (the "non-IO architectures" branch below). */
++
++#elif defined(__ia64__)
+ 
+ #include "compiler.h"
+ #include <sys/io.h>
+@@ -110,8 +116,9 @@
+     ioBase = NULL;
+ }
+ 
+-#elif defined(__i386__) || defined(__x86_64__) || defined(__ia64__) || \
+-      defined(__alpha__)
++#elif !defined(__prismos__) && \
++      (defined(__i386__) || defined(__x86_64__) || defined(__ia64__) || \
++       defined(__alpha__))
+ 
+ static Bool
+ hwEnableIO(void)
+diff -ruN a/hw/xfree86/os-support/meson.build b/hw/xfree86/os-support/meson.build
+--- a/hw/xfree86/os-support/meson.build	2024-04-03 20:50:12.000000000 +0000
++++ b/hw/xfree86/os-support/meson.build	2026-12-14 18:26:25.579513866 +0000
+@@ -16,7 +16,7 @@
+ 
+ if get_option('pciaccess')
+     srcs_xorg_os_support += 'bus/Pci.c'
+-    if host_machine.system() != 'linux'
++    if not ['linux', 'prismos'].contains(host_machine.system())
+         srcs_xorg_os_support += 'bus/bsd_pci.c'
+     endif
+     if host_machine.cpu() == 'sparc' or host_machine.cpu() == 'sparc64'
+@@ -31,7 +31,7 @@
+     build_agp = get_option('agp') == 'true'
+ endif
+ 
+-if host_machine.system() == 'linux'
++if host_machine.system() in ['linux', 'prismos']
+     srcs_xorg_os_support += [
+         'linux/lnx_bell.c',
+         'linux/lnx_init.c',
+diff -ruN a/hw/xfree86/os-support/xf86_OSlib.h b/hw/xfree86/os-support/xf86_OSlib.h
+--- a/hw/xfree86/os-support/xf86_OSlib.h	2024-04-03 20:50:12.000000000 +0000
++++ b/hw/xfree86/os-support/xf86_OSlib.h	2026-12-14 18:26:25.579762484 +0000
+@@ -176,7 +176,7 @@
+ /**************************************************************************/
+ /* Linux or Glibc-based system                                            */
+ /**************************************************************************/
+-#if defined(__linux__) || defined(__GLIBC__) || defined(__CYGWIN__)
++#if defined(__linux__) || defined(__prismos__) || defined(__GLIBC__) || defined(__CYGWIN__)
+ #include <sys/ioctl.h>
+ #include <signal.h>
+ #include <stdlib.h>
+@@ -193,7 +193,7 @@
+ #include <sys/stat.h>
+ 
+ #include <sys/mman.h>
+-#ifdef __linux__
++#if defined(__linux__) || defined(__prismos__)
+ #define HAS_USL_VTS
+ #include <sys/kd.h>
+ #include <sys/vt.h>

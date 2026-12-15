@@ -84,8 +84,11 @@ Suggested build order:
         Written, tested on the host; **to run**.  Needed by `libxkbfile` (its configure stops with
         "Package x11 was not found" -- confirmed), `xkbcomp` and `xinit`
 6b. [ ] `libxkbfile` (`ports/xkbcvtfile`, stage `xkbfile`) -- **after step 6**, a hard `xorg-server` dependency
-7. [ ] `xkbcomp` + `xkeyboard-config` (the server execs `xkbcomp` at start-up to compile keymaps)
-8. [ ] `xorg-server` (see 3.1)
+7. [ ] `xkbcomp` + `xkeyboard-config` (the server execs `xkbcomp` at start-up to compile keymaps) -- port `ports/xkbcomp`
+        (`make xkbcomp`).  Written; xkb data stage run on the host, `xkbcomp` itself **not run** (see its README)
+8. [ ] `xorg-server` (see 3.1) -- port `ports/xserver` (`make xserver`; needs `LIBDRM_LIBRARY=both make libdrm`).  21.1.12,
+        `prismos` patch, `Xorg` as a dynamic PIE.  Patch applies and the patched tree builds natively; **not run on the
+        cross toolchain, not booted** (M4 still open)
 9. [ ] input driver: `xf86-input-evdev` (+ `libevdev`, `mtdev`) -- see 3.3
 10. [ ] `xinit` (`xinit` + `startx`), `xauth`, and a test client (see 3.3)
 11. [ ] build tooling: cross `meson` / `ninja`, `pkg-config` (the existing
@@ -194,7 +197,7 @@ Kernel checks before M4 (a grep of `sys/kern/src` for each, not a boot):
 | M2 | two processes share a page via `shm_open` + `MAP_SHARED` |
 | M3 | `libdrm`: `drmModeGetResources()` returns the virtual connector -- **done** (`drmtest` PASS) |
 | M3b | `xfonttest`: `xfonttest: N/N checks passed` (zlib, FreeType, libfontenc, libXfont2 linked and running) -- **done, 9/9** |
-| M4 | `Xorg :0` starts and shows a gray background (modesetting, shadow fb) |
+| M4 | `Xorg :0` starts and shows a gray background (modesetting, shadow fb) -- port written (`ports/xserver`, `ports/xkbcomp`), **to build and boot** |
 | M5 | `xdpyinfo` connects through `/tmp/.X11-unix/X0` |
 | M6 | keyboard and mouse respond (`xev`) |
 | M7 | `xterm` or `xclock` shows a window |

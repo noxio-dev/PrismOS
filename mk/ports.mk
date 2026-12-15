@@ -285,16 +285,61 @@ $B/xfont.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $(XFONT_
 # (autotools, --host=x86_64-prismos) against xorgproto and the mlibc
 # sysroot through libdrm's prism-cc driver.  Both install into the same
 # sysroot as usr/ports/xorg, build/xorg-native/sysroot; nothing goes into
-# the image.  Requires `make xorg` first for protocol headers and macros.
+# the image.  Requires `make xorg` first for protocol headers and macros, and
+# `make xcore` for libxkbfile (it configures against x11.pc).
 #
 #   make xkbcvtfile   fetch, build libxcvt and libxkbfile, verify
 
 XKBCVTFILE_PORT_FILES := $(shell find usr/ports/xkbcvtfile -type f | sort) usr/ports/libdrm/prism-cc
 
 xkbcvtfile: $B/xkbcvtfile.stamp
-$B/xkbcvtfile.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $(XKBCVTFILE_PORT_FILES)
+$B/xkbcvtfile.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $(XKBCVTFILE_PORT_FILES)
 	@mkdir -p $(@D)
 	sh usr/ports/xkbcvtfile/build.sh
+	@touch $@
+
+# ---- Xorg, step 6: xcore (libX11 and its dependencies) ---------------------------
+# usr/ports/xcore (see its README) was not wired to a make target yet; xkbcomp
+# below needs x11.pc.  Same recipe as `make xfont`.
+#
+#   make xcore        fetch, build the five libraries, verify, build xcoretest
+
+XCORE_PORT_FILES := $(shell find usr/ports/xcore -type f | sort) usr/ports/libdrm/prism-cc
+
+xcore: $B/xcore.stamp
+$B/xcore.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $(XCORE_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xcore/build.sh
+	@touch $@
+
+# ---- Xorg, steps 7-8: xkbcomp + xkeyboard-config, then xorg-server (M4) --------
+# usr/ports/xkbcomp cross-builds xkbcomp 1.4.7 (static PIE) and installs the
+# xkeyboard-config 2.43 data with the host's meson, into build/xkbcomp-out/root:
+# the server execs xkbcomp at start-up, even with no input device.
+# usr/ports/xserver cross-builds xorg-server 21.1.12 (meson, patched for
+# __prismos__, dynamic PIE --export-dynamic through usr/ports/xserver/prism-dyncc)
+# with the modesetting driver and the shadow fb, into build/xserver-out/root
+# (Xorg, modules, libdrm.so.2, xorg.conf).  Neither installs into the image.
+# Order: make xorg xfont xcore xkbcvtfile pixman openssl, then
+# `LIBDRM_LIBRARY=both make libdrm`, then make xkbcomp xserver.
+#
+#   make xkbcomp      fetch, build xkbcomp, install the xkb data, verify
+#   make xserver      fetch + patch, deps, meson setup / build / install, verify
+
+XKBCOMP_PORT_FILES := $(shell find usr/ports/xkbcomp -type f | sort) usr/ports/libdrm/prism-cc
+
+xkbcomp: $B/xkbcomp.stamp
+$B/xkbcomp.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xcore.stamp $B/xkbcvtfile.stamp $(XKBCOMP_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xkbcomp/build.sh
+	@touch $@
+
+XSERVER_PORT_FILES := $(shell find usr/ports/xserver -type f | sort) usr/ports/libdrm/prism-cc
+
+xserver: $B/xserver.stamp
+$B/xserver.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/libdrm.stamp $B/pixman.stamp $B/xfont.stamp $B/xcore.stamp $B/xkbcvtfile.stamp $B/openssl.stamp $(XSERVER_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xserver/build.sh
 	@touch $@
 
 # The applets the image carries as /usr/bin symlinks to busybox: the

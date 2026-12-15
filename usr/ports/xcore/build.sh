@@ -299,12 +299,18 @@ do_xcbproto() {
 	[ -f "$SRC/$PRD/configure" ] || die "no $SRC/$PRD -- run stage fetch first"
 	command -v python3 >/dev/null || die "xcb-proto and libxcb need python3 on the host"
 	native_pkg xcb-proto "$SRC/$PRD"
-	# pkg-config does not rebase variables on the sysroot: libxcb's configure
-	# reads pythondir / xcbincludedir from this file, so make them absolute
-	pc=$SYSROOT/usr/share/pkgconfig/xcb-proto.pc
-	[ -f "$pc" ] || pc=$SYSROOT/usr/lib/pkgconfig/xcb-proto.pc
-	[ -f "$pc" ] || die "xcb-proto.pc was not installed"
-	sed -i "s|^prefix=.*|prefix=$SYSROOT/usr|" "$pc"
+    # xcb-proto >= 1.16 writes ${pc_sysrootdir} into xcbincludedir / pythondir
+    # itself, so pkg-config (PKG_CONFIG_SYSROOT_DIR is set) rebases them: the
+    # prefix must stay /usr.  Older releases have no such variable and need the
+    # prefix made absolute.
+    pc=$SYSROOT/usr/share/pkgconfig/xcb-proto.pc
+    [ -f "$pc" ] || pc=$SYSROOT/usr/lib/pkgconfig/xcb-proto.pc
+    [ -f "$pc" ] || die "xcb-proto.pc was not installed"
+    if grep -q 'pc_sysrootdir' "$pc"; then
+        sed -i "s|^prefix=.*|prefix=/usr|" "$pc"
+    else
+        sed -i "s|^prefix=.*|prefix=$SYSROOT/usr|" "$pc"
+    fi
 	[ -n "$(find "$SYSROOT/usr" -type d -name xcbgen | head -n 1)" ] \
 		|| die "xcb-proto installed no xcbgen python module under $SYSROOT/usr"
 	say xcb-proto "xcb-proto.pc now points at the sysroot"

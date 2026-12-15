@@ -311,7 +311,9 @@ do_verify() {
 	tmp_c="$WORK/verify_xcvt_xkbfile.c"
 	tmp_o="$WORK/verify_xcvt_xkbfile.o"
 	cat >"$tmp_c" <<'EOF'
-#include <libxcvt/libxcvt.h>
+#include <stdio.h>
+#include <X11/Xlib.h>
+#include <X11/XKBlib.h>
 #include <X11/extensions/XKBfile.h>
 
 int main(void) { return 0; }

@@ -200,6 +200,19 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		echo 'sshd:x:74:' >> $B/root/etc/group; \
 		echo "  ssh    OpenSSH in /usr/{bin,sbin,libexec}, sshd user 74"; \
 	fi
+	# Xorg (opt-in, make WITH_XORG=1 root): the server, its modules, libdrm.so.2
+	# and xorg.conf from build/xserver-out/root, xkbcomp and the xkb data from
+	# build/xkbcomp-out/root.  The server execs xkbcomp at start-up and writes
+	# the compiled keymaps into /var/lib/xkb.  /tmp/.X11-unix is not created
+	# here: /tmp is the tmpfs the kernel mounts over this directory, the server
+	# makes the socket directory itself.
+	if [ "$(WITH_XORG)" = 1 ]; then \
+		cp -a $B/xserver-out/root/usr/. $B/root/usr/; \
+		cp -a $B/xserver-out/root/etc/. $B/root/etc/; \
+		cp -a $B/xkbcomp-out/root/usr/. $B/root/usr/; \
+		mkdir -p $B/root/var/lib/xkb $B/root/var/log; \
+		echo "  xorg   Xorg + modesetting + xkbcomp + xkb data in /usr, xorg.conf in /etc/X11"; \
+	fi
 	chmod 755 $B/root/usr/bin/* $B/root/usr/lib/libncursesw.so.6
 	$(TOOLCHAIN)/bin/x86_64-prismos-strip --strip-all \
 		-o $B/root/usr/lib/ld.so $(SYSROOT)/usr/lib/ld.so
@@ -219,6 +232,17 @@ $B/root.stamp: $(if $(filter 1,$(WITH_OPENSSH)),$B/openssh.stamp)
 # last time instead of silently dropping (or adding) ssh.
 ifeq ($(origin WITH_OPENSSH),command line)
 $B/root.stamp: $B/root.openssh
+endif
+
+# Xorg is part of the root only when asked for, the way OpenSSH is: the two
+# trees come from `make xserver` and `make xkbcomp`, and toggling WITH_XORG on
+# the command line re-runs the root.
+WITH_XORG ?= 1
+$B/root.xorg: FORCE
+	@echo 'WITH_XORG=$(WITH_XORG)' > $@.new; cmp -s $@.new $@ || mv $@.new $@; rm -f $@.new
+$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xserver.stamp $B/xkbcomp.stamp)
+ifeq ($(origin WITH_XORG),command line)
+$B/root.stamp: $B/root.xorg
 endif
 
 $B/$(NAME).img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root.stamp tools/mkimage.py sys/include/prism.inc
