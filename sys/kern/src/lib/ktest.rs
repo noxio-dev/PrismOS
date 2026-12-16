@@ -42,6 +42,8 @@ pub static TESTS: &[Test] = &[
     Test { name: "percpu-slots", f: t_percpu_slots },
     Test { name: "clock-scale", f: t_clock_scale },
     Test { name: "clock-monotonic", f: t_clock_monotonic },
+    Test { name: "vma-list", f: t_vma_list },
+    Test { name: "swap-pte", f: t_swap_pte },
 ];
 
 #[macro_export]
@@ -298,6 +300,88 @@ fn t_parse_u64() -> Result<(), String> {
     check_eq!(parse_u64("-1"), None);
     check_eq!(parse_u64("x"), None);
     check_eq!(parse_u64("18446744073709551615"), Some(u64::MAX));
+    Ok(())
+}
+
+/// The lazy-region list (mem/vma.rs): placement, overlap, split-on-remove,
+/// re-protection, the lock bit and the page accounting must behave, since
+/// mmap / brk / the fault handler / the sweeper all lean on them.
+fn t_vma_list() -> Result<(), String> {
+    use crate::mem::vma::{Vma, VmaKind, VmaList};
+    const PG: u64 = 4096;
+    let mk = |s: u64, e: u64, w: bool, k: VmaKind| Vma {
+        start: s * PG,
+        end: e * PG,
+        w,
+        x: false,
+        locked: false,
+        kind: k,
+    };
+    let mut l = VmaList::new();
+    l.insert(mk(10, 20, true, VmaKind::Anon));
+    check!(l.find(10 * PG).is_some());
+    check!(l.find(19 * PG + 4095).is_some());
+    check!(l.find(20 * PG).is_none());
+    check_eq!(l.reserved_pages(), 10);
+    // Overlaps answer placement; a covered range passes the mprotect probe.
+    check!(l.overlaps(15 * PG, PG));
+    check!(!l.overlaps(20 * PG, PG));
+    check!(l.covered(10 * PG, 20 * PG));
+    check!(!l.covered(9 * PG, 20 * PG));
+    // A new reservation replaces the overlapping span, keeping the edges.
+    l.insert(mk(15, 17, false, VmaKind::None));
+    check_eq!(l.find(12 * PG).map(|v| v.end / PG), Some(15));
+    check_eq!(l.find(15 * PG).map(|v| v.w), Some(false));
+    check_eq!(l.find(16 * PG).map(|v| v.kind), Some(VmaKind::None));
+    check_eq!(l.find(18 * PG).map(|v| v.start / PG), Some(17));
+    // Re-protecting the None reservation makes it anonymous, writable.
+    check!(l.set_prot(15 * PG, 17 * PG, true, false));
+    check_eq!(l.find(16 * PG).map(|v| v.kind), Some(VmaKind::Anon));
+    check!(l.find(16 * PG).map(|v| v.w).unwrap_or(false));
+    // Locking / unlocking.
+    l.set_locked(15 * PG, 17 * PG, true);
+    check!(l.find(16 * PG).map(|v| v.locked).unwrap_or(false));
+    l.set_locked(15 * PG, 17 * PG, false);
+    check!(!l.find(16 * PG).map(|v| v.locked).unwrap_or(true));
+    // Removing a middle chunk splits the region around it.
+    l.remove_range(12 * PG, 14 * PG);
+    check!(l.find(11 * PG).is_some());
+    check!(l.find(12 * PG).is_none());
+    check!(l.find(13 * PG).is_none());
+    check!(l.find(14 * PG).is_some());
+    // Fork's snapshot copy: independent of the original afterwards.
+    let mut c = l.clone();
+    c.remove_range(0, u64::MAX);
+    check!(c.is_empty());
+    check!(l.find(14 * PG).is_some());
+    Ok(())
+}
+
+/// Swap PTE encoding (mem/swap.rs): a swapped-out page's not-present entry
+/// must round-trip through decode, and an all-zero / present entry must
+/// never decode as "in swap".
+fn t_swap_pte() -> Result<(), String> {
+    use crate::mem::swap;
+    check_eq!(swap::decode_pte(0), None); // an empty entry is not a slot
+    check_eq!(swap::decode_pte(1 | crate::mem::vmm::pte_flags::P), None); // present
+    // A present entry with bit 9 set is a *COW* page, never a swap slot:
+    // its physical address must not decode as a slot number (the fork path
+    // walks exactly such pages -- regression test for the -ENOMEM boot).
+    check_eq!(
+        swap::decode_pte(
+            crate::mem::vmm::pte_flags::P | swap::SWP | 0x7_0000 | crate::mem::vmm::pte_flags::RW
+        ),
+        None
+    );
+    check_eq!(swap::decode_pte(swap::SWP), None); // marker without a slot: slot 0 is reserved
+    for s in [1u32, 2, 63, 4096, u32::MAX] {
+        let pte = swap::encode_pte(s);
+        check_eq!(pte & crate::mem::vmm::pte_flags::P, 0); // must fault
+        check_eq!(swap::decode_pte(pte), Some(s));
+    }
+    // NX and the frame bits stay clear of the slot encoding.
+    let pte = swap::encode_pte(0x1234_5678);
+    check_eq!(swap::decode_pte(pte | crate::mem::vmm::pte_flags::NX), Some(0x1234_5678));
     Ok(())
 }
 

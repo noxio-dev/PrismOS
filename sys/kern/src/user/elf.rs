@@ -636,6 +636,16 @@ fn load_src(src: &dyn Source, execfn: &[u8], argv: &[Vec<u8>], envp: &[Vec<u8>])
     if !aspace.alloc_map(stack_bottom, ELF_STACK_SIZE, true, false) {
         return Err(ExecError::NoMemory);
     }
+    // Phase 6: the stack carries a VMA (an anonymous region) so reclaim may
+    // evict its pages and the demand service can fault them back.
+    aspace.vm_insert(crate::mem::vma::Vma {
+        start: stack_bottom,
+        end: USER_STACK_TOP,
+        w: true,
+        x: false,
+        locked: false,
+        kind: crate::mem::vma::VmaKind::Anon,
+    });
     let rsp = build_stack(
         &aspace,
         stack_bottom,

@@ -384,6 +384,17 @@ pub fn build_aspace(image: &[u8]) -> Result<AddressSpace, &'static str> {
     if !aspace.alloc_map(USER_STACK_TOP - USER_STACK_SIZE, USER_STACK_SIZE, true, false) {
         return Err("cannot map the user stack");
     }
+    // Phase 6: the stack is an anonymous region with a VMA -- reclaim may
+    // evict its pages under pressure, and the demand service needs the VMA
+    // (its permissions) to fault them back in from swap.
+    aspace.vm_insert(crate::mem::vma::Vma {
+        start: USER_STACK_TOP - USER_STACK_SIZE,
+        end: USER_STACK_TOP,
+        w: true,
+        x: false,
+        locked: false,
+        kind: crate::mem::vma::VmaKind::Anon,
+    });
     if !aspace.map_sigcode() {
         return Err("cannot map the signal trampoline");
     }

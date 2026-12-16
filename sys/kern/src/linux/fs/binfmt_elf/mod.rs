@@ -125,6 +125,16 @@ pub fn load_elf_binary(
     if !aspace.alloc_map(stack_bottom, ELF_STACK_SIZE, true, hdr.exec_stack) {
         return Err(LoadError::new(ENOMEM, "out of memory"));
     }
+    // Phase 6: the stack carries a VMA (an anonymous region) so reclaim may
+    // evict its pages and the demand service can fault them back.
+    aspace.vm_insert(crate::mem::vma::Vma {
+        start: stack_bottom,
+        end: stack_bottom + ELF_STACK_SIZE,
+        w: true,
+        x: hdr.exec_stack,
+        locked: false,
+        kind: crate::mem::vma::VmaKind::Anon,
+    });
     let (uid, euid, gid, egid) = match crate::user::process::current() {
         Some(p) => (p.cred.uid, p.cred.euid, p.cred.gid, p.cred.egid),
         None => (0, 0, 0, 0),

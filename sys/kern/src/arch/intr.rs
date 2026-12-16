@@ -298,10 +298,19 @@ fn handle_exception(frame: &mut IsrFrame) {
         // NMI is never the program's fault; everything else ends it.
         // A *write* to a present page may be copy-on-write (a fork clone,
         // mem/vmm.rs): service it and retry the instruction instead.
-        if v == 14 && frame.errcode & 0x2 != 0
-            && crate::user::process::handle_cow_current(super::regs::read_cr2())
-        {
-            return;
+        // Any #PF may be a demand fault (phase 6, mem/demand.rs): a lazy
+        // anonymous page touched for the first time, or a page reclaim
+        // swapped out that is coming back.  Service what a VMA vouches
+        // for; everything else still ends the process (containment -- the
+        // kernel never panics because of user code).
+        if v == 14 {
+            let cr2 = super::regs::read_cr2();
+            if frame.errcode & 0x2 != 0 && crate::user::process::handle_cow_current(cr2) {
+                return;
+            }
+            if crate::mem::demand::handle_user_fault(cr2, frame.errcode) {
+                return;
+            }
         }
         crate::user::process::on_user_exception(frame);
     }

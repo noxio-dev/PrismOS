@@ -22,6 +22,10 @@ Disk layout (GPT with a protective MBR carrying boot0):
                          (phase 3.3): /usr/{bin,lib} with the root
                          symlinks bin|sbin -> usr/bin, lib|lib64 -> usr/lib,
                          /dev, /etc and /tmp (the tmpfs mount point)
+    next             P4 "PrismOS swap": raw secondary memory (phase 6) --
+                     the kernel scans for the type GUID at boot; reclaim
+                     evicts anonymous pages into it, the demand-page fault
+                     handler reads them back (--swap-size 0 = no P4)
     last 33 LBAs     backup GPT
 
 Only the Python standard library plus mkfs.fat, mtools and mke2fs are
@@ -45,6 +49,10 @@ BOOT_PART_SECTORS = 4096          # 2 MiB, P2
 TYPE_BIOS_BOOT = uuid.UUID("21686148-6449-6E6F-744E-656564454649")
 TYPE_ESP = uuid.UUID("C12A7328-F81F-11D2-BA4B-00A0C93EC93B")
 TYPE_LINUX = uuid.UUID("0FC63DAF-8483-4772-8E79-3D69D8477DE4")
+# The swap partition (phase 6): a stable, PrismOS-specific type GUID (the
+# uuid5 chain of the project namespace -- mkimage and the kernel must agree,
+# the kernel scans every disk for it at boot).
+TYPE_SWAP = uuid.uuid5(uuid.uuid5(uuid.NAMESPACE_DNS, "prismos.noxio.dev"), "swap")
 NS = uuid.uuid5(uuid.NAMESPACE_DNS, "prismos.noxio.dev")
 
 
@@ -197,6 +205,8 @@ def main():
     ap.add_argument("--root-size", type=int, default=96,
                     help="ext4 root size in MiB (phase 4.1 raised it from 64: "
                          "the binutils utilities alone are ~11 MiB more)")
+    ap.add_argument("--swap-size", type=int, default=256,
+                    help="swap partition size in MiB (P4, phase 6; 0 = none)")
     ap.add_argument("-o", "--output", required=True)
     args = ap.parse_args()
 
@@ -228,8 +238,10 @@ def main():
     boot_start = ESP_START + esp_sectors
     root_start = boot_start + BOOT_PART_SECTORS
     root_sectors = mib_sectors(args.root_size)
+    swap_start = root_start + root_sectors
+    swap_sectors = mib_sectors(args.swap_size) if args.swap_size > 0 else 0
 
-    total = root_start + root_sectors + 33 + 1    # backup entries + header
+    total = swap_start + swap_sectors + 33 + 1    # backup entries + header
     total = (total + 2047) // 2048 * 2048
     last = total - 1
     first_usable, last_usable = 34, last - 33
@@ -264,6 +276,9 @@ def main():
                                   boot_start, boot_start + BOOT_PART_SECTORS - 1)
     entries[256:384] = part_entry(TYPE_LINUX, "PrismOS root",
                                   root_start, root_start + root_sectors - 1)
+    if swap_sectors > 0:
+        entries[384:512] = part_entry(TYPE_SWAP, "PrismOS swap",
+                                      swap_start, swap_start + swap_sectors - 1)
     entries_crc = crc32(bytes(entries))
     disk_guid = uuid.uuid5(NS, "disk")
     primary = gpt_header(1, last, first_usable, last_usable, disk_guid, 2,
@@ -289,9 +304,11 @@ def main():
         out.write(entries)
         out.write(backup)
 
-    print("%s: %d MiB, ESP @ LBA %d, boot @ LBA %d, root @ LBA %d" % (
+    print("%s: %d MiB, ESP @ LBA %d, boot @ LBA %d, root @ LBA %d%s" % (
         args.output, total * SECTOR // (1024 * 1024), ESP_START, boot_start,
-        root_start))
+        root_start,
+        ", swap @ LBA %d (%d MiB)" % (swap_start, args.swap_size)
+        if swap_sectors > 0 else ""))
 
 
 if __name__ == "__main__":

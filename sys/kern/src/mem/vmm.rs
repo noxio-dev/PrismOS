@@ -94,6 +94,21 @@ const COW: u64 = 1 << 9;
 /// (Xorg forks xkbcomp *after* mapping its framebuffer).
 const SHARED: u64 = 1 << 10;
 
+/// The PTE bit vocabulary other memory modules read and write (the swap
+/// marker and slot encoding live in mem/swap.rs, the demand service in
+/// mem/demand.rs, the sweeper in mem/reclaim.rs).
+pub mod pte_flags {
+    pub const P: u64 = super::P;
+    pub const RW: u64 = super::RW;
+    pub const US: u64 = super::US;
+    pub const NX: u64 = super::NX;
+    /// Page-level accessed bit (hardware-set, the sweeper's clock hand).
+    pub const A: u64 = 1 << 5;
+    pub const COW: u64 = super::COW;
+    pub const SHARED: u64 = super::SHARED;
+    pub const PHYS_MASK: u64 = super::PHYS_MASK;
+}
+
 /// PML4 slots (0..256) the kernel owns in every address space.  Filled once
 /// at the end of `init` so user spaces share them and never reuse them.
 static mut KERNEL_SLOTS: [u64; 4] = [0; 4];
@@ -711,15 +726,26 @@ unsafe fn walk_user(table: u64, idx: usize) -> Option<u64> {
 unsafe fn free_tree(table: u64, level: u32) {
     for i in 0..512usize {
         let e = tr_live(table, i);
+        if level == 1 {
+            // A leaf that left for swap never comes back to a dying space:
+            // release its slot, or swap space leaks on exit.  Present leaves
+            // drop their COW refcount and the frame with it.
+            if e & P == 0 {
+                if let Some(s) = crate::mem::swap::decode_pte(e) {
+                    crate::mem::swap::slot_free(s);
+                }
+                continue;
+            }
+            if crate::mem::cow::release(e & PHYS_MASK) {
+                crate::mem::pmm::free_page(e & PHYS_MASK);
+            }
+            continue;
+        }
         if e & P == 0 {
             continue;
         }
         let child = e & PHYS_MASK;
-        if level == 1 {
-            if crate::mem::cow::release(child) {
-                crate::mem::pmm::free_page(child);
-            }
-        } else if e & PS == 0 {
+        if e & PS == 0 {
             free_tree(child, level - 1);
         }
     }
@@ -745,6 +771,10 @@ fn user_range_ok(virt: u64, len: usize) -> bool {
 pub struct AddressSpace {
     pml4: u64,
     refs: alloc::rc::Rc<()>,
+    /// The lazy-region bookkeeping (mem/vma.rs): what the demand-page fault
+    /// handler, `mprotect` and the sweeper consult.  Threads (CLONE_VM)
+    /// share one list, `fork` gives the child a snapshot copy.
+    vm: alloc::rc::Rc<core::cell::RefCell<crate::mem::vma::VmaList>>,
 }
 
 impl AddressSpace {
@@ -767,15 +797,217 @@ impl AddressSpace {
                 }
             }
         }
-        Some(AddressSpace { pml4, refs: alloc::rc::Rc::new(()) })
+        Some(AddressSpace {
+            pml4,
+            refs: alloc::rc::Rc::new(()),
+            vm: alloc::rc::Rc::new(core::cell::RefCell::new(crate::mem::vma::VmaList::new())),
+        })
     }
 
     /// Another handle on the same page tables (CLONE_VM).  The tree is freed
-    /// when the last handle goes away.
+    /// when the last handle goes away; the VMA list is shared with it.
     pub fn share(&self) -> AddressSpace {
-        AddressSpace { pml4: self.pml4, refs: self.refs.clone() }
+        AddressSpace { pml4: self.pml4, refs: self.refs.clone(), vm: self.vm.clone() }
     }
 
+    // ---- the lazy-region list (mem/vma.rs) -------------------------------
+
+    /// The VMA covering `addr`, if a reservation vouches for it.
+    pub fn vm_find(&self, addr: u64) -> Option<crate::mem::vma::Vma> {
+        self.vm.borrow().find(addr)
+    }
+
+    /// Does any reservation overlap `[start, start + len)`?  (Placement.)
+    pub fn vm_overlaps(&self, start: u64, len: u64) -> bool {
+        self.vm.borrow().overlaps(start, len)
+    }
+
+    /// Is every page of `[start, end)` either present or reserved?
+    pub fn vm_covered(&self, start: u64, end: u64) -> bool {
+        self.vm.borrow().covered(start, end)
+    }
+
+    /// Record a reservation (lazy allocation: no PTEs, no frames).
+    pub fn vm_insert(&self, v: crate::mem::vma::Vma) {
+        self.vm.borrow_mut().insert(v)
+    }
+
+    /// Drop the reservations covering `[start, end)` (munmap / MAP_FIXED /
+    /// a shrinking brk).
+    pub fn vm_remove_range(&self, start: u64, end: u64) {
+        self.vm.borrow_mut().remove_range(start, end)
+    }
+
+    /// Re-protect the reserved regions of `[start, end)`; a `PROT_NONE`
+    /// reservation becomes anonymous (its pages start faulting in).
+    /// False when the range is not fully covered.
+    pub fn vm_set_prot(&self, start: u64, end: u64, w: bool, x: bool) -> bool {
+        self.vm.borrow_mut().set_prot(start, end, w, x)
+    }
+
+    /// `mlock` / `munlock`: reclaim-immunity of the covered regions.
+    pub fn vm_set_locked(&self, start: u64, end: u64, locked: bool) {
+        self.vm.borrow_mut().set_locked(start, end, locked)
+    }
+
+    /// Reserved (virtual) pages of the lazy regions.
+    pub fn vm_reserved_pages(&self) -> u64 {
+        self.vm.borrow().reserved_pages()
+    }
+
+    pub fn vm_is_empty(&self) -> bool {
+        self.vm.borrow().is_empty()
+    }
+
+
+    /// True when these are the live page tables (the running CR3): only
+    /// then does a rewritten leaf PTE need an `invlpg`.
+    pub fn is_active(&self) -> bool {
+        current_cr3() == self.pml4
+    }
+
+    /// The leaf PTE of `virt` *as stored*, present or not: the slot's kernel
+    /// alias and its value.  None when an intermediate level is missing, a
+    /// huge page blocks the walk, or the leaf table itself is absent.  This
+    /// is how the demand service reads swap entries and the sweeper walks
+    /// pages that are not resident.
+    pub fn pte_raw(&self, virt: u64) -> Option<(u64, u64)> {
+        if !user_range_ok(virt, 1) {
+            return None;
+        }
+        let i4 = ((virt >> 39) & 0x1FF) as usize;
+        if slot_is_kernel(i4) {
+            return None;
+        }
+        let i3 = ((virt >> 30) & 0x1FF) as usize;
+        let i2 = ((virt >> 21) & 0x1FF) as usize;
+        let i1 = ((virt >> 12) & 0x1FF) as usize;
+        // SAFETY: read-only walk through the direct map.
+        unsafe {
+            let e = tr_live(self.pml4, i4);
+            if e & P == 0 {
+                return None;
+            }
+            let e = tr_live(e & PHYS_MASK, i3);
+            if e & P == 0 || e & PS != 0 {
+                return None;
+            }
+            let e = tr_live(e & PHYS_MASK, i2);
+            if e & P == 0 || e & PS != 0 {
+                return None;
+            }
+            let pt = e & PHYS_MASK;
+            let e = tr_live(pt, i1);
+            Some((DIRECT_MAP_BASE + pt + i1 as u64 * 8, e))
+        }
+    }
+
+    /// Rewrite a leaf PTE (the sweeper turning a resident page into a swap
+    /// entry, or clearing its accessed bit).  Flushes the TLB only when
+    /// this space is the live one -- a CR3 switch flushes everything else.
+    ///
+    /// # Safety
+    /// `slot_addr` must come from `pte_raw` / `scan_user_leaves` of this
+    /// space; interrupts masked (single CPU, no racing edits).
+    pub unsafe fn set_pte_raw(&self, virt: u64, slot_addr: u64, val: u64) {
+        // SAFETY: the slot points into a live table of this space.
+        unsafe { (slot_addr as *mut u64).write_volatile(val) };
+        if self.is_active() {
+            // SAFETY: the stale translation may sit in the current TLB.
+            unsafe { crate::arch::regs::invlpg(virt & !(PAGE - 1)) };
+        }
+    }
+
+    /// Walk every user leaf PTE of this space, present or swapped-out.
+    /// The callback gets (virtual address, PTE value, slot address) and
+    /// returns false to stop early.  Read-only over the tables; anything
+    /// the callback writes goes through `set_pte_raw`.
+    pub fn scan_user_leaves(&self, mut f: impl FnMut(u64, u64, u64) -> bool) {
+        // SAFETY: read-only walk through the direct map; the callback is
+        // IRQ-masked single-CPU code (the sweeper / unswap paths).
+        unsafe {
+            for i4 in 0..256usize {
+                if slot_is_kernel(i4) {
+                    continue;
+                }
+                let e4 = tr_live(self.pml4, i4);
+                if e4 & P == 0 {
+                    continue;
+                }
+                let pdpt = e4 & PHYS_MASK;
+                for i3 in 0..512usize {
+                    let e3 = tr_live(pdpt, i3);
+                    if e3 & P == 0 || e3 & PS != 0 {
+                        continue;
+                    }
+                    let pd = e3 & PHYS_MASK;
+                    for i2 in 0..512usize {
+                        let e2 = tr_live(pd, i2);
+                        if e2 & P == 0 || e2 & PS != 0 {
+                            continue;
+                        }
+                        let pt = e2 & PHYS_MASK;
+                        for i1 in 0..512usize {
+                            let e1 = tr_live(pt, i1);
+                            if e1 & P == 0 && e1 & crate::mem::swap::SWP == 0 {
+                                continue; // nothing recorded here
+                            }
+                            let va = ((i4 as u64) << 39)
+                                | ((i3 as u64) << 30)
+                                | ((i2 as u64) << 21)
+                                | ((i1 as u64) << 12);
+                            if !f(va, e1, DIRECT_MAP_BASE + pt + i1 as u64 * 8) {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Read every swapped-out page of this space back into RAM (fork's
+    /// preamble: the COW clone only duplicates present pages, so nothing
+    /// may be in swap when it runs).  Returns the number of pages brought
+    /// back, or None when a read-back could not get a frame (the caller
+    /// answers -ENOMEM; whatever came back stays resident).
+    pub fn unswap_all(&mut self) -> Option<u64> {
+        if crate::mem::swap::slot_count() == 0 {
+            return Some(0);
+        }
+        // Collect first, mutate after: the scan is read-only over the
+        // tables and `map_page` rewrites the same leaves.  Only *absent*
+        // entries can be swap entries: on a present one bit 9 is the COW
+        // marker, and its physical address is not a slot number (fork runs
+        // on a parent whose writable pages are exactly such COW pages --
+        // decode_pte refuses them too, this stays explicit here).
+        let mut pending: alloc::vec::Vec<(u64, u32)> = alloc::vec::Vec::new();
+        self.scan_user_leaves(|va, pte, _slot| {
+            if pte & P == 0 {
+                if let Some(s) = crate::mem::swap::decode_pte(pte) {
+                    pending.push((va, s));
+                }
+            }
+            true
+        });
+        let mut n = 0u64;
+        for (va, slot) in pending {
+            let Some(phys) = crate::mem::reclaim::alloc_frame() else { return None };
+            if !crate::mem::swap::read_page(slot, phys) {
+                crate::mem::pmm::free_page(phys);
+                return None;
+            }
+            let (w, x) = self.vm_find(va).map_or((true, false), |v| (v.w, v.x));
+            if !self.map_page(va, phys, w, x) {
+                crate::mem::pmm::free_page(phys);
+                return None;
+            }
+            crate::mem::swap::slot_free(slot);
+            crate::mem::swap::note_swap_in();
+            n += 1;
+        }
+        Some(n)
+    }
 
     /// Value to load into CR3.
     #[allow(dead_code)] // the scheduler switches through `activate`
@@ -867,7 +1099,10 @@ impl AddressSpace {
     /// own allocator guards its arenas the same way.  Real frames back the
     /// entries (nothing else records that the range is taken: the first-fit
     /// `mmap`, `munmap` and `fork` all read the PTEs), and `mprotect` can
-    /// upgrade them later because the entries are present.
+    /// upgrade them later because the entries are present.  (Phase 6 made
+    /// anonymous `PROT_NONE` reservations fully lazy -- a VMA in mem/vma.rs,
+    /// no PTEs at all -- so no caller is left; it stays for the record.)
+    #[allow(dead_code)]
     pub fn alloc_map_none(&mut self, virt: u64, len: u64) -> bool {
         let start = virt & !(PAGE - 1);
         let Some(end) = virt.checked_add(len).and_then(|e| e.checked_add(PAGE - 1)) else {
@@ -969,8 +1204,133 @@ impl AddressSpace {
         }
     }
 
+    /// Bring a swapped-out page of this space back into RAM (phase 6): the
+    /// kernel's own access paths (`read` / `write`) walk the tables and
+    /// would otherwise answer -EFAULT for a page the sweeper put in swap
+    /// while the syscall was running.  A raw PTE rewrite, the same shape
+    /// `handle_cow_fault` uses, so it works from a `&self` handle; the
+    /// permissions come from the page's VMA.
+    fn swap_in_raw(&self, virt: u64) -> bool {
+        let Some((slot_a, pte)) = self.pte_raw(virt) else { return false };
+        if pte & P != 0 {
+            return false; // present, but the walk above already said no
+        }
+        let Some(s) = crate::mem::swap::decode_pte(pte) else { return false };
+        let Some(phys) = crate::mem::reclaim::alloc_frame() else { return false };
+        if !crate::mem::swap::read_page(s, phys) {
+            crate::mem::pmm::free_page(phys);
+            return false;
+        }
+        let (w, x) = self.vm_find(virt).map_or((true, false), |v| (v.w, v.x));
+        let mut f = P | US;
+        if w {
+            f |= RW;
+        }
+        if !x {
+            f |= NX;
+        }
+        // SAFETY: a leaf slot of this space, read a moment ago.
+        unsafe { (slot_a as *mut u64).write_volatile(phys | f) };
+        if self.is_active() {
+            // SAFETY: the stale (not-present) translation may be cached.
+            unsafe { crate::arch::regs::invlpg(virt & !(PAGE - 1)) };
+        }
+        crate::mem::swap::slot_free(s);
+        crate::mem::swap::note_swap_in();
+        // Charge the running process when it owns this space (a syscall of
+        // its own just faulted the page in -- a major fault, like ring 3's).
+        if let Some(cur) = crate::user::process::current() {
+            if cur.aspace.as_ref().map_or(false, |a| a.cr3() == self.pml4) {
+                cur.rss_pages += 1;
+                cur.swap_pages = cur.swap_pages.saturating_sub(1);
+                cur.fault_maj += 1;
+            }
+        }
+        true
+    }
+
+    /// First touch of a lazily-allocated anonymous page, from the kernel's
+    /// own access paths (`read` / `write`, phase 6 regression fix): the
+    /// buffers a syscall fills -- stdio's `read` buffer in `cat`, gcc's
+    /// include-file buffer -- live in anonymous VMAs and, since demand
+    /// paging, are not backed by a frame until the first touch.  When that
+    /// first touch is the syscall itself (the program never wrote the
+    /// buffer), there is no ring-3 fault to do the fill: `swap_in_raw`
+    /// finds no swap entry, `translate` stays None, and every `read` into
+    /// such a buffer answered -EFAULT.  This is the `&self` shape of
+    /// `demand_fill` (mem/demand.rs): the VMA must vouch for the page, the
+    /// frame comes from reclaim (zeroed by the PMM), the PTE is written raw
+    /// with the VMA's rights, and the running process -- which owns the
+    /// space a syscall of its own is walking -- is charged a minor fault.
+    /// Not for swap entries (`swap_in_raw`'s job), present pages (someone
+    /// else's mapping), or `PROT_NONE` reservations (the program's bug).
+    fn lazy_fill_raw(&self, virt: u64) -> bool {
+        if !user_range_ok(virt, 1) {
+            return false;
+        }
+        let Some(v) = self.vm_find(virt) else { return false };
+        if v.kind != crate::mem::vma::VmaKind::Anon || v.locked {
+            return false;
+        }
+        // Present pages are not ours to fill; a swap entry belongs to
+        // `swap_in_raw`; only a zero entry (or a missing leaf) is lazy.
+        if let Some((_, pte)) = self.pte_raw(virt) {
+            if pte & P != 0 || crate::mem::swap::decode_pte(pte).is_some() {
+                return false;
+            }
+        }
+        let Some(phys) = crate::mem::reclaim::alloc_frame() else { return false };
+        // SAFETY: a raw walk of this space's own tables through the direct
+        // map, the same access `swap_in_raw` and `map_page_flags` make.
+        let mapped = unsafe {
+            let i4 = ((virt >> 39) & 0x1FF) as usize;
+            if slot_is_kernel(i4) {
+                None
+            } else {
+                let i3 = ((virt >> 30) & 0x1FF) as usize;
+                let i2 = ((virt >> 21) & 0x1FF) as usize;
+                let i1 = ((virt >> 12) & 0x1FF) as usize;
+                walk_user(self.pml4, i4).and_then(|t| walk_user(t, i3)).and_then(|t| walk_user(t, i2)).and_then(|t| walk_user(t, i1)).map(|pt| (pt, i1))
+            }
+        };
+        let Some((pt, i1)) = mapped else {
+            crate::mem::pmm::free_page(phys);
+            return false;
+        };
+        if unsafe { tr_live(pt, i1) } & P != 0 {
+            // Someone mapped it while we were allocating: keep the frame.
+            crate::mem::pmm::free_page(phys);
+            return false;
+        }
+        let mut f = P | US;
+        if v.w {
+            f |= RW;
+        }
+        if !v.x {
+            f |= NX;
+        }
+        // SAFETY: a leaf slot of this space, checked absent just above.
+        unsafe { tw_live(pt, i1, phys | f) };
+        if self.is_active() {
+            // SAFETY: the stale not-present translation may be cached.
+            unsafe { crate::arch::regs::invlpg(virt & !(PAGE - 1)) };
+        }
+        // Charge the running process when it owns this space (a syscall of
+        // its own just touched the page -- a minor fault, like ring 3's).
+        if let Some(cur) = crate::user::process::current() {
+            if cur.aspace.as_ref().map_or(false, |a| a.cr3() == self.pml4) {
+                cur.rss_pages += 1;
+                cur.fault_min += 1;
+            }
+        }
+        true
+    }
+
     /// Copy user memory into `buf` by walking this address space's tables
-    /// (the kernel never dereferences a user pointer directly).
+    /// (the kernel never dereferences a user pointer directly).  A page the
+    /// sweeper swapped out mid-syscall is faulted back in on the way; a
+    /// lazily-allocated anonymous page the program never touched is filled
+    /// here (its first touch is this very syscall).
     pub fn read(&self, virt: u64, buf: &mut [u8]) -> bool {
         if !user_range_ok(virt, buf.len()) {
             return false;
@@ -978,7 +1338,16 @@ impl AddressSpace {
         let mut done = 0usize;
         while done < buf.len() {
             let va = virt + done as u64;
-            let Some((phys, _)) = self.translate(va) else { return false };
+            let mut phys = self.translate(va);
+            if phys.is_none() {
+                // Not present: a swap entry is worth one fault-in, an
+                // untouched lazy anonymous page one demand fill.
+                if !self.swap_in_raw(va) && !self.lazy_fill_raw(va) {
+                    return false;
+                }
+                phys = self.translate(va);
+            }
+            let Some((phys, _)) = phys else { return false };
             let Some(k) = phys_access(phys) else { return false };
             let off = (va & (PAGE - 1)) as usize;
             let n = (PAGE as usize - off).min(buf.len() - done);
@@ -993,7 +1362,7 @@ impl AddressSpace {
     /// Copy `data` into user memory.  Without `force`, every page must be
     /// user-writable (what a syscall may do for the user); with `force` the
     /// write ignores the user permission bits (what the loader does to fill
-    /// a read-only code page).
+    /// a read-only code page).  Swapped-out pages are faulted back in.
     pub fn write(&self, virt: u64, data: &[u8], force: bool) -> bool {
         if !user_range_ok(virt, data.len()) {
             return false;
@@ -1001,7 +1370,16 @@ impl AddressSpace {
         let mut done = 0usize;
         while done < data.len() {
             let va = virt + done as u64;
-            let Some((phys, writable)) = self.translate(va) else { return false };
+            let mut hit = self.translate(va);
+            if hit.is_none() {
+                // Not present: a swap entry is worth one fault-in, an
+                // untouched lazy anonymous page one demand fill.
+                if !self.swap_in_raw(va) && !self.lazy_fill_raw(va) {
+                    return false;
+                }
+                hit = self.translate(va);
+            }
+            let Some((phys, writable)) = hit else { return false };
             if !writable && !force {
                 return false;
             }
@@ -1032,12 +1410,23 @@ impl AddressSpace {
         unsafe {
             let _ = self.handle_cow_fault(virt);
         }
-        matches!(self.translate(virt), Some((_, true)))
+        if matches!(self.translate(virt), Some((_, true))) {
+            return true;
+        }
+        // An absent lazy anonymous page (phase 6): the caller is about to
+        // write into a buffer the program never touched -- the wait status
+        // word into a lazily-allocated stack slot, a signal frame onto a
+        // fresh guard-reservation.  Fill it here; the write below must not
+        // answer -EFAULT for memory the VMA vouches for.  A page that is
+        // present but read-only is a genuine denial: `lazy_fill_raw` says
+        // no and this stays false.
+        self.lazy_fill_raw(virt) && matches!(self.translate(virt), Some((_, true)))
     }
 
     /// Address of the PT entry mapping `virt` (through the direct map), or
-    /// None when any level is missing / a huge page is in the way.
-    fn pte_slot(&self, virt: u64) -> Option<u64> {
+    /// None when any level is missing / a huge page is in the way.  Only
+    /// *present* leaves report; see `pte_raw` for the absent ones.
+    pub fn pte_slot(&self, virt: u64) -> Option<u64> {
         if !user_range_ok(virt, 1) {
             return None;
         }
@@ -1086,7 +1475,10 @@ impl AddressSpace {
     /// The caller runs in the parent's context; the TLB entries of the pages
     /// turned read-only are flushed before returning (CR3 reload).
     pub fn fork_cow(&mut self) -> Option<AddressSpace> {
-        let child = AddressSpace::new()?;
+        let mut child = AddressSpace::new()?;
+        // The child inherits the lazy-region reservations (mem/vma.rs): a
+        // snapshot copy, so the parent's later mmaps never leak into it.
+        child.vm = alloc::rc::Rc::new(core::cell::RefCell::new(self.vm.borrow().clone()));
         // SAFETY: both trees are reached through the direct map; the child is
         // exclusively ours until we return it, the parent is only mutated at
         // its leaf entries.
@@ -1197,20 +1589,34 @@ impl AddressSpace {
     /// masked) when the pages may be cached in the TLB: the `invlpg` below
     /// targets the current translation context.
     pub unsafe fn unmap(&mut self, virt: u64, len: u64) -> bool {
+        // SAFETY: same contract; the counted variant does the work.
+        unsafe { self.unmap_counted(virt, len).0 }
+    }
+
+    /// `unmap`, plus what memory accounting wants to know: how many
+    /// resident pages were released (the RSS shrinks by that) and how many
+    /// swapped-out pages were dropped (their swap slots went with them).
+    ///
+    /// # Safety
+    /// As `unmap`.
+    pub unsafe fn unmap_counted(&mut self, virt: u64, len: u64) -> (bool, u64, u64) {
         let start = virt & !(PAGE - 1);
         let Some(end) = virt.checked_add(len).and_then(|e| e.checked_add(PAGE - 1)) else {
-            return false;
+            return (false, 0, 0);
         };
         let end = end & !(PAGE - 1);
         if !user_range_ok(start, 1) || !user_range_ok(end.saturating_sub(1), 1) || end < start {
-            return false;
+            return (false, 0, 0);
         }
+        let mut resident = 0u64;
+        let mut swapped = 0u64;
         let mut v = start;
         while v < end {
-            if let Some(slot) = self.pte_slot(v) {
-                // SAFETY: pte_slot only reports present leaves of this space.
+            // pte_raw sees absent leaves too -- a swapped-out page must
+            // release its slot here, or exit would leak swap space.
+            if let Some((slot, pte)) = self.pte_raw(v) {
+                // SAFETY: pte_raw only reports leaves of this space.
                 unsafe {
-                    let pte = (slot as *const u64).read_volatile();
                     if pte & P != 0 {
                         let phys = pte & PHYS_MASK;
                         (slot as *mut u64).write_volatile(0);
@@ -1218,12 +1624,17 @@ impl AddressSpace {
                         if crate::mem::cow::release(phys) {
                             crate::mem::pmm::free_page(phys);
                         }
+                        resident += 1;
+                    } else if let Some(s) = crate::mem::swap::decode_pte(pte) {
+                        (slot as *mut u64).write_volatile(0);
+                        crate::mem::swap::slot_free(s);
+                        swapped += 1;
                     }
                 }
             }
             v += PAGE;
         }
-        true
+        (true, resident, swapped)
     }
 
     /// True when no page of `[virt, virt + len)` is mapped -- the free-gap
@@ -1243,23 +1654,26 @@ impl AddressSpace {
     }
 
     /// `mprotect`'s engine (phase 3.2): change the protection bits of the
-    /// pages covering `[virt, virt + len)`.  Every page of the range must
-    /// be present (false = -ENOMEM's worth); the sigcode page is the
-    /// caller's business to refuse.  COW-aware: making a COW page writable
-    /// resolves the copy first (`handle_cow_fault`, in the owner's
-    /// context); making a *shared* read-only page writable -- a code page a
-    /// fork sibling also maps, `cow::refcount > 1` -- copies it, so the
-    /// sibling never sees the write.  Clearing write clears RW (a COW page
-    /// keeps its COW bit: the next write still copies); NX follows `x`.
-    /// A mid-range failure (a copy that cannot be made) can leave the pages
-    /// before it re-protected -- the false return tells the caller which
-    /// end not to trust.
+    /// pages covering `[virt, virt + len)`.  With `skip_absent` false (the
+    /// original contract) every page of the range must be present (false =
+    /// -ENOMEM's worth); with `skip_absent` true (the lazy-allocation
+    /// contract, phase 6) absent pages of a reservation are skipped -- the
+    /// fault handler will map them with the reservation's new protection.
+    /// The sigcode page is the caller's business to refuse.  COW-aware:
+    /// making a COW page writable resolves the copy first
+    /// (`handle_cow_fault`, in the owner's context); making a *shared*
+    /// read-only page writable -- a code page a fork sibling also maps,
+    /// `cow::refcount > 1` -- copies it, so the sibling never sees the
+    /// write.  Clearing write clears RW (a COW page keeps its COW bit: the
+    /// next write still copies); NX follows `x`.  A mid-range failure (a
+    /// copy that cannot be made) can leave the pages before it re-protected
+    /// -- the false return tells the caller which end not to trust.
     ///
     /// # Safety
     /// Must run in the owning process's context (its CR3 live, interrupts
     /// masked): `invlpg` targets the live translation context and the COW
     /// resolution resolves through it.
-    pub unsafe fn mprotect(&mut self, virt: u64, len: u64, w: bool, x: bool) -> bool {
+    pub unsafe fn mprotect(&mut self, virt: u64, len: u64, w: bool, x: bool, skip_absent: bool) -> bool {
         let start = virt & !(PAGE - 1);
         let Some(end) = virt.checked_add(len).and_then(|e| e.checked_add(PAGE - 1)) else {
             return false;
@@ -1269,17 +1683,28 @@ impl AddressSpace {
             return false;
         }
         // Pass 1: the whole range must be mapped (Linux answers ENOMEM for
-        // a hole, and applying half a change is worse than refusing).
-        let mut v = start;
-        while v < end {
-            if self.pte_slot(v).is_none() {
-                return false;
+        // a hole, and applying half a change is worse than refusing).  In
+        // the lazy world a reservation counts as mapped even though none of
+        // its pages exist yet -- the caller checks that via vm_covered and
+        // asks us to skip what is not resident.
+        if !skip_absent {
+            let mut v = start;
+            while v < end {
+                if self.pte_slot(v).is_none() {
+                    return false;
+                }
+                v += PAGE;
             }
-            v += PAGE;
         }
         // Pass 2: rewrite, page by page.
         let mut v = start;
         while v < end {
+            if skip_absent && (self.pte_slot(v).is_none() || self.pte_raw(v).map_or(true, |(_, e)| e & P == 0)) {
+                // Not resident (a lazy reservation, or a page in swap): the
+                // VMA's permissions already carry the new protection.
+                v += PAGE;
+                continue;
+            }
             let Some(slot) = self.pte_slot(v) else { return false };
             // SAFETY: pte_slot only reports present leaves of this space.
             let mut pte = unsafe { (slot as *const u64).read_volatile() };

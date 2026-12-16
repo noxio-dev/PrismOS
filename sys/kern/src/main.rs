@@ -471,6 +471,12 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     console::splash_progress(94);
     // --- VFS / ext4 (phase 1.4) ---------------------------------------------
     fsys::init();
+    // --- swap (phase 6) ------------------------------------------------------
+    // One "PrismOS swap" GPT partition (mkimage builds it into the boot
+    // disk) becomes secondary memory: reclaim evicts anonymous pages to it
+    // under pressure, the demand service reads them back, and the OOM
+    // killer only fires when even the swap cannot absorb the load.
+    crate::mem::swap::init_autodetect();
     vprintln!("Mounting local filesystems:.");
     user::ident::init();
 

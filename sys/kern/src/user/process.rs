@@ -289,6 +289,14 @@ pub struct Process {
     /// child's own pair plus what its children left it -- RUSAGE_CHILDREN.
     pub child_user: u64,
     pub child_sys: u64,
+    /// Memory accounting (phase 6): resident pages this process has faulted
+    /// in (anon zero-fill, swap-in, eager mappings), pages currently sitting
+    /// in swap, and the fault counts /proc reports.  The sweeper
+    /// (mem/reclaim.rs) charges evictions here; the OOM killer reads them.
+    pub rss_pages: u64,
+    pub swap_pages: u64,
+    pub fault_min: u64,
+    pub fault_maj: u64,
     /// Watchdog: CPU ticks the process may use in total.
     budget: u64,
     /// Clock time (ns, hw::clock) at which a sleeping process becomes ready
@@ -462,6 +470,14 @@ pub struct ProcInfo {
     /// Process group and session (phase 3.3.4), for /proc's stat / status.
     pub pgid: u64,
     pub sid: u64,
+    /// Memory accounting (phase 6), for /proc's stat / status / meminfo:
+    /// resident pages, pages sitting in swap, reserved lazy pages and the
+    /// fault counts.
+    pub rss_pages: u64,
+    pub swap_pages: u64,
+    pub vm_pages: u64,
+    pub fault_min: u64,
+    pub fault_maj: u64,
 }
 
 /// Snapshot the whole table (procfs's /proc/<pid>/ and the `ps` of a
@@ -490,12 +506,77 @@ pub fn snapshot_table() -> Vec<ProcInfo> {
                 cwd: p.cwd.clone(),
                 pgid: p.pgid,
                 sid: p.sid,
+                rss_pages: p.rss_pages,
+                swap_pages: p.swap_pages,
+                vm_pages: p.aspace.as_ref().map_or(0, |a| a.vm_reserved_pages()),
+                fault_min: p.fault_min,
+                fault_maj: p.fault_maj,
             })
             .collect()
     };
     // SAFETY: flags came from cli_save on this stack.
     unsafe { crate::arch::io::restore_flags(flags) };
     out
+}
+
+/// Number of live group leaders (the sweeper's scan estimate).
+pub fn count_leaders() -> u64 {
+    let flags = crate::arch::io::cli_save();
+    // SAFETY: read-only walk with interrupts masked.
+    let n = unsafe {
+        let table = &*addr_of_mut!(TABLE);
+        table.iter().filter(|p| p.tgid == p.pid && p.state != State::Zombie).count() as u64
+    };
+    // SAFETY: as cli_save.
+    unsafe { crate::arch::io::restore_flags(flags) };
+    n
+}
+
+/// The reclaim sweeper's walk (mem/reclaim.rs): `f` runs on every live
+/// group leader (it charges accounting and tracks the eviction budget
+/// itself).  Interrupts masked for the whole walk -- `f` must not enable
+/// them, it writes page tables through the direct map.
+pub fn reclaim_for_each_leader(mut f: impl FnMut(&mut Process)) {
+    let flags = crate::arch::io::cli_save();
+    // SAFETY: IRQ-masked single-CPU mutation of the table's entries; no
+    // spawn / kill / reap can interleave (they need the CPU we hold).
+    unsafe {
+        let table = &mut *addr_of_mut!(TABLE);
+        for p in table.iter_mut() {
+            if p.tgid == p.pid && p.state != State::Zombie && p.aspace.is_some() {
+                f(p);
+            }
+        }
+    }
+    // SAFETY: flags came from cli_save on this stack.
+    unsafe { crate::arch::io::restore_flags(flags) };
+}
+
+/// The OOM killer's pick (mem/reclaim.rs): the live group leader with the
+/// largest resident set.  `exclude_tgid`: the caller's whole thread group
+/// (its members have a clean -ENOMEM answer, and killing a group another
+/// of whose threads is running would tear down live page tables).
+/// Never a kernel thread.  Returns (pid, rss).
+pub fn oom_victim(exclude_tgid: u64) -> Option<(u64, u64)> {
+    let flags = crate::arch::io::cli_save();
+    // SAFETY: read-only walk with interrupts masked.
+    let pick = unsafe {
+        let table = &*addr_of_mut!(TABLE);
+        table
+            .iter()
+            .filter(|p| {
+                p.tgid == p.pid
+                    && p.state != State::Zombie
+                    && p.aspace.is_some()
+                    && p.tgid != exclude_tgid
+            })
+            .max_by_key(|p| p.rss_pages)
+            .filter(|p| p.rss_pages > 0)
+            .map(|p| (p.pid, p.rss_pages))
+    };
+    // SAFETY: as cli_save.
+    unsafe { crate::arch::io::restore_flags(flags) };
+    pick
 }
 
 /// The live pids of process group `pgrp` (phase 3.3.4): what a ^C through
@@ -632,6 +713,10 @@ fn spawn_common(
         sys_used: 0,
         child_user: 0,
         child_sys: 0,
+        rss_pages: 0,
+        swap_pages: 0,
+        fault_min: 0,
+        fault_maj: 0,
         budget: if timeout_ticks == 0 { DEFAULT_TIMEOUT_TICKS } else { timeout_ticks },
         wake_ns: 0,
         itimer_next: 0,
@@ -824,6 +909,18 @@ pub fn fork_current(frame: &IsrFrame) -> i64 {
     let (cwd, brk_base, brk) = (cur.cwd.clone(), cur.brk_base, cur.brk);
     let (fs_base, gs_base) = (cur.fs_base, cur.gs_base);
     let parent_cr3 = cur.aspace.as_ref().map_or(0, |a| a.cr3());
+    // Phase 6: the COW clone only duplicates *present* pages, so nothing may
+    // sit in swap when it runs.  Read every swapped-out page back first
+    // (rare: reclaim only evicts under pressure) and charge the parent's
+    // accounting for what came home; the child then inherits the RSS.
+    let parent_rss = {
+        let Some(a) = cur.aspace.as_mut() else { return -EFAULT };
+        let Some(n) = a.unswap_all() else { return -ENOMEM };
+        let base = cur.rss_pages + n;
+        cur.rss_pages += n;
+        cur.swap_pages = cur.swap_pages.saturating_sub(n);
+        base
+    };
     let aspace = {
         let Some(a) = cur.aspace.as_mut() else { return -EFAULT };
         match a.fork_cow() {
@@ -871,6 +968,9 @@ pub fn fork_current(frame: &IsrFrame) -> i64 {
                 c.pgid = pgid;
                 c.sid = sid;
                 c.ctty = ctty;
+                c.rss_pages = parent_rss; // the COW clone shares every page
+                c.fault_min = 0;
+                c.fault_maj = 0;
             });
             pid as i64
         }
