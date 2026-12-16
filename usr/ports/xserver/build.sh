@@ -125,8 +125,28 @@ do_fetch() {
 	fi
 	p=$PORT/patches/xorg-server-$XSERVER_VER-prismos.patch
 	[ -f "$p" ] || die "no $p (the patch is per version: XSERVER_VER=$XSERVER_VER)"
+	# An already-patched tree may still carry an *older* revision of the
+	# patch (a stale build/xorg-src after the patch gained a hunk, e.g.
+	# the ms_pci_probe stub).  The marker in the tree tells the two apart:
+	# without it, put the patched file back to pristine from the tarball
+	# and re-apply, so the fix is never silently skipped.
 	if grep -q __prismos__ "$D/hw/xfree86/os-support/xf86_OSlib.h"; then
-		say patch "$D already patched"
+		if ! grep -q 'define ms_pci_probe NULL' \
+				"$D/hw/xfree86/drivers/modesetting/driver.c" \
+		   || ! grep -q 'PrismOS: no PCI bus' "$D/hw/xfree86/common/xf86Bus.c"; then
+			# the patch touches several files: a partial reset would make
+			# `patch` fail on the hunks already applied, so start over from
+			# the tarball (the tree has no local changes: it is generated)
+			say patch "$D: stale patch revision -- re-extracting and re-applying"
+			[ -n "$f" ] || f=$(ls "$D".tar.xz "$D".tar.gz 2>/dev/null | head -n 1)
+			[ -n "$f" ] || die "stale $SRC/$D and no tarball to rebuild it from: rm -rf $SRC/$D and run stage fetch"
+			rm -rf "$D"
+			tar xf "$f"
+			( cd "$D" && patch -p1 < "$p" >"$WORK.patch.log" 2>&1 ) \
+				|| { cat "$WORK.patch.log" >&2; die "the patch does not apply to $D"; }
+		else
+			say patch "$D already patched"
+		fi
 	else
 		( cd "$D" && patch -p1 < "$p" >"$WORK.patch.log" 2>&1 ) \
 			|| { cat "$WORK.patch.log" >&2; die "the patch does not apply to $D"; }

@@ -247,6 +247,44 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
         return 0;
 }
 
+/* clock_getres(): the kernel answers the same clock ids as clock_gettime
+ * (sys_clock_gettime, sys/kern/src/user/sysc.rs) and its resolution is a
+ * static property, so it needs no syscall of its own: the realtime and
+ * monotonic clocks are the calibrated TSC / HPET / tick counter -- all
+ * reported to the nanosecond -- while the two CPUTIME clocks are charged in
+ * scheduler ticks (100 Hz, so 10 ms).  -EINVAL for a clock the kernel does
+ * not keep, exactly like sys_clock_gettime. */
+int Sysdeps<ClockGetres>::operator()(int clock, time_t *secs, long *nanos) {
+        long n;
+        switch(clock) {
+        case 0: /* CLOCK_REALTIME (+ its COARSE alias) */
+        case 1: /* CLOCK_MONOTONIC (+ RAW / COARSE / BOOTTIME) */
+        case 4:
+        case 5:
+        case 6:
+        case 7:
+                n = 1;
+                break;
+        case 2: /* CLOCK_PROCESS_CPUTIME_ID */
+        case 3: /* CLOCK_THREAD_CPUTIME_ID */
+                n = 10'000'000; /* hw::pit::TICK_NS (HZ = 100) */
+                break;
+        default:
+                return EINVAL;
+        }
+        *secs = 0;
+        *nanos = n;
+        return 0;
+}
+
+/* pthread_setname_np(): the name is only a debugging aid (Xorg names its
+ * InputThread).  The kernel keeps no per-thread name, so accept and ignore it. */
+int Sysdeps<ThreadSetname>::operator()(void *tcb, const char *name) {
+        (void)tcb;
+        (void)name;
+        return 0;
+}
+
 /* getentropy(): the kernel's getrandom (syscall 73).  Requests are served in
  * chunks of at most 256 bytes, the getentropy(3) contract. */
 int Sysdeps<GetEntropy>::operator()(void *buffer, size_t length) {

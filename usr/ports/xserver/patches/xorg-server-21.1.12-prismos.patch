@@ -37,7 +37,7 @@ diff -ruN a/hw/xfree86/common/xf86str.h b/hw/xfree86/common/xf86str.h
 diff -ruN a/hw/xfree86/drivers/modesetting/driver.c b/hw/xfree86/drivers/modesetting/driver.c
 --- a/hw/xfree86/drivers/modesetting/driver.c	2024-04-03 20:50:12.000000000 +0000
 +++ b/hw/xfree86/drivers/modesetting/driver.c	2026-12-14 18:26:25.582089122 +0000
-@@ -99,6 +99,10 @@
+@@ -99,6 +99,17 @@
  
      {0, 0, 0},
  };
@@ -45,6 +45,13 @@ diff -ruN a/hw/xfree86/drivers/modesetting/driver.c b/hw/xfree86/drivers/modeset
 +/* no libpciaccess (PrismOS has no /sys/bus/pci): nothing to match, the device
 + * comes from the "kmsdev" option through Probe() */
 +#define ms_device_match NULL
++/* ms_pci_probe keeps its #ifdef XSERVER_LIBPCIACCESS definition, but the
++ * DriverRec initializer below references it unconditionally: without the
++ * stub the module would carry an undefined ms_pci_probe symbol and the
++ * dynamic loader would refuse to load modesetting_drv.so.  NULL is safe:
++ * the only caller (xf86Bus.c) guards with XSERVER_LIBPCIACCESS and with
++ * drv->PciProbe != NULL, and Probe() claims the device via "kmsdev". */
++#define ms_pci_probe NULL
  #endif
  
  #ifndef XSERVER_PLATFORM_BUS
@@ -120,3 +127,19 @@ diff -ruN a/hw/xfree86/os-support/xf86_OSlib.h b/hw/xfree86/os-support/xf86_OSli
  #define HAS_USL_VTS
  #include <sys/kd.h>
  #include <sys/vt.h>
+diff -ruN a/hw/xfree86/common/xf86Bus.c b/hw/xfree86/common/xf86Bus.c
+--- a/hw/xfree86/common/xf86Bus.c	2026-12-16 05:38:25.173346305 +0000
++++ b/hw/xfree86/common/xf86Bus.c	2026-12-16 05:38:25.246092029 +0000
+@@ -566,7 +566,11 @@
+ #ifdef XSERVER_LIBPCIACCESS
+                              pciSlotClaimed
+ #else
+-                             TRUE
++                             /* PrismOS: no PCI bus (no libpciaccess) and no
++                              * platform bus: a device claimed through
++                              * xf86ClaimFbSlot() (modesetting "kmsdev") is the
++                              * normal case, not a framebuffer-mode conflict. */
++                             FALSE
+ #endif
+         ))
+         FatalError("Cannot run in framebuffer mode. Please specify busIDs "
