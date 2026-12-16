@@ -25,6 +25,8 @@ struct PrismOSSysdepTags :
         Seek,
         Close,
         ClockGet,
+        ClockGetres,
+        ThreadSetname,
         FutexWait,
         FutexWake,
         AnonAllocate,
