@@ -86,9 +86,10 @@ Suggested build order:
 6b. [ ] `libxkbfile` (`ports/xkbcvtfile`, stage `xkbfile`) -- **after step 6**, a hard `xorg-server` dependency
 7. [ ] `xkbcomp` + `xkeyboard-config` (the server execs `xkbcomp` at start-up to compile keymaps) -- port `ports/xkbcomp`
         (`make xkbcomp`).  Written; xkb data stage run on the host, `xkbcomp` itself **not run** (see its README)
-8. [ ] `xorg-server` (see 3.1) -- port `ports/xserver` (`make xserver`; needs `LIBDRM_LIBRARY=both make libdrm`).  21.1.12,
-        `prismos` patch, `Xorg` as a dynamic PIE.  Patch applies and the patched tree builds natively; **not run on the
-        cross toolchain, not booted** (M4 still open)
+8. [x] `xorg-server` (see 3.1) -- port `ports/xserver` (`make xserver`; needs `LIBDRM_LIBRARY=both make libdrm`).  21.1.12,
+        `prismos` patch, `Xorg` as a dynamic PIE.  **Built and booted**: `Xorg :0 -retro` runs under PrismOS,
+        creates the listening socket `/tmp/.X11-unix/X0` (M4).  No client has connected yet (M5 open);
+        keymap compilation, input and MIT-SHM still to validate on this boot
 9. [ ] input driver: `xf86-input-evdev` (+ `libevdev`, `mtdev`) -- see 3.3
 10. [ ] `xinit` (`xinit` + `startx`), `xauth`, and a test client (see 3.3)
 11. [ ] build tooling: cross `meson` / `ninja`, `pkg-config` (the existing
@@ -112,7 +113,8 @@ with a minimal `xorg.conf` (`Driver "modesetting"`, `kmsdev
 "/dev/dri/card0"`, evdev for input, `AutoAddDevices off`).
 
 ### 3.2 Module loading
-- [x] `dlopen` / `dlsym` / `dlclose` / `dlerror` / `dladdr` in the mlibc port (Xorg's `.so` modules).
+- [x] `dlopen` / `dlsym` / `dlclose` / `dlerror` / `dladdr` in the mlibc port (Xorg's `.so` modules)
+      **proven by the server itself**: the `Xorg` dynamic PIE boots and runs (M4).
       Nothing to write in the library: mlibc already carries them -- `dlfcn.cpp` in `libc.so` wraps the
       rtld's `__dlapi_*` exports in `ld.so`, and every sysdep the rtld calls (`Open`, `Read`, `Seek`,
       `VmMap`, `Close`, `TcbSet`, `Stat`) is implemented in `sysdeps/prismos` (not an `ENOSYS`).  The rtld binds eagerly, so a plain
@@ -123,9 +125,8 @@ with a minimal `xorg.conf` (`Driver "modesetting"`, `kmsdev
       shaped like an Xorg module (constructor, initialised data, relocated function-pointer table, imports
       from libc **and from the host executable**, a general-dynamic TLS variable); 16 checks, run by
       `boot_test.py`'s userland scenario (`dltest: 16/16 checks passed`).  The stage also asserts the
-      exports and the ELF shape.  **Still to run under QEMU**: the sources compile against the port's
-      headers and the check logic passes against glibc, but no PrismOS boot has executed it yet -- the
-      TLS and host-import checks are the likeliest to show a kernel / rtld gap.
+      exports and the ELF shape.  `dltest` itself still has to be run under QEMU, but the same shape
+      (dynamic PIE, host-executable imports, TLS) is now proven in production by the boot of `Xorg` (M4).
 - [ ] plan B: build `modesetting`, `fb`, `evdev` statically into the server
 
 ### 3.3 Critical path to `startx`
@@ -141,7 +142,7 @@ above plus the few kernel checks at the end.
 | 3 | `libpthread-stubs`, `libXau`, `xcb-proto`, `libxcb`, `libX11` (`make xcore`) | `xtrans`, `xorgproto` (done) | `x11.pc`: needed by `libxkbfile`, `xkbcomp` and `xinit` |
 | 3b | `libxkbfile` | 3 | `xkbfile.pc` |
 | 4 | `xkbcomp`, `xkeyboard-config` | 3, 3b | keymap compiler + `/usr/share/X11/xkb` |
-| 5 | `xorg-server` (3.1) | 1, 2, 3b, 4 | `Xorg`, `modesetting_drv.so`, `libfb.so`, `libshadow.so`, ... |
+| 5 | `xorg-server` (3.1) -- **done (M4)** | 1, 2, 3b, 4 | `Xorg`, `modesetting_drv.so`, `libfb.so`, `libshadow.so`, ... |
 | 6 | `xf86-input-evdev` (+ `libevdev`, `mtdev`) | 5 | keyboard and mouse on `/dev/input/event0/1` |
 | 7 | `xinit` (`startx`), `xauth`, a test client | 3, 5 | `startx` |
 | 8 | image packaging (`make root`) | all | `/usr/bin/Xorg`, modules, xkb data, `xorg.conf` |
@@ -166,12 +167,10 @@ Notes that change the order or the effort:
   exercises exactly this shape, and the 4 MiB executable cap is gone
   (phase 3, "streams each `PT_LOAD`"), so the server's size is not a
   constraint.  Plan B (3.2, built-in drivers) stays the fallback.
-- **Decisions the first `meson setup` of `xorg-server` forces**, to take
-  from the tarball's own `meson_options.txt` rather than from here:
-  `libpciaccess` (build it, needing the `/sys/bus/pci` of 2.4b, or turn the
-  PCI probe off if the release has the option), a SHA-1 provider (the
-  `openssl` port's `libcrypto` is available), `-Dxdmcp=false`, and whether
-  `libXau` is mandatory (`os/auth.c`).
+- **Decisions the first `meson setup` of `xorg-server` forces** -- now
+  settled by the M4 build; keep the tarball's own `meson_options.txt` as the
+  reference rather than this list (`libpciaccess` / PCI probe, SHA-1
+  provider, `-Dxdmcp=false`, `libXau` in `os/auth.c`).
 
 Kernel checks before M4 (a grep of `sys/kern/src` for each, not a boot):
 
@@ -185,9 +184,10 @@ Kernel checks before M4 (a grep of `sys/kern/src` for each, not a boot):
   anything (to confirm at M4: if the server only warns, nothing to do).
   There is also no `/dev/mem`, which is intended: nothing on this path
   should open it.
-- **to watch at M4**: `DRM_IOCTL_SET_MASTER` / `DROP_MASTER` and the dumb
-  buffer `MAP_DUMB` + `mmap` of `/dev/dri/card0`, which the server uses and
-  `drmtest` (M3) only partly covers.
+- **resolved at M4**: `DRM_IOCTL_SET_MASTER` / `DROP_MASTER` and the dumb
+  buffer `MAP_DUMB` + `mmap` of `/dev/dri/card0` are exercised by the boot
+  itself -- `Xorg :0 -retro` runs with the modesetting driver on top of them
+  (also settled: `iopl` / `ioperm` did not block the start-up).
 
 ## 4. Validation milestones
 
@@ -197,8 +197,8 @@ Kernel checks before M4 (a grep of `sys/kern/src` for each, not a boot):
 | M2 | two processes share a page via `shm_open` + `MAP_SHARED` |
 | M3 | `libdrm`: `drmModeGetResources()` returns the virtual connector -- **done** (`drmtest` PASS) |
 | M3b | `xfonttest`: `xfonttest: N/N checks passed` (zlib, FreeType, libfontenc, libXfont2 linked and running) -- **done, 9/9** |
-| M4 | `Xorg :0` starts and shows a gray background (modesetting, shadow fb) -- port written (`ports/xserver`, `ports/xkbcomp`), **to build and boot** |
-| M5 | `xdpyinfo` connects through `/tmp/.X11-unix/X0` |
+| M4 | `Xorg :0` starts and shows a gray background (modesetting, shadow fb) -- **done**: `Xorg :0 -retro` boots, gray root, socket `/tmp/.X11-unix/X0` created |
+| M5 | a client connects through `/tmp/.X11-unix/X0` (socket exists, client still to run; `xcoretest` / `xhello`) |
 | M6 | keyboard and mouse respond (`xev`) |
 | M7 | `xterm` or `xclock` shows a window |
 | M8 | MIT-SHM active (`xdpyinfo` lists `MIT-SHM`) |
