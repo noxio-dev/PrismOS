@@ -30,23 +30,29 @@
 //   the *old* break and so do we.  The heap lives between the image and
 //   USER_MMAP_BASE; newlib's `sbrk` (phase 3.2) is a thin wrapper around
 //   it.  A fork child inherits the break with the copy-on-write pages.
+//   Phase 6 made growth lazy: the new span is a VMA reservation, the RAM
+//   arrives page by page on the first touch (mem/demand.rs).
 // * `mmap` supports MAP_ANONYMOUS (zero pages, MAP_SHARED included: it is
 //   just memory) and MAP_PRIVATE file mappings (filled eagerly through
 //   the VFS `pread` -- the description's offset is never touched; bytes
 //   past EOF read as zero instead of the POSIX SIGBUS).  W^X is enforced
-//   like everywhere (PROT_WRITE | PROT_EXEC is refused).  PROT_NONE is
-//   honoured for anonymous mappings (phase 3.2's last step: the loader's
-//   reservation idiom -- pages present but supervisor-only, any user
-//   access SIGSEGVs; mprotect can upgrade them later) and refused for
-//   files: a page nobody may touch has nothing to be filled with.
+//   like everywhere (PROT_WRITE | PROT_EXEC is refused).  Phase 6: private
+//   anonymous mappings are lazy -- a VMA reservation only (mem/vma.rs), no
+//   PTEs, no frames; the demand-page fault handler fills them in on the
+//   first touch, and reclaim may evict them to swap.  PROT_NONE stays the
+//   loader's reservation idiom (now with kind None: no PTEs at all, any
+//   access SIGSEGVs; mprotect turns the reservation anonymous) and is
+//   refused for files: a page nobody may touch has nothing to be filled with.
 //   Without MAP_FIXED the address is a hint we ignore: the first fit
 //   above USER_MMAP_BASE wins.  MAP_SHARED file mappings (phase 2.2 for
 //   Xorg) map the file's own RAM frames, so they work on tmpfs only
 //   (/dev/shm, /tmp, memfd); any other file system answers -ENODEV, there
 //   is no page cache to share through yet -- see `mmap_shared_file`.
-//   Free ranges are found by probing the page tables (`range_free`), so
-//   there is no VMA list; munmap unmasks whatever is there (absent pages
-//   are skipped, like on Linux).
+//   Free ranges are found by probing the page tables (`range_free`) *and*
+//   the VMA list (`vm_overlaps`) -- since phase 6 the two records together
+//   say what is taken: resident pages in the PTEs, lazy reservations in
+//   the VMAs.  munmap unmasks whatever is there (absent pages and swap
+//   entries included), like on Linux.
 // * `chdir` / `getcwd`: the cwd is a plain String in the PCB (fork copies
 //   it, execve keeps it; the shell's own cwd is a different one in
 //   fsys.rs).  `getcwd` returns the length including the NUL, -ERANGE
@@ -115,34 +121,39 @@ pub fn sys_brk(addr: u64) -> i64 {
     }
     let mut ok = true;
     if new > old {
-        // Grow: map the pages the rounded-up span adds.  The PMM is
-        // checked up front (with the margin map_region keeps), so a
-        // half-mapped heap is a corner case, not the plan.
+        // Grow (phase 6: lazy): reserve the rounded-up span as an anonymous
+        // VMA -- virtual space only, no PTEs, no frames.  The RAM is
+        // consumed on the first touch, through the demand-page fault
+        // handler (mem/demand.rs), which is what makes `sbrk`-style heaps
+        // pay for what they actually use instead of what they asked for.
         let from = page_up(old);
         let to = page_up(new);
         if to > from {
-            let pages = (to - from) / PAGE;
-            let free = crate::mem::pmm::stats_snapshot().free_pages.load(core::sync::atomic::Ordering::Relaxed);
-            if free < pages + 256 {
-                ok = false;
-            } else {
-                let Some(a) = cur.aspace.as_mut() else { return -EFAULT };
-                if !a.alloc_map(from, to - from, true, false) {
-                    // alloc_map leaves the pages it already mapped: undo.
-                    // SAFETY: syscall context, our CR3 is live.
-                    unsafe { a.unmap(from, to - from) };
-                    ok = false;
-                }
-            }
+            let Some(a) = cur.aspace.as_ref() else { return -EFAULT };
+            a.vm_insert(crate::mem::vma::Vma {
+                start: from,
+                end: to,
+                w: true,
+                x: false,
+                locked: false,
+                kind: crate::mem::vma::VmaKind::Anon,
+            });
         }
     } else {
-        // Shrink: unmap the pages the rounded spans stop covering.
+        // Shrink: unmap the pages the rounded spans stop covering.  With a
+        // lazy heap most of them may never have been touched: they simply
+        // stop being reserved.  Swap entries and resident pages are both
+        // released (and the RSS adjusted) by the counted unmap.
         let from = page_up(new);
         let to = page_up(old);
         if to > from {
             let Some(a) = cur.aspace.as_mut() else { return -EFAULT };
             // SAFETY: syscall context, our CR3 is live.
-            unsafe { a.unmap(from, to - from) };
+            let (mapped, resident, swapped) = unsafe { a.unmap_counted(from, to - from) };
+            ok = mapped;
+            cur.rss_pages = cur.rss_pages.saturating_sub(resident);
+            cur.swap_pages = cur.swap_pages.saturating_sub(swapped);
+            a.vm_remove_range(from, to);
         }
     }
     if ok {
@@ -167,7 +178,21 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
     // A DRM buffer (a dumb buffer can be 64 MiB) is not bound by the file /
     // anonymous cap: it is bounded by the object itself, checked below.
     let drm_file = if flags & MAP_ANONYMOUS == 0 { crate::user::fd::drm_file_of(fd as usize) } else { None };
-    if len > MAX_MAP && drm_file.is_none() {
+    // Size caps.  An *eager* mapping (a file, or MAP_SHARED anonymous) pays
+    // its frames at mmap time, so it keeps the small historical cap.  A
+    // private anonymous mapping is fully lazy (phase 6): the syscall only
+    // reserves virtual space -- a VMA, no PTEs, no frames -- and the RAM is
+    // consumed at the first touch, where the demand path, reclaim and the
+    // OOM killer still gate it.  mlibc's allocator maps each big arena
+    // slightly larger than the malloc size (chunk header + granularity),
+    // so malloc(16 MiB) asks AnonAllocate for more than 16 MiB: under the
+    // old flat cap its very first 16 MiB chunk panicked
+    // ("__ensure(!sysdep<AnonAllocate>(length, &ptr)) failed") with
+    // gigabytes of free RAM and nothing resident.
+    const MAX_LAZY_MAP: u64 = 1 << 30; // 1 GiB of *virtual* per reservation
+    let eager = flags & MAP_ANONYMOUS == 0 || flags & MAP_SHARED != 0;
+    let cap = if eager { MAX_MAP } else { MAX_LAZY_MAP };
+    if len > cap && drm_file.is_none() {
         return -ENOMEM;
     }
     if flags & !MAP_KNOWN != 0 {
@@ -192,10 +217,10 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
     if let Some(f) = drm_file {
         return mmap_drm(&f, addr, len, w, flags, off);
     }
-    // The loader's reservation idiom: anonymous PROT_NONE, pages mapped
-    // present but supervisor-only (vmm.rs -- any user access SIGSEGVs,
-    // `mprotect` can upgrade them, `mmap` MAP_FIXED over them replaces them).
-    let none = prot == 0;
+    // The loader's reservation idiom (phase 6: fully lazy): anonymous
+    // PROT_NONE reserves a VMA with kind None -- no PTEs, no frames, any
+    // user access SIGSEGVs; `mprotect` turns the reservation anonymous
+    // (its pages then fault in), `mmap` MAP_FIXED over it replaces it.
     let len = page_up(len);
 
     // ---- the fd side first (mmap of a file): resolve it before any
@@ -237,9 +262,13 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
         if addr & (PAGE - 1) != 0 {
             return -EINVAL;
         }
-        // Whatever was there goes first (Linux semantics).
+        // Whatever was there goes first (Linux semantics) -- resident pages
+        // and swap entries alike; the RSS follows what actually left.
         // SAFETY: syscall context, our CR3 is live.
-        unsafe { aspace.unmap(addr, len) };
+        let (_ok, resident, swapped) = unsafe { aspace.unmap_counted(addr, len) };
+        cur.rss_pages = cur.rss_pages.saturating_sub(resident);
+        cur.swap_pages = cur.swap_pages.saturating_sub(swapped);
+        aspace.vm_remove_range(addr, addr + len);
         addr
     } else {
         let mut v = vmm::USER_MMAP_BASE;
@@ -247,7 +276,9 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
             if v + len > MMAP_LIMIT {
                 return -ENOMEM; // no gap big enough
             }
-            if aspace.range_free(v, len) {
+            // Both records matter here: resident pages (the PTEs) *and*
+            // lazy reservations (the VMAs, which have no PTEs to probe).
+            if aspace.range_free(v, len) && !aspace.vm_overlaps(v, len) {
                 break;
             }
             v += PAGE; // a first-fit probe: fine for pages of small maps
@@ -264,23 +295,57 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
         return -ENOMEM;
     }
 
-    // ---- the pages.  The PMM margin covers the fill's page tables too.
+    // ---- the pages (phase 6: demand paging / lazy allocation).
+    // Anonymous *private* mappings are lazy: a VMA reservation only -- no
+    // PTEs, no frames, no PMM margin to keep.  The RAM is consumed on the
+    // first touch, through the demand-page fault handler (mem/demand.rs);
+    // this is what lets a program reserve an arena and pay only for what
+    // it uses.  `PROT_NONE` reservations (the loader idiom) are the same
+    // thing with kind None: nothing faults in until `mprotect` upgrades it.
+    // Shared anonymous mappings and file mappings stay eager: their frames
+    // must exist / be filled before the mapping is handed out.
     let pages = len / PAGE;
-    let free = crate::mem::pmm::stats_snapshot().free_pages.load(core::sync::atomic::Ordering::Relaxed);
-    if free < pages + 256 + pages / 512 {
+    if flags & MAP_ANONYMOUS != 0 && file.is_none() {
+        let kind = if prot == 0 {
+            crate::mem::vma::VmaKind::None
+        } else {
+            crate::mem::vma::VmaKind::Anon
+        };
+        if flags & MAP_SHARED != 0 && kind == crate::mem::vma::VmaKind::Anon {
+            // MAP_SHARED anonymous: every mapper sees the same zero pages,
+            // which the eager path provides (and fork shares via the PTEs).
+            if !crate::mem::reclaim::ensure_free(pages) {
+                return -ENOMEM;
+            }
+            if !aspace.alloc_map(start, len, w, x) {
+                // SAFETY: syscall context, our CR3 is live.
+                unsafe { aspace.unmap(start, len) }; // partial map: undo
+                return -ENOMEM;
+            }
+            cur.rss_pages += pages;
+            aspace.vm_insert(crate::mem::vma::Vma {
+                start,
+                end: start + len,
+                w,
+                x,
+                locked: false,
+                kind,
+            });
+            return start as i64;
+        }
+        // Fully lazy: virtual space reserved, RAM untouched.
+        aspace.vm_insert(crate::mem::vma::Vma { start, end: start + len, w, x, locked: false, kind });
+        return start as i64;
+    }
+    // Eager path (a file mapping): the PMM margin covers the fill's page
+    // tables too.  Reclaim makes room if the margin is gone.
+    if !crate::mem::reclaim::ensure_free(pages) {
         return -ENOMEM;
     }
     // A file mapping is filled through the kernel alias (write with
     // force), so the pages can carry the *asked* protection from the
-    // start -- no reprotect pass, no window of writable rodata.  A
-    // PROT_NONE reservation maps supervisor-only pages instead (never a
-    // file: that case never reaches here).
-    let mapped = if none {
-        aspace.alloc_map_none(start, len)
-    } else {
-        aspace.alloc_map(start, len, w, x)
-    };
-    if !mapped {
+    // start -- no reprotect pass, no window of writable rodata.
+    if !aspace.alloc_map(start, len, w, x) {
         // SAFETY: syscall context, our CR3 is live.
         unsafe { aspace.unmap(start, len) }; // partial map: undo
         return -ENOMEM;
@@ -311,6 +376,9 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
             pos += got as u64;
         }
     }
+    // The eager pages are resident from here: charge them (the fault path
+    // charges the lazy ones when they appear).
+    cur.rss_pages += pages;
     start as i64
 }
 
@@ -324,6 +392,7 @@ fn place_mapping(aspace: &mut AddressSpace, addr: u64, len: u64, flags: u64) -> 
         }
         // SAFETY: syscall context, our CR3 is live.
         unsafe { aspace.unmap(addr, len) };
+        aspace.vm_remove_range(addr, addr + len);
         addr
     } else {
         let mut v = vmm::USER_MMAP_BASE;
@@ -331,7 +400,8 @@ fn place_mapping(aspace: &mut AddressSpace, addr: u64, len: u64, flags: u64) -> 
             if v + len > MMAP_LIMIT {
                 return Err(-ENOMEM);
             }
-            if aspace.range_free(v, len) {
+            // Resident pages and lazy reservations both block the gap.
+            if aspace.range_free(v, len) && !aspace.vm_overlaps(v, len) {
                 break;
             }
             v += PAGE;
@@ -433,6 +503,7 @@ fn mmap_shared_file(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u6
             return -ENOMEM;
         }
     }
+    cur.rss_pages += n;
     start as i64
 }
 
@@ -520,8 +591,14 @@ pub fn sys_munmap(addr: u64, len: u64) -> i64 {
     let Some(cur) = process::current() else { return -EFAULT };
     let Some(aspace) = cur.aspace.as_mut() else { return -EFAULT };
     let cr3 = aspace.cr3();
-    // SAFETY: syscall context, our CR3 is live.
-    if unsafe { aspace.unmap(addr, len) } {
+    // SAFETY: syscall context, our CR3 is live.  The counted unmap releases
+    // resident pages and swap entries alike; the VMA list forgets the lazy
+    // reservations (which have no PTEs to unmap).
+    let (ok, resident, swapped) = unsafe { aspace.unmap_counted(addr, len) };
+    if ok {
+        aspace.vm_remove_range(addr, addr + len);
+        cur.rss_pages = cur.rss_pages.saturating_sub(resident);
+        cur.swap_pages = cur.swap_pages.saturating_sub(swapped);
         crate::user::shm::on_unmap(cr3, addr, len);
         0
     } else {
@@ -725,13 +802,41 @@ pub fn sys_mprotect(addr: u64, len: u64, prot: u64) -> i64 {
     }
     let Some(cur) = process::current() else { return -EFAULT };
     let Some(aspace) = cur.aspace.as_mut() else { return -EFAULT };
+    // Phase 6: the range may include not-yet-resident pages of a lazy
+    // reservation.  Two coverage records: resident pages (the PTEs) and
+    // reservations (the VMAs).  Both must cover every page; the VMA list
+    // takes the new protection so future faults map it in, and only what
+    // is resident gets its PTEs rewritten.
+    let end_page = addr + len;
+    if !aspace.vm_covered(addr, end_page)
+        && !(unsafe { mprotect_all_present(aspace, addr, len) })
+    {
+        return -ENOMEM; // a hole in the range
+    }
+    aspace.vm_set_prot(addr, end_page, prot & PROT_WRITE != 0, prot & PROT_EXEC != 0);
     // SAFETY: syscall context, our CR3 is live (the walk needs it for the
     // COW resolution and the invlpg's).
-    if unsafe { aspace.mprotect(addr, len, prot & PROT_WRITE != 0, prot & PROT_EXEC != 0) } {
+    if unsafe { aspace.mprotect(addr, len, prot & PROT_WRITE != 0, prot & PROT_EXEC != 0, true) } {
         0
     } else {
-        -ENOMEM // a hole in the range, or a COW copy that could not be made
+        -ENOMEM // a COW copy that could not be made
     }
+}
+
+/// True when every page of `[addr, addr + len)` is present (the strict,
+/// pre-VMA coverage rule; used when no reservation covers the range).
+///
+/// # Safety
+/// Syscall context, the caller's CR3 live.
+unsafe fn mprotect_all_present(aspace: &AddressSpace, addr: u64, len: u64) -> bool {
+    let mut v = addr;
+    while v < addr + len {
+        if aspace.pte_slot(v).is_none() {
+            return false;
+        }
+        v += PAGE;
+    }
+    true
 }
 
 // ---------------------------------------------------------- clock_gettime
@@ -1082,14 +1187,15 @@ fn lock_range(addr: u64, len: u64) -> Option<(u64, u64)> {
     Some((start, end))
 }
 
-/// True when every page of `[start, end)` is mapped (a PROT_NONE reservation
-/// counts, like on Linux).
+/// True when every page of `[start, end)` is mapped (a lazy reservation
+/// counts too -- its pages fault in on demand, exactly what `mlock` wants
+/// to pin).
 fn range_mapped(start: u64, end: u64) -> bool {
     let Some(cur) = process::current() else { return false };
     let Some(aspace): Option<&AddressSpace> = cur.aspace.as_ref() else { return false };
     let mut v = start;
     while v < end {
-        if aspace.range_free(v, PAGE) {
+        if aspace.range_free(v, PAGE) && aspace.vm_find(v).is_none() {
             return false;
         }
         v += PAGE;
@@ -1097,11 +1203,13 @@ fn range_mapped(start: u64, end: u64) -> bool {
     true
 }
 
-/// `mlock(addr, len)` (syscall 120): there is no swap, so every mapped page is
-/// already resident and locking is a check, not an action.  `len` 0 is a
-/// no-op; `-ENOMEM` when the range is not fully mapped or (unprivileged) is
-/// larger than the soft RLIMIT_MEMLOCK; `-EPERM` for an unprivileged caller
-/// whose RLIMIT_MEMLOCK is 0.
+/// `mlock(addr, len)` (syscall 120): pin a range against reclaim (the
+/// sweeper skips locked reservations) and fault the anonymous pages of
+/// lazy reservations in -- resident, the pages the caller is about to
+/// trust stay that way.  `len` 0 is a no-op; `-ENOMEM` when the range is
+/// not fully mapped / reserved or (unprivileged) is larger than the soft
+/// RLIMIT_MEMLOCK; `-EPERM` for an unprivileged caller whose
+/// RLIMIT_MEMLOCK is 0.
 pub fn sys_mlock(addr: u64, len: u64) -> i64 {
     if len == 0 {
         return 0;
@@ -1118,16 +1226,55 @@ pub fn sys_mlock(addr: u64, len: u64) -> i64 {
             return -ENOMEM;
         }
     }
-    if range_mapped(start, end) { 0 } else { -ENOMEM }
+    if !range_mapped(start, end) {
+        return -ENOMEM;
+    }
+    // Populate the lazy reservations of the range: an absent anonymous page
+    // becomes a resident zero page now (not on the first touch), charged to
+    // the caller like every other fault-in.
+    let Some(aspace) = cur.aspace.as_mut() else { return -EFAULT };
+    let mut v = start;
+    while v < end {
+        if let Some(vm) = aspace.vm_find(v) {
+            if vm.kind == crate::mem::vma::VmaKind::Anon {
+                if let Some((_, pte)) = aspace.pte_raw(v) {
+                    if pte & crate::mem::vmm::pte_flags::P == 0 {
+                        let Some(phys) = crate::mem::reclaim::alloc_frame() else {
+                            return -ENOMEM;
+                        };
+                        if !aspace.map_page(v, phys, vm.w, vm.x) {
+                            crate::mem::pmm::free_page(phys);
+                            return -ENOMEM;
+                        }
+                        cur.rss_pages += 1;
+                        cur.fault_min += 1;
+                    }
+                }
+            }
+        }
+        v += PAGE;
+    }
+    aspace.vm_set_locked(start, end, true);
+    0
 }
 
-/// `munlock(addr, len)` (syscall 121): the same range check, nothing to undo.
+/// `munlock(addr, len)` (syscall 121): the same range check, then the pin
+/// comes off (reclaim may swap the pages out again).
 pub fn sys_munlock(addr: u64, len: u64) -> i64 {
     if len == 0 {
         return 0;
     }
     let Some((start, end)) = lock_range(addr, len) else { return -ENOMEM };
-    if range_mapped(start, end) { 0 } else { -ENOMEM }
+    if range_mapped(start, end) {
+        if let Some(cur) = process::current() {
+            if let Some(aspace) = cur.aspace.as_ref() {
+                aspace.vm_set_locked(start, end, false);
+            }
+        }
+        0
+    } else {
+        -ENOMEM
+    }
 }
 
 /// Size in bytes of the CPU mask the kernel speaks: one 64-bit word.  User

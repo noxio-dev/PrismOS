@@ -120,6 +120,15 @@ Phase 5 — self-hosting
 - [ ] Phase 5.5 — the Rust kernel: native `rustc` / `cargo` (the hardest; keep for last or defer)
 - [ ] Phase 5.6 — full bootstrap: PrismOS builds PrismOS, with a test comparing the produced binaries
 
+Phase 6 — virtual memory (demand paging, swap, OOM)
+- [x] Phase 6.1 — VMA lists and lazy allocation: every anonymous region (`brk` growth, private `mmap`, the stack, `PROT_NONE` reservations) is a reservation (`mem/vma.rs`, one list per address space on `AddressSpace`, shared by threads, snapshot-copied by `fork`) -- no PTEs, no frames; `mmap` placement consults both records (PTEs + VMAs), `mprotect` re-protects not-yet-resident reservations, `mlock` pins and populates
+- [x] Phase 6.2 — demand paging: the ring-3 #PF path (arch/intr.rs) services what a VMA vouches for (`mem/demand.rs`): first-touch anonymous pages get a zeroed frame with the VMA's permissions (the RAM is consumed at the first touch, not at `mmap`), everything else still ends the process (SIGSEGV); fork reads its swapped-out pages back before the COW clone (`unswap_all`)
+- [x] Phase 6.3 — memory accounting: `rss_pages` / `swap_pages` / fault counters on the PCB, charged by the fault path, the eager mappings and the sweeper; `/proc/meminfo` carries Swap*/Vm*/Faults/Reclaim/OOM counters, `/proc/<pid>/stat` fills minflt/majflt/vsize/rss, `status` gains VmSize/VmRSS/VmSwap, the shell `meminfo` shows the same per process
+- [x] Phase 6.4 — swap: a raw "PrismOS swap" GPT partition (mkimage builds it as P4 of the boot disk, `--swap-size`, found at boot by type GUID) divided into 4 KiB slots (`mem/swap.rs`); a swapped-out page is a P = 0 PTE with the slot number in the software bits, read back on the next fault
+- [x] Phase 6.5 — reclaim: a clock-style sweeper over every leader's anonymous pages (`mem/reclaim.rs`), second chance on the PTE accessed bit, COW / SHARED / locked regions immune; `alloc_frame` (the demand path's PMM wrapper) sweeps under pressure before failing
+- [x] Phase 6.6 — OOM killer: when nothing can be reclaimed, the leader with the largest resident set is terminated (`process::kill`) instead of the kernel panicking; the running process is never the victim (its own allocation fails with -ENOMEM / SIGSEGV, as before)
+- [x] Phase 6.7 — tests: `vma-list` and `swap-pte` in the in-kernel `ktest` table (placement / split / re-protect / fork copy semantics, and the swap PTE round-trip)
+
 Beyond (nice to have)
 - [x] bash 5.3 (`ports/bash`): readline and bash's bundled termcap welded into one static PIE, `/usr/bin/bash` + `/etc/termcap` in the image; the port also filled mlibc's `getresuid` / `getresgid` / `gethostname` gaps; `make bashtest` is the host-side proof, the QEMU scenario runs a bash script in the session
 - [ ] hidden kernel prerequisites that the phases above keep running into: file-backed `MAP_SHARED` with a page cache, `epoll`, move them before 4.2 / 5.2 when they block

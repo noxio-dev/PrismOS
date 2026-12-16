@@ -199,6 +199,31 @@ pub(super) fn cmd_meminfo(_args: &mut Args) {
         ps.base, ps.top, (ps.top - ps.base) >> 20, (ps.top - ps.base) >> 20);
     crate::kprintln!("vmm      : {} pages mapped, direct map {:#x}",
         crate::mem::vmm::pages_mapped(), crate::mem::vmm::DIRECT_MAP_BASE);
+    // Phase 6: swap, the per-process totals and the fault / reclaim / OOM
+    // counters -- the memory-management story at a glance.
+    let st = crate::mem::swap::slot_count();
+    let su = crate::mem::swap::slots_used();
+    if st > 0 {
+        crate::kprintln!("swap     : {} used / {} free of {} slots ({} MiB), {} in / {} out, {} io errors",
+            su, st - su, st, st / 256,
+            crate::mem::swap::swap_in_count(), crate::mem::swap::swap_out_count(),
+            crate::mem::swap::io_errors());
+    } else {
+        crate::kprintln!("swap     : none (no PrismOS swap partition found)");
+    }
+    let procs = crate::user::process::snapshot_table();
+    let (rss, swp, vm, fmin, fmaj) = procs.iter().fold((0u64, 0u64, 0u64, 0u64, 0u64), |a, p| {
+        (a.0 + p.rss_pages, a.1 + p.swap_pages, a.2 + p.vm_pages, a.3 + p.fault_min, a.4 + p.fault_maj)
+    });
+    crate::kprintln!("account  : rss {} pages / vm {} reserved / {} swapped ({} procs)",
+        rss, vm, swp, procs.len());
+    crate::kprintln!("           faults {} minor / {} major, {} reclaim sweeps evicted {} pages, {} oom kills",
+        fmin, fmaj, crate::mem::reclaim::sweeps(),
+        crate::mem::reclaim::pages_evicted(), crate::mem::reclaim::oom_kills());
+    for p in procs.iter().filter(|p| p.rss_pages > 0 || p.swap_pages > 0) {
+        crate::kprintln!("           pid {:>4} {:<12} rss {:>6} kB, swap {:>6} kB, vm {:>7} kB",
+            p.pid, p.name, p.rss_pages * 4, p.swap_pages * 4, p.vm_pages * 4);
+    }
     let hs = crate::mem::heap::stats();
     crate::kprintln!("heap     : {} used / {} free of {}, {} allocs, {} frees, {} failed, {} bad frees",
         Size(hs.used), Size(hs.free), Size(crate::mem::heap::size()), hs.allocs, hs.frees, hs.failed, hs.bad_frees);

@@ -248,7 +248,7 @@ endif
 $B/$(NAME).img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root.stamp tools/mkimage.py sys/include/prism.inc
 	$(PYTHON) tools/mkimage.py --boot0 $B/boot0.bin --boot1 $B/boot1.bin \
                 --loader $B/loader.bin --esp-dir $B/esp --root-dir $B/root \
-                --root-size $(ROOT_SIZE) -o $@
+                --root-size $(ROOT_SIZE) --swap-size $(SWAP_SIZE) -o $@
 
 # ---- phase 4.5: the "dev" image -- the sysroot embedded in the boot image -------
 # The normal image carries programs; the dev image also carries what builds
@@ -275,7 +275,7 @@ dev: $B/$(NAME)-dev.img
 $B/$(NAME)-dev.img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root-dev.stamp tools/mkimage.py sys/include/prism.inc
 	$(PYTHON) tools/mkimage.py --boot0 $B/boot0.bin --boot1 $B/boot1.bin \
 	        --loader $B/loader.bin --esp-dir $B/esp --root-dir $B/root-dev \
-	        --root-size $(DEV_ROOT_SIZE) -o $@
+	        --root-size $(DEV_ROOT_SIZE) --swap-size $(SWAP_SIZE) -o $@
 
 run-dev: $B/$(NAME)-dev.img $(DATA_IMG)
 	$(QEMU) $(QEMUFLAGS) $(QEMU_DISPLAY_FLAGS) $(call qemu_boot_drive,$<) -serial stdio

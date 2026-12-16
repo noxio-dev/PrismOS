@@ -132,12 +132,53 @@ fn uptime_str() -> String {
     format!("{}.{:02} {}.{}\n", ms / 1000, (ms % 1000) / 10, ms / 1000, (ms % 1000) / 10)
 }
 
-/// The pmm's view of memory, MemTotal / MemFree style (kB, like Linux).
+/// The pmm's view of memory, MemTotal / MemFree style (kB, like Linux),
+/// extended (phase 6) with the swap device, the per-process totals and the
+/// fault / reclaim / OOM counters.
 fn meminfo_str() -> String {
     let s = crate::mem::pmm::stats_snapshot();
     let total = s.managed_pages * 4;
     let free = s.free_pages.load(Ordering::Relaxed) * 4;
-    format!("MemTotal:       {total} kB\nMemFree:        {free} kB\nMemAvailable:   {free} kB\n")
+    let mut out = format!(
+        "MemTotal:       {total} kB\nMemFree:        {free} kB\nMemAvailable:   {free} kB\n"
+    );
+    // Swap (phase 6): what the swap partition reports.
+    let st = crate::mem::swap::slot_count();
+    let su = crate::mem::swap::slots_used();
+    out += &format!(
+        "SwapTotal:      {} kB\nSwapFree:       {} kB\nSwapCached:     {} kB\n",
+        st * 4,
+        (st - su) * 4,
+        su * 4
+    );
+    // Per-process totals (group leaders, so threads do not double count).
+    let procs = crate::user::process::snapshot_table();
+    let (rss, swp, vm, fmin, fmaj) = procs.iter().fold((0u64, 0u64, 0u64, 0u64, 0u64), |a, p| {
+        (
+            a.0 + p.rss_pages,
+            a.1 + p.swap_pages,
+            a.2 + p.vm_pages,
+            a.3 + p.fault_min,
+            a.4 + p.fault_maj,
+        )
+    });
+    out += &format!(
+        "VmUsed:         {} kB\nVmReserved:     {} kB\nSwapped:        {} kB\n",
+        rss * 4,
+        vm * 4,
+        swp * 4
+    );
+    out += &format!(
+        "Faults:         {} minor / {} major\nSwapIn:         {} pages\nSwapOut:        {} pages\nReclaimSweeps:  {} ({} pages evicted)\nOomKills:       {}\n",
+        fmin,
+        fmaj,
+        crate::mem::swap::swap_in_count(),
+        crate::mem::swap::swap_out_count(),
+        crate::mem::reclaim::sweeps(),
+        crate::mem::reclaim::pages_evicted(),
+        crate::mem::reclaim::oom_kills()
+    );
+    out
 }
 
 /// One line per PCI function: `bb:dd.f cccc vvvv:dddd` (class+subclass,
@@ -224,18 +265,39 @@ fn pid_content(ino: u64) -> Option<String> {
             s
         }
         2 => {
-            // The first fields of the classic line (what `ps` parses).
+            // The classic line, filled the way `ps` reads it (fields 10-13
+            // are the fault counters, 22/23 the virtual / resident sizes --
+            // phase 6 fills them with the memory accounting).
             let state = state_char(p.state);
             format!(
-                "{} ({}) {} {} {} {} 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
-                p.pid, p.name, state, p.ppid, p.pgid, p.sid
+                "{} ({}) {} {} {} {} 0 0 0 {} 0 {} 0 0 0 0 0 0 0 0 0 {} {} 0\n",
+                p.pid,
+                p.name,
+                state,
+                p.ppid,
+                p.pgid,
+                p.sid,
+                p.fault_min,
+                p.fault_maj,
+                p.vm_pages * 4096,
+                p.rss_pages
             )
         }
         3 => {
             let state = state_word(p.state);
             format!(
-                "Name:\t{}\nState:\t{}\nPid:\t{}\nPPid:\t{}\nPGrp:\t{}\nSid:\t{}\nUid:\t0 0 0 0\nGid:\t0 0 0 0\nThreads:\t1\n",
-                p.name, state, p.pid, p.ppid, p.pgid, p.sid
+                "Name:\t{}\nState:\t{}\nPid:\t{}\nPPid:\t{}\nPGrp:\t{}\nSid:\t{}\nUid:\t0 0 0 0\nGid:\t0 0 0 0\nThreads:\t1\nVmSize:\t{} kB\nVmRSS:\t{} kB\nVmSwap:\t{} kB\nMinorFaults:\t{}\nMajorFaults:\t{}\n",
+                p.name,
+                state,
+                p.pid,
+                p.ppid,
+                p.pgid,
+                p.sid,
+                p.vm_pages * 4,
+                p.rss_pages * 4,
+                p.swap_pages * 4,
+                p.fault_min,
+                p.fault_maj
             )
         }
         _ => return None,
