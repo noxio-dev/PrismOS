@@ -14,7 +14,7 @@
 // erases for the ANSI interpreter, and the wrap-pending discipline.
 
 use crate::boot::Framebuffer;
-use crate::console::ansi::PALETTE16;
+use crate::console::ansi::{PALETTE16, Sgr};
 use crate::console::gfx::Surface;
 use crate::console::unifont;
 
@@ -215,6 +215,14 @@ impl FbConsole {
         let (br, bgc, bb) = PALETTE16[(b & 15) as usize];
         self.fg = self.surf.rgb(fr, fgc, fb);
         self.bg = self.surf.rgb(br, bgc, bb);
+    }
+
+    /// Apply complete SGR attributes, including exact RGB colors.
+    pub fn set_sgr_full(&mut self, s: Sgr) {
+        let (fg, bg) = crate::console::ansi::resolve_rgb(s);
+
+        self.fg = self.surf.rgb(fg.0, fg.1, fg.2);
+        self.bg = self.surf.rgb(bg.0, bg.1, bg.2);
     }
 
     /// Fill the cells of row `y`, columns [from, to), with the background.

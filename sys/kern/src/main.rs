@@ -191,6 +191,8 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         if process::init_pid().is_some() {
             tty::pump();
         }
+        // Boot splash: animate the loading bar (no-op once the splash is off).
+        console::splash_tick();
         pit::on_tick(f.cs & 3 == 3)
     });
     intr::register_irq(pic::IRQ_KBD, |_f| kbd::on_irq());
