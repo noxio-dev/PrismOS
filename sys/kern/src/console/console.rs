@@ -5,7 +5,7 @@
 
 use core::fmt;
 use core::ptr::addr_of_mut;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::boot::{BootInfo, FLAG_FB, FLAG_VGATEXT};
 use crate::console::ansi::{self, Action, Out};
@@ -23,6 +23,10 @@ static mut CONSOLE: Console = Console { vga: None, fb: None };
 /// True while the boot splash owns the screen: text still goes to the serial
 /// line (and the kernel log) but not to the display.
 static SPLASH: AtomicBool = AtomicBool::new(false);
+
+/// Last progress value given to `splash_progress`: the timer tick redraws the
+/// animated bar with it.
+static SPLASH_PCT: AtomicU32 = AtomicU32::new(0);
 
 impl fmt::Write for Console {
     fn write_str(&mut self, s: &str) -> fmt::Result {
@@ -168,7 +172,7 @@ fn apply(a: Action) {
                 v.set_attr(ansi::vga_attr(s));
             }
             if let Some(f) = c.fb.as_mut() {
-                f.set_sgr(s.fg, s.bg, s.reverse);
+                f.set_sgr_full(s);
                 f.flush();
             }
         }
@@ -544,9 +548,26 @@ pub fn splash_begin() -> bool {
     let c = unsafe { &mut *addr_of_mut!(CONSOLE) };
     let Some(f) = c.fb.as_mut() else { return false };
     f.hide_cursor();
-    crate::console::splash::draw(f.surface());
-    crate::console::splash::bar(f.surface(), 0);
-    f.surface().present();
+    let s = f.surface();
+    // Background first, then the logo fades in (ease-out).  No timer exists
+    // yet at this point: the pace is the cost of the software rendering.
+    let bg = s.rgb(
+        crate::console::splash::BG.0,
+        crate::console::splash::BG.1,
+        crate::console::splash::BG.2,
+    );
+    s.clear(bg);
+    s.present();
+    const STEPS: u32 = 12;
+    for i in 1..=STEPS {
+        let t = 256 * i / STEPS;
+        let a = 256 - (256 - t) * (256 - t) / 256;
+        crate::console::splash::draw_alpha(s, a);
+        s.present();
+    }
+    SPLASH_PCT.store(0, Ordering::Relaxed);
+    crate::console::splash::tick(s, 0, 0);
+    s.present();
     SPLASH.store(true, Ordering::Relaxed);
     true
 }
@@ -560,8 +581,33 @@ pub fn splash_progress(pct: u32) {
     let _guard = crate::arch::io::IrqGuard::new();
     // SAFETY: single CPU with IRQs masked, so no print can interleave.
     let c = unsafe { &mut *addr_of_mut!(CONSOLE) };
+    SPLASH_PCT.store(pct, Ordering::Relaxed);
     if let Some(f) = c.fb.as_mut() {
-        crate::console::splash::bar(f.surface(), pct);
+        let frame = (crate::hw::pit::ticks() / 3) as u32;
+        crate::console::splash::tick(f.surface(), pct, frame);
+        f.surface().present();
+    }
+}
+
+/// Animate the splash's loading bar (soft highlight sweeping over it).  Called
+/// from the timer tick (~33 images/s), so the screen keeps moving during the
+/// long boot stages (USB wait, disk probing).  No-op when no splash is
+/// showing, and only the boot CPU draws.
+pub fn splash_tick() {
+    if !SPLASH.load(Ordering::Relaxed) {
+        return;
+    }
+    let t = crate::hw::pit::ticks();
+    if t % 3 != 0 || crate::hw::smp::current_cpu() != 0 {
+        return;
+    }
+    // SAFETY: timer IRQ on the boot CPU with IRQs masked.  Every other console
+    // entry point runs under an IrqGuard on this CPU, so the tick never
+    // interrupts one; `splash_end` clears SPLASH first, so a tick landing in
+    // the middle of it returns above.
+    let c = unsafe { &mut *addr_of_mut!(CONSOLE) };
+    if let Some(f) = c.fb.as_mut() {
+        crate::console::splash::tick(f.surface(), SPLASH_PCT.load(Ordering::Relaxed), (t / 3) as u32);
         f.surface().present();
     }
 }

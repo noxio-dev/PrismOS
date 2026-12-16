@@ -8,7 +8,8 @@
 //
 // The subset is the one the console's users actually emit: busybox vi
 // (ESC[7m / ESC[m / ESC[K / ESC[J / ESC[r;cH / ESC[H), ash's line editing
-// (ESC[C/D/K and friends), printf's SGR colors, and the few two-character
+// (ESC[C/D/K and friends), printf's SGR colors (16 colors, 256-color
+// ESC[38;5;n m and 24-bit ESC[38;2;r;g;b m), and the few two-character
 // escapes (ESC 7/8/D/M/E/c).  Serial output never comes through here: a
 // real terminal applies its own escapes, the kernel only interprets what
 // lands on its own screens.
@@ -22,25 +23,91 @@ pub const PALETTE16: [(u8, u8, u8); 16] = [
     (0x55, 0x55, 0xFF), (0xFF, 0x55, 0xFF), (0x55, 0xFF, 0xFF), (0xFF, 0xFF, 0xFF),
 ];
 
+/// An exact 24-bit color.
+pub type Rgb = (u8, u8, u8);
+
 /// The running text attributes, in SGR terms: two palette indices (the
-/// bright half riding the high bit) and reverse video.
+/// bright half riding the high bit), reverse video, and -- when SGR
+/// 38/48 chose a 256-color or 24-bit color -- an exact RGB override for
+/// each side.  An override wins over the palette index it shadows; any
+/// palette SGR (30-37, 39, 90-97, 0 ...) clears it again.
 #[derive(Clone, Copy)]
 pub struct Sgr {
     pub fg: u8,
     pub bg: u8,
     pub reverse: bool,
+    pub fg_rgb: Option<Rgb>,
+    pub bg_rgb: Option<Rgb>,
 }
 
 /// What the screens boot with (the kernel log's white on black).
-pub const SGR_BOOT: Sgr = Sgr { fg: 15, bg: 0, reverse: false };
+pub const SGR_BOOT: Sgr = Sgr { fg: 15, bg: 0, reverse: false, fg_rgb: None, bg_rgb: None };
 /// What `ESC[m` returns to -- light gray on black, the classic default.
-pub const SGR_RESET: Sgr = Sgr { fg: 7, bg: 0, reverse: false };
+pub const SGR_RESET: Sgr = Sgr { fg: 7, bg: 0, reverse: false, fg_rgb: None, bg_rgb: None };
+
+/// The palette entry closest to `c` among the first `limit` entries
+/// (squared Euclidean distance in RGB; the lowest index wins ties).
+fn nearest(c: Rgb, limit: usize) -> u8 {
+    let mut best = 0usize;
+    let mut best_d = u32::MAX;
+    for (i, p) in PALETTE16.iter().enumerate().take(limit) {
+        let dr = c.0 as i32 - p.0 as i32;
+        let dg = c.1 as i32 - p.1 as i32;
+        let db = c.2 as i32 - p.2 as i32;
+        let d = (dr * dr + dg * dg + db * db) as u32;
+        if d < best_d {
+            best_d = d;
+            best = i;
+        }
+    }
+    best as u8
+}
 
 /// The VGA text attribute byte for `s`: low nibble the foreground, high
-/// nibble the background, reverse video swapping the two.
+/// nibble the background, reverse video swapping the two.  The text
+/// hardware only has 16 colors (8 for the background), so an exact RGB
+/// color is approximated by the nearest palette entry.
 pub fn vga_attr(s: Sgr) -> u8 {
-    let (fg, bg) = if s.reverse { (s.bg, s.fg) } else { (s.fg, s.bg) };
+    let ((fi, frgb), (bi, brgb)) = if s.reverse {
+        ((s.bg, s.bg_rgb), (s.fg, s.fg_rgb))
+    } else {
+        ((s.fg, s.fg_rgb), (s.bg, s.bg_rgb))
+    };
+    let fg = match frgb {
+        Some(c) => nearest(c, 16),
+        None => fi,
+    };
+    let bg = match brgb {
+        Some(c) => nearest(c, 8),
+        None => bi,
+    };
     ((bg & 7) << 4) | (fg & 15)
+}
+
+/// The RGB pair `(foreground, background)` the framebuffer console should
+/// paint for `s`, reverse video already applied: exact colors where SGR
+/// gave them, `PALETTE16` otherwise.
+pub fn resolve_rgb(s: Sgr) -> (Rgb, Rgb) {
+    let f = s.fg_rgb.unwrap_or(PALETTE16[(s.fg & 15) as usize]);
+    let b = s.bg_rgb.unwrap_or(PALETTE16[(s.bg & 15) as usize]);
+    if s.reverse { (b, f) } else { (f, b) }
+}
+
+/// The xterm 256-color table: 0-15 the palette, 16-231 a 6x6x6 cube,
+/// 232-255 a 24-step gray ramp.
+fn color256(n: u8) -> Rgb {
+    match n {
+        0..=15 => PALETTE16[n as usize],
+        16..=231 => {
+            let n = n - 16;
+            let level = |v: u8| if v == 0 { 0 } else { 55 + 40 * v };
+            (level(n / 36), level((n / 6) % 6), level(n % 6))
+        }
+        _ => {
+            let g = 8 + 10 * (n - 232);
+            (g, g, g)
+        }
+    }
 }
 
 /// One screen operation the interpreter finished parsing.
@@ -94,6 +161,11 @@ pub enum Out {
 /// Sentinel parameter slot: "no parameter arrived".
 const ABSENT: u32 = u32::MAX;
 
+/// Parameter slots kept per sequence.  `ESC[0;1;38;2;r;g;b;48;2;r;g;bm`
+/// needs 13, so 16 leaves some room.
+const NPARAMS: usize = 16;
+const LAST: usize = NPARAMS - 1;
+
 /// One parser.  The state is per-call-chain in practice (the console
 /// paths are the only feeders), so a single instance is shared by both
 /// console write paths -- they write the same screens anyway.
@@ -101,7 +173,7 @@ pub struct Parser {
     /// 0 ground, 1 after ESC, 2 in CSI, 3 in OSC, 4 OSC's ESC, 5 the
     /// single designator char after an ESC's intermediates.
     st: u8,
-    vals: [u32; 8],
+    vals: [u32; NPARAMS],
     n: usize,
     private: bool,
     sgr: Sgr,
@@ -111,7 +183,7 @@ impl Parser {
     pub const fn new() -> Self {
         Parser {
             st: 0,
-            vals: [ABSENT; 8],
+            vals: [ABSENT; NPARAMS],
             n: 0,
             private: false,
             sgr: SGR_BOOT,
@@ -163,7 +235,7 @@ impl Parser {
         match ch {
             '[' => {
                 self.st = 2;
-                self.vals = [ABSENT; 8];
+                self.vals = [ABSENT; NPARAMS];
                 self.n = 0;
                 self.private = false;
                 Out::Swallow
@@ -219,7 +291,7 @@ impl Parser {
 
     fn csi(&mut self, ch: char) -> Out {
         if let Some(d) = ch.to_digit(10) {
-            let i = self.n.min(7);
+            let i = self.n.min(LAST);
             self.vals[i] = if self.vals[i] == ABSENT {
                 d
             } else {
@@ -229,11 +301,16 @@ impl Parser {
         }
         match ch {
             ';' => {
-                self.n = (self.n + 1).min(7);
+                self.n = (self.n + 1).min(LAST);
                 Out::Swallow
             }
-            // Sub-parameters (SGR 38:5:196's colons) fold into the slot.
-            ':' => Out::Swallow,
+            // Sub-parameters (SGR 38:2:r:g:b, 38:5:n) take a slot of
+            // their own, exactly like ';' -- the SGR walker then reads
+            // both spellings the same way.
+            ':' => {
+                self.n = (self.n + 1).min(LAST);
+                Out::Swallow
+            }
             '?' => {
                 self.private = true;
                 Out::Swallow
@@ -266,7 +343,7 @@ impl Parser {
     }
 
     fn param(&self, i: usize) -> Option<u32> {
-        match self.vals[i.min(7)] {
+        match self.vals[i.min(LAST)] {
             ABSENT => None,
             v => Some(v),
         }
@@ -328,12 +405,53 @@ impl Parser {
         }
     }
 
+    /// Read the color that follows an SGR 38/48 at slot `i`:
+    /// `2;r;g;b` (24-bit) or `5;n` (256-color).  Returns the color (if
+    /// the sequence was complete and well formed) and how many slots
+    /// after `i` it occupied, so the caller never re-reads r/g/b as
+    /// ordinary SGR codes.  An empty r/g/b slot counts as 0, as in xterm.
+    fn extended_color(&self, i: usize) -> (Option<Rgb>, usize) {
+        // Slots 0..=self.n were actually sent; anything past is ABSENT
+        // filler, not a "0".
+        let sent = |k: usize| k <= self.n;
+        let comp = |k: usize| self.param(k).unwrap_or(0).min(255) as u8;
+        match self.param(i + 1) {
+            Some(2) => {
+                // Some senders use the ITU form 38:2:<colorspace>:r:g:b
+                // with a (usually empty) colorspace slot, which shifts
+                // the components by one.  Take it when the extra slot
+                // was sent too and the colorspace slot is empty.
+                if sent(i + 5) && self.param(i + 2).is_none() {
+                    (Some((comp(i + 3), comp(i + 4), comp(i + 5))), 5)
+                } else if sent(i + 4) {
+                    (Some((comp(i + 2), comp(i + 3), comp(i + 4))), 4)
+                } else {
+                    (None, self.n.saturating_sub(i))
+                }
+            }
+            Some(5) => {
+                if sent(i + 2) {
+                    (Some(color256(comp(i + 2))), 2)
+                } else {
+                    (None, self.n.saturating_sub(i))
+                }
+            }
+            // Unknown extended-color type: give up on the rest of the
+            // sequence, as xterm does.
+            _ => (None, self.n.saturating_sub(i)),
+        }
+    }
+
     /// Fold the collected SGR parameters into the running attribute.
     fn sgr_params(&mut self) -> Sgr {
         let mut s = self.sgr;
         let mut any = false;
-        for i in 0..8 {
-            let Some(v) = self.param(i) else { continue };
+        let mut i = 0;
+        while i < NPARAMS {
+            let Some(v) = self.param(i) else {
+                i += 1;
+                continue;
+            };
             any = true;
             match v {
                 0 => s = SGR_RESET,
@@ -342,16 +460,49 @@ impl Parser {
                 2 | 21 | 22 => s.fg &= 7,
                 7 => s.reverse = true,
                 27 => s.reverse = false,
-                30..=37 => s.fg = (v - 30) as u8,
-                39 => s.fg = 7,
-                40..=47 => s.bg = (v - 40) as u8,
-                49 => s.bg = 0,
-                90..=97 => s.fg = (v - 90 + 8) as u8,
-                100..=107 => s.bg = (v - 100 + 8) as u8,
-                // Italic, underline, blink, 256/RGB colors, strikes: no
-                // hardware meaning here -- ignored, sequence still clean.
+                30..=37 => {
+                    s.fg = (v - 30) as u8;
+                    s.fg_rgb = None;
+                }
+                38 => {
+                    let (c, used) = self.extended_color(i);
+                    if let Some(c) = c {
+                        s.fg_rgb = Some(c);
+                    }
+                    i += used;
+                }
+                39 => {
+                    s.fg = 7;
+                    s.fg_rgb = None;
+                }
+                40..=47 => {
+                    s.bg = (v - 40) as u8;
+                    s.bg_rgb = None;
+                }
+                48 => {
+                    let (c, used) = self.extended_color(i);
+                    if let Some(c) = c {
+                        s.bg_rgb = Some(c);
+                    }
+                    i += used;
+                }
+                49 => {
+                    s.bg = 0;
+                    s.bg_rgb = None;
+                }
+                90..=97 => {
+                    s.fg = (v - 90 + 8) as u8;
+                    s.fg_rgb = None;
+                }
+                100..=107 => {
+                    s.bg = (v - 100 + 8) as u8;
+                    s.bg_rgb = None;
+                }
+                // Italic, underline, blink, strikes: no hardware
+                // meaning here -- ignored, sequence still clean.
                 _ => {}
             }
+            i += 1;
         }
         if !any {
             // Bare ESC[m is a reset.

@@ -9,7 +9,7 @@ version = "0.1.0"
 description = "a fastfetch-style system information screen"
 
 [build]
-sources = ["src/main.c"]
+sources = ["src/infofetch.c"]
 # cflags = []                      # extra compile flags
 # ldflags = []                     # extra link flags
 # output = "build/infofetch"        # app-relative; where the binary lands

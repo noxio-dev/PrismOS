@@ -20,9 +20,14 @@
 
 #define RESET  "\033[0m"
 #define BOLD   "\033[1m"
-#define CYAN   "\033[36m"
-#define BLUE   "\033[34m"
-#define PURPLE "\033[35m"
+
+/* Frame.svg colours, in 24-bit ANSI: cyan for software, orange for
+ * hardware. */
+#define SWCOLOR    "\033[1m\033[38;2;0;229;255m"     /* cyan   #00E5FF */
+#define HWCOLOR    "\033[1m\033[38;2;255;157;0m"     /* orange #FF9D00 */
+#define FLAT_L_R 0x12
+#define FLAT_L_G 0x18
+#define FLAT_L_B 0x28
 
 #define PCI_IDS_PATH "/usr/share/hwdata/pci.ids"
 
@@ -31,55 +36,127 @@
 #define GPU_SIZE  128
 #define MAX_GPUS  4
 
-/* The logo: nested prisms, one colour per band of rows. */
 static const char *logo[] = {
-    "              /\\",
-    "             /  \\",
-    "            /    \\",
-    "           /      \\",
-    "          /   /\\   \\",
-    "         /   /  \\   \\",
-    "        /   /    \\   \\",
-    "       /   /      \\   \\",
-    "      /   /   /\\   \\   \\",
-    "     /   /   /  \\   \\   \\",
-    "    /   /   /    \\   \\   \\",
-    "   /   /   /      \\   \\   \\",
-    "  /   /   /        \\   \\   \\",
-    " /   /   /          \\   \\   \\",
-    "/____________________________\\"
+    "                        @=",
+    "                       @@==",
+    "                      @@@===",
+    "                     @@@@+===",
+    "                    @@@@@+====",
+    "                   @@@@@@*===++",
+    "                  @@@@@@@*++++++",
+    "                 @@@@@@@@#+++++++",
+    "                @@@@@@@@@#++++++++",
+    "               @@@@@@@@@@%+++++++++",
+    "              @@@@@@@@@@@  +++++++++",
+    "             @@@@@@@@@@@    +++++++++",
+    "            @@@@@@@@@@@      ++++*****",
+    "           @@@@@@@@@#+++++++++++*******",
+    "          @@@@@@@%*++++++++++++++*******",
+    "        @@@@@@%*+=++++++++++++++++********",
+    "       @@@@@#+=====+++++++++++++++*********",
+    "      @@@%*========++++++++++++++++*********",
+    "     @@#===========++++++++++++++++********#*",
+    "     *==============++++++++++++++++*********"
 };
-#define LOGO_ROWS ((int)(sizeof(logo) / sizeof(logo[0])))
-#define LOGO_WIDTH 30
 
+#define LOGO_ROWS ((int)(sizeof(logo) / sizeof(logo[0])))
+
+/* Upper facet: cyan #00E5FF -> blue #1845FF gradient across rows 0..11;
+ * base: orange #FF9D00 -> magenta #FF0091 across rows 12..19.
+ * `out` must be at least 32 bytes. */
 static const char *logo_color(int row)
 {
-    if (row < 5)
-        return BOLD CYAN;
-    if (row < 10)
-        return BOLD BLUE;
-    return BOLD PURPLE;
+    static char bufs[4][32];
+    static int slot;
+    unsigned r, g, b;
+
+    if (row <= 11) {
+        const unsigned t = (unsigned)row * 255 / 11;
+        r = 0   + t * (0x18 - 0x00) / 255;
+        g = 0xE5 + (int)t * ((int)0x45 - (int)0xE5) / 255;
+        b = 0xFF;
+    } else {
+        unsigned t = (unsigned)(row - 12) * 255 / (LOGO_ROWS - 1 - 12);
+        if (t > 255)
+            t = 255;
+        r = 0xFF;
+        g = 0x9D + (int)t * (0 - (int)0x9D) / 255;
+        b = t * 0x91 / 255;
+    }
+
+    char *out = bufs[slot = (slot + 1) & 3];
+    snprintf(out, sizeof(bufs[0]), "\033[1m\033[38;2;%u;%u;%um", r, g, b);
+    return out;
+}
+
+/* Leading spaces shared by every logo line: stripped so the artwork
+ * touches the left edge of the terminal. */
+static int logo_indent(void)
+{
+    int min = 1 << 30;
+
+    for (int i = 0; i < LOGO_ROWS; i++) {
+        int n = 0;
+        while (logo[i][n] == ' ')
+            n++;
+        if (n < min)
+            min = n;
+    }
+    return min;
+}
+
+/* Logo width once the shared indent is stripped. */
+static int logo_art_width(void)
+{
+    int max = 0;
+
+    for (int i = 0; i < LOGO_ROWS; i++) {
+        int n = strlen(logo[i]) - logo_indent();
+        if (n > max)
+            max = n;
+    }
+    return max;
 }
 
 static char lines[MAX_LINES][LINE_SIZE];
 static int nlines;
 
-/* One "Key: value" row; the key is coloured like the title. */
-static void add(const char *key, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-
-static void add(const char *key, const char *fmt, ...)
+/* One "Key: value" row; `keycolor` picks the section colour (SWCOLOR or
+ * HWCOLOR). */
+static void add_color(const char *keycolor, const char *key,
+                      const char *fmt, va_list ap)
 {
     if (nlines >= MAX_LINES)
         return;
 
     char value[LINE_SIZE - 64];
-    va_list ap;
 
-    va_start(ap, fmt);
     vsnprintf(value, sizeof(value), fmt, ap);
-    va_end(ap);
+    snprintf(lines[nlines++], LINE_SIZE, "%s%s" RESET ": %s", keycolor, key, value);
+}
 
-    snprintf(lines[nlines++], LINE_SIZE, BOLD CYAN "%s" RESET ": %s", key, value);
+/* Software rows: cyan. */
+static void add(const char *key, const char *fmt, ...)
+    __attribute__((format(printf, 2, 3)));
+
+static void add(const char *key, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    add_color(SWCOLOR, key, fmt, ap);
+    va_end(ap);
+}
+
+/* Hardware rows: orange. */
+static void add_hw(const char *key, const char *fmt, ...)
+    __attribute__((format(printf, 2, 3)));
+
+static void add_hw(const char *key, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    add_color(HWCOLOR, key, fmt, ap);
+    va_end(ap);
 }
 
 static void add_raw(const char *text)
@@ -430,19 +507,24 @@ int main(void)
     snprintf(identity, sizeof(identity), "%s@%s", user, host);
 
     char title[LINE_SIZE];
-    snprintf(title, sizeof(title), BOLD CYAN "%s" RESET, identity);
+    snprintf(title, sizeof(title), SWCOLOR "%s" RESET, identity);
     add_raw(title);
 
+    /* Solid rule (U+2500), no spaces, right under the identity. */
     char dashes[256];
     size_t id_len = strlen(identity);
-    if (id_len >= sizeof(dashes))
-        id_len = sizeof(dashes) - 1;
-    memset(dashes, '-', id_len);
-    dashes[id_len] = '\0';
-    add_raw(dashes);
+    if (id_len > sizeof(dashes) / 3 - 1)
+        id_len = sizeof(dashes) / 3 - 1;
+    for (size_t i = 0; i < id_len; i++)
+        memcpy(dashes + i * 3, "\xe2\x94\x80", 3);
+    dashes[id_len * 3] = '\0';
 
-    add("OS", "PrismOS %s", uts.machine);
-    add("Kernel", "%s %s", uts.sysname, uts.release);
+    char rule[320];
+    snprintf(rule, sizeof(rule), SWCOLOR "%s" RESET, dashes);
+    add_raw(rule);
+
+    add("OS", "PrismOS -> %s", uts.machine);
+    add("Kernel", "%s -> %s", uts.sysname, uts.release);
 
     format_uptime(buf, sizeof(buf));
     add("Uptime", "%s", buf);
@@ -455,18 +537,18 @@ int main(void)
         add("Terminal", "%s", term);
 
     if (read_cpu(buf, sizeof(buf)))
-        add("CPU", "%s", buf);
+        add_hw("CPU", "%s", buf);
 
     char gpus[MAX_GPUS][GPU_SIZE];
     int gpu_count = find_gpus(gpus, MAX_GPUS);
 
     for (int i = 0; i < gpu_count; i++) {
         if (gpu_count == 1) {
-            add("GPU", "%s", gpus[i]);
+            add_hw("GPU", "%s", gpus[i]);
         } else {
             char key[16];
             snprintf(key, sizeof(key), "GPU %d", i + 1);
-            add(key, "%s", gpus[i]);
+            add_hw(key, "%s", gpus[i]);
         }
     }
 
@@ -477,7 +559,7 @@ int main(void)
 
         fmt_size(used_s, sizeof(used_s), (double)used);
         fmt_size(total_s, sizeof(total_s), (double)total);
-        add("Memory", "%s / %s (%lu%%)", used_s, total_s, used * 100 / total);
+        add_hw("Memory", "%s / %s (%lu%%)", used_s, total_s, used * 100 / total);
     }
 
     struct statvfs sv;
@@ -492,11 +574,11 @@ int main(void)
         root_fstype(type, sizeof(type));
 
         if (type[0])
-            add("Disk (/)", "%s / %s (%.0f%%) - %s",
-                used_s, total_s, used_kib * 100.0 / total_kib, type);
+            add_hw("Disk (/)", "%s / %s (%.0f%%) -> %s",
+                   used_s, total_s, used_kib * 100.0 / total_kib, type);
         else
-            add("Disk (/)", "%s / %s (%.0f%%)",
-                used_s, total_s, used_kib * 100.0 / total_kib);
+            add_hw("Disk (/)", "%s / %s (%.0f%%)",
+                   used_s, total_s, used_kib * 100.0 / total_kib);
     }
 
     const char *lang = getenv("LANG");
@@ -506,18 +588,21 @@ int main(void)
     add_raw("");
     add_colour_blocks();
 
-    /* logo and info side by side */
+    /* logo and info side by side, artwork flush with the left edge */
     int rows = nlines > LOGO_ROWS ? nlines : LOGO_ROWS;
+    const int trim = logo_indent();
+    const int art_w = logo_art_width();
+    const int gap = 3;
 
     printf("\n");
 
     for (int i = 0; i < rows; i++) {
         if (i < LOGO_ROWS)
-            printf("%s%-*s" RESET, logo_color(i), LOGO_WIDTH, logo[i]);
+            printf("%s%-*s" RESET, logo_color(i), art_w, logo[i] + trim);
         else
-            printf("%-*s", LOGO_WIDTH, "");
+            printf("%-*s", art_w, "");
 
-        printf("   %s\n", i < nlines ? lines[i] : "");
+        printf("%*s%s\n", gap, "", i < nlines ? lines[i] : "");
     }
 
     printf("\n");
