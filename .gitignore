@@ -23,3 +23,5 @@ boot/loader/gfx_*.h
 boot-prismos-gpu.sh
 # downloaded by tools/mkgfxassets.py
 .gfx-cache/
+
+sys/kern/src/lib/kallsyms_data.rs
