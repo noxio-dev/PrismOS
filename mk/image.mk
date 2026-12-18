@@ -334,6 +334,7 @@ build/prismos.iso: build/esp.img build/root.img build/data.img
 	cp build/data.img build/iso/data.img
 
 	$(XORRISO) -as mkisofs -quiet \
+		-iso-level 3 \
 		-V PRISMOS \
 		-J -joliet-long -rational-rock \
 		-e esp.img -no-emul-boot -isohybrid-gpt-basdat \
