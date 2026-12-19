@@ -1,0 +1,17 @@
+# /usr/bin/serviced -- the PrismOS service manager: unit files (.service /
+# .target), a dependency-ordered boot, supervision with Restart=, timeouts
+# and start limits, a journal, and the control socket `service` talks to.
+# It IS pid 1: the kernel starts /sbin/init (pkg/init), which execs this
+# binary; serviced detects getpid() == 1, mounts the pseudo file systems
+# and boots default.target.  With --unit-dir/--user it also runs as an
+# ordinary supervisor (that is how the host test-suite drives it).
+[package]
+name = "serviced"
+version = "0.1.0"
+description = "service manager and pid 1 (units, dependencies, supervision, journal)"
+
+[build]
+sources = ["src/*.c"]
+
+[install]
+path = "/usr/bin/serviced"

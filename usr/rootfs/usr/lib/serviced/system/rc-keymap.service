@@ -1,0 +1,12 @@
+[Unit]
+Description=Load the Console Keymap
+DefaultDependencies=no
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh /etc/rc.d/S10keymap
+
+[Install]
+WantedBy=sysinit.target

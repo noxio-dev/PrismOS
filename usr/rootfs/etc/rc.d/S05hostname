@@ -1,4 +1,15 @@
 #!/bin/sh
 # Set the host name from /etc/hostname (when the file exists).  The kernel
 # starts with its built-in name, or the hostname= command-line option.
-test -f /etc/hostname && read name < /etc/hostname && test -n "$name" && hostname "$name"
+# There is no hostname(1) in the base userland, so fall back to busybox.
+test -f /etc/hostname || exit 0
+read name < /etc/hostname
+test -n "$name" || exit 0
+if command -v hostname >/dev/null 2>&1; then
+	hostname "$name"
+elif test -x /usr/bin/busybox; then
+	/usr/bin/busybox hostname "$name" || echo "hostname: cannot set '$name'"
+else
+	echo "hostname: no hostname(1) and no busybox, keeping the kernel name"
+fi
+exit 0

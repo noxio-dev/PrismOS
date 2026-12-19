@@ -1,0 +1,12 @@
+[Unit]
+Description=Set the Host Name
+DefaultDependencies=no
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh /etc/rc.d/S05hostname
+
+[Install]
+WantedBy=sysinit.target

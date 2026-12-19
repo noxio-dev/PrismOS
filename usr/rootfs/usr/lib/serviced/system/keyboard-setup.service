@@ -1,0 +1,16 @@
+[Unit]
+Description=Interactive Keyboard Layout Prompt
+After=rc-compat.service
+Before=getty.target
+
+# Not enabled by default (the layout comes from /etc/keymap).  Enable it to
+# get the same prompt BusyBox init showed on every boot.
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /etc/keyboard-setup
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/tty0
+
+[Install]
+WantedBy=multi-user.target

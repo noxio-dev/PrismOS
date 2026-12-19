@@ -2,16 +2,17 @@
 
 Everything under this directory is copied verbatim into the image's root
 (`/`) by `make root`, before the packages are installed on top of it.  It
-holds the files you edit by hand: `/etc/passwd`, `/etc/profile`, `/etc/rc`
-(the start-up script init runs), `/etc/rc.d/`, ...
+holds the files you edit by hand: `/etc/passwd`, `/etc/profile`, `/etc/rc.d/`
+(the legacy start-up scripts `rc-compat.service` still runs), ...
 
 - Add a file here and the next `make` puts it in the image, at the same path.
 - Scripts start with `#!/bin/sh` and need the executable bit (`chmod +x`).
-- The pid-1 mounts (`/proc`, `/tmp`) are made by `/etc/rc.d/S00mounts` at
-  boot, through mount(2) -- the kernel keeps `/` and `/dev`; a start-up
-  script that needs them runs after that one (S10name and up).  Nothing
-  else in the boot path mounts a file system: keep it that way, `ps`, `df`
-  and `mount` all read `/proc/mounts`.
+- The boot is serviced's (usr/pkg/serviced): the kernel starts /sbin/init
+  (pkg/init), which execs /usr/bin/serviced as pid 1; it mounts `/proc` and
+  `/tmp` itself, loads the units of `/usr/lib/serviced/system` and boots
+  default.target (= multi-user.target).  The old `/etc/rc.d/S??name`
+  scripts run once through `rc-compat.service`, in name order, until a
+  unit replaces each of them; `service -e` lists the enabled services.
 - Directories that must exist but stay empty (`/dev`, `/proc`, `/tmp`) and
   the usr-merge symlinks are created by the Makefile, not stored here.
 - Compiled programs do not belong here: they are packages (`pkg/`), built
