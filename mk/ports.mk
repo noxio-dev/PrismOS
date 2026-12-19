@@ -342,6 +342,33 @@ $B/xserver.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/lib
 	sh usr/ports/xserver/build.sh
 	@touch $@
 
+# ---- Xorg, step 9a: libevdev + mtdev, the input libraries ----------------------
+# usr/ports/xinput cross-builds libevdev 1.13.6 (meson, prismos patch:
+# the bundled kernel headers are read from the linux tree) and mtdev
+# 1.1.7 (autotools) -- both models (archive + DSO) into the shared
+# sysroot build/xorg-native/sysroot, then evdevtest, the in-guest proof
+# that the kernel's evdev ABI speaks libevdev (tests/xinput_test.py).
+# The xf86-input-evdev driver itself is a later stage of this port.
+#   make xinput       fetch, build the two libraries, verify, build evdevtest
+
+XINPUT_PORT_FILES := $(shell find usr/ports/xinput -type f | sort) usr/ports/libdrm/prism-cc
+
+xinput: $B/xinput.stamp
+$B/xinput.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(XINPUT_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xinput/build.sh
+	@touch $@
+
+# usr/ports/xf86-input-evdev cross-builds upstream xf86-input-evdev 2.11.0
+# against libevdev, mtdev, and the xorg-server SDK, producing evdev_drv.so.
+XF86_INPUT_EVDEV_PORT_FILES := $(shell find usr/ports/xf86-input-evdev -type f | sort) usr/ports/libdrm/prism-cc
+
+xf86-input-evdev: $B/xf86-input-evdev.stamp
+$B/xf86-input-evdev.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xserver.stamp $(XF86_INPUT_EVDEV_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xf86-input-evdev/build.sh
+	@touch $@
+
 # The applets the image carries as /usr/bin symlinks to busybox: the
 # roadmap's own list (3.4.1's ash ls cat echo mkdir rm cp mv + 3.4.4's ps
 # mount df grep sed awk tar vi) plus the small utilities a session leans

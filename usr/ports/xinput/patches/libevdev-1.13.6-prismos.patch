@@ -1,0 +1,36 @@
+--- a/meson.build
++++ b/meson.build
+@@ -40,8 +40,15 @@
+ dep_lm = cc.find_library('m')
+ dep_rt = cc.find_library('rt')
+ 
+-input_h = dir_root / 'include' / 'linux' / host_machine.system() / 'input.h'
+-input_event_codes_h = dir_root / 'include' / 'linux' / host_machine.system() / 'input-event-codes.h'
++# PrismOS: the event-names generator reads the bundled kernel headers;
++# there is no include/linux/prismos/ tree, the Linux one is the wire
++# format the PrismOS kernel speaks (sys/kern/src/input/mod.rs).
++evdev_os = host_machine.system()
++if evdev_os == 'prismos'
++	evdev_os = 'linux'
++endif
++input_h = dir_root / 'include' / 'linux' / evdev_os / 'input.h'
++input_event_codes_h = dir_root / 'include' / 'linux' / evdev_os / 'input-event-codes.h'
+ 
+ # event-names.h
+ make_event_names = find_program('libevdev/make-event-names.py')
+--- a/include/linux/input.h
++++ b/include/linux/input.h
+@@ -1,4 +1,4 @@
+-#ifdef __linux__
++#if defined(__linux__) || defined(__prismos__)
+ #include "linux/input.h"
+ #elif __FreeBSD__
+ #include "freebsd/input.h"
+--- a/include/linux/uinput.h
++++ b/include/linux/uinput.h
+@@ -1,4 +1,4 @@
+-#ifdef __linux__
++#if defined(__linux__) || defined(__prismos__)
+ #include "linux/uinput.h"
+ #elif __FreeBSD__
+ #include "freebsd/uinput.h"

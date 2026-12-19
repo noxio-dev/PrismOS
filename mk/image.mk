@@ -210,8 +210,11 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		cp -a $B/xserver-out/root/usr/. $B/root/usr/; \
 		cp -a $B/xserver-out/root/etc/. $B/root/etc/; \
 		cp -a $B/xkbcomp-out/root/usr/. $B/root/usr/; \
+		mkdir -p $B/root/usr/lib/xorg/modules/input $B/root/usr/share/X11/xorg.conf.d; \
+		cp -a $B/xorg-native/sysroot/usr/lib/xorg/modules/input/evdev_drv.so $B/root/usr/lib/xorg/modules/input/; \
+		cp -a $B/xorg-native/sysroot/usr/share/X11/xorg.conf.d/10-evdev.conf $B/root/usr/share/X11/xorg.conf.d/; \
 		mkdir -p $B/root/var/lib/xkb $B/root/var/log; \
-		echo "  xorg   Xorg + modesetting + xkbcomp + xkb data in /usr, xorg.conf in /etc/X11"; \
+		echo "  xorg   Xorg + modesetting + evdev + xkbcomp + xkb data in /usr, xorg.conf in /etc/X11"; \
 	fi
 	chmod 755 $B/root/usr/bin/* $B/root/usr/lib/libncursesw.so.6
 	$(TOOLCHAIN)/bin/x86_64-prismos-strip --strip-all \
@@ -227,6 +230,7 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 
 # OpenSSH is part of the root only when asked for (see its block above).
 $B/root.stamp: $(if $(filter 1,$(WITH_OPENSSH)),$B/openssh.stamp)
+$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xf86-input-evdev.stamp)
 # ... and only an explicit WITH_OPENSSH=... on the command line re-runs the
 # root when the value changes: a plain `make run` keeps the root it booted
 # last time instead of silently dropping (or adding) ssh.
