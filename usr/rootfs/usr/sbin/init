@@ -1,1 +1,15 @@
-/usr/bin/busybox
+#!/usr/bin/busybox sh
+#
+# /sbin/init -- hand the machine over to serviced (pid 1).
+# Shell wrapper so the kernel can exec it regardless of whether
+# /usr/bin/init (the C launcher) is already in place.
+
+SERVICED=/usr/bin/serviced
+
+if [ -x "$SERVICED" ]; then
+        # exec keeps pid 1: serviced becomes the init itself.
+        exec "$SERVICED"
+fi
+
+echo "init: cannot exec $SERVICED -- falling back to busybox init" >&2
+exec /usr/bin/busybox init

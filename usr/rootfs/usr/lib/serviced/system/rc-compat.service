@@ -1,0 +1,17 @@
+[Unit]
+Description=Legacy /etc/rc.d Start-up Scripts
+Documentation=/etc/rc.d/README
+DefaultDependencies=no
+After=rc-hostname.service rc-keymap.service
+Before=sysinit.target
+
+# Packages still drop S??name scripts in /etc/rc.d: this runs the ones that
+# have no unit of their own (the mounts are serviced's own, the host name and
+# the keymap have the two units above).
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh /usr/lib/serviced/rc-compat
+
+[Install]
+WantedBy=sysinit.target

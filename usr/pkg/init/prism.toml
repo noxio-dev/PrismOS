@@ -1,0 +1,17 @@
+# /usr/bin/init -- pid 1, the launcher of serviced (the PrismOS service
+# manager).  The kernel starts it as /sbin/init (the usr-merge symlink);
+# it execs /usr/bin/serviced, which keeps pid 1 and boots default.target:
+# the units replace /etc/rc, the gettys are getty@.service instances, the
+# supervision, the journal and the shutdown protocol are serviced's own.
+# A missing or failing serviced falls back to the kernel's rescue shell
+# (kernel_options="init=kshell" in loader.conf forces it too).
+[package]
+name = "init"
+version = "0.1.0"
+description = "pid 1: hands the machine over to serviced, the service manager"
+
+[build]
+sources = ["src/init.c"]
+
+[install]
+path = "/usr/bin/init"

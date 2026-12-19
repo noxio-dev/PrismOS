@@ -1,0 +1,14 @@
+#!/bin/sh
+# Run the /etc/rc.d start-up scripts that have no unit of their own.
+# S00mounts is done by serviced itself (pid 1), S05hostname and S10keymap are
+# the rc-hostname / rc-keymap units.  Anything else a package installs in
+# /etc/rc.d runs here, in name order, like /etc/rc did under BusyBox init.
+skip=" S00mounts S05hostname S10keymap "
+rc=0
+for s in /etc/rc.d/*; do
+	test -f "$s" && test -x "$s" || continue
+	case "$skip" in *" ${s##*/} "*) continue ;; esac
+	echo "running $s"
+	"$s" || { echo "$s failed"; rc=1; }
+done
+exit $rc

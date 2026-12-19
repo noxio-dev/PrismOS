@@ -1,0 +1,20 @@
+[Unit]
+Description=Login on %I
+ConditionPathExists=/dev/%I
+After=rc-compat.service
+# ^D on a login prompt ends login: a fresh one must come back every time.
+StartLimitIntervalSec=0
+
+# One instance per terminal:  service enable getty@tty1  (tty0 and ttyS0 ship enabled).
+[Service]
+Type=simple
+ExecStart=/usr/bin/env LOGIN_TIMEOUT=0 /bin/login
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/%I
+Restart=always
+RestartSec=200ms
+
+[Install]
+WantedBy=getty.target
+DefaultInstance=tty0

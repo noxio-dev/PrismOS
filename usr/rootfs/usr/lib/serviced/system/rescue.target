@@ -1,0 +1,6 @@
+[Unit]
+Description=Rescue Mode
+Requires=basic.target
+After=basic.target
+Wants=rescue.service
+AllowIsolate=yes

@@ -1,0 +1,13 @@
+[Unit]
+Description=Rescue Shell
+After=basic.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/bin/sh
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/tty0
+Restart=always
+RestartSec=200ms

@@ -1,0 +1,14 @@
+# /usr/bin/service -- the command line of serviced: FreeBSD-style first
+# (service sshd restart, service -e, service -l, service -R, rcvar), the
+# full systemctl-like grammar (status, journal, analyze, ...) in either
+# argument order, and the .service suffix added for you.
+[package]
+name = "service"
+version = "0.1.0"
+description = "FreeBSD-style command line of the serviced service manager"
+
+[build]
+sources = ["src/main.c"]
+
+[install]
+path = "/usr/bin/service"

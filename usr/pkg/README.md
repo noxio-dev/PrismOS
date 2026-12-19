@@ -8,10 +8,9 @@ sockets from ring 3), `posix`
 (stat, mmap, directories, uname, termios and the phase 3.3.4 session
 scenario: setsid, setpgid, `kill(-pgrp)`, lstat on a symlink), `cube`
 (the kernel's spinning cube), `tmpfs` (the phase 3.3 RAM file system,
-exercised from ring 3), `init` (the session keeper the kernel starts as
-pid 1: it mounts `/proc` and `/tmp` through mlibc's `mount(2)` since
-phase 3.4, then respawns a login shell on the console and a getty on
-`/dev/ttyS0`) and `sh` (the bootstrap shell, installed as
+exercised from ring 3), `init` (pid 1: the kernel starts it
+as /sbin/init and it execs `/usr/bin/serviced`, the service manager that
+boots the units -- see pkg/serviced) and `sh` (the bootstrap shell, installed as
 `/usr/bin/minish` since phase 3.4.5 — busybox ash owns `/usr/bin/sh`
 now, and this stays the test rig the 3.3 scenarios ran on: builtins,
 PATH exec, and the session / foreground-group setup of 3.3.4).
