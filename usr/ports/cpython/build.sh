@@ -85,32 +85,65 @@ fetch_tar() { # file url [url ...]
 # Teach CPython's configure script how to map prismos* in MACHDEP / host_os
 # checks when cross_compiling=yes. Idempotent.
 teach_configure() {
-	cfg="$1"
-	[ -f "$cfg" ] || die "missing $cfg"
-	python3 - "$cfg" <<'PY'
+    configure=$1
+
+    python3 - "$configure" <<'PY'
+import pathlib
+import re
 import sys
-from pathlib import Path
 
-p = Path(sys.argv[1])
-lines = p.read_text(encoding="utf-8", errors="surrogateescape").splitlines(keepends=True)
-changed = False
-out = []
-for line in lines:
-    if "*-*-linux*" in line and ")" in line:
-        prefix, rest = line.split("*-*-linux*", 1)
-        # Strip any prior " | *-prismos*)" / ")" suffix on that case pattern
-        rest = rest.lstrip(")")
-        while rest.startswith(" | *-prismos*)"):
-            rest = rest[len(" | *-prismos*)"):]
-        out.append(f"{prefix}*-*-linux* | *-prismos*){rest}")
-        changed = True
-    else:
-        out.append(line)
+path = pathlib.Path(sys.argv[1])
+text = path.read_text()
 
-assert changed, f"no *-*-linux*) pattern found in {p}"
-p.write_text("".join(out), encoding="utf-8", errors="surrogateescape")
+# 1. Split PrismOS from Linux in the host detection case.
+pattern = re.compile(
+    r'(?m)^([ \t]*)\*-\*-linux\* \| \*-prismos\*\)[ \t]*\n'
+    r'[ \t]*ac_sys_system=Linux[ \t]*\n'
+    r'[ \t]*;;[ \t]*$'
+)
+
+if 'ac_sys_system=PrismOS' not in text:
+    replacement = (
+        r'\1*-*-prismos*)' + '\n'
+        r'\1        ac_sys_system=PrismOS' + '\n'
+        r'\1        ;;' + '\n'
+        r'\1*-*-linux*)' + '\n'
+        r'\1        ac_sys_system=Linux' + '\n'
+        r'\1        ;;'
+    )
+    text, count = pattern.subn(replacement, text, count=1)
+    if count != 1:
+        raise SystemExit(
+            "[configure] Linux/PrismOS detection block not found"
+        )
+    print("[configure] PrismOS detection patched")
+else:
+    print("[configure] PrismOS detection already patched")
+
+# 2. Add the PrismOS MACHDEP mapping.
+pattern = re.compile(
+    r'(?m)^([ \t]*)linux\*\)[ \t]*MACHDEP="linux";;[ \t]*$'
+)
+
+if 'prismos*) MACHDEP="prismos";;' not in text:
+    match = pattern.search(text)
+    if not match:
+        raise SystemExit("[configure] MACHDEP Linux mapping not found")
+
+    indent = match.group(1)
+    replacement = (
+        match.group(0) + '\n'
+        + indent + 'prismos*) MACHDEP="prismos";;'
+    )
+    text = text[:match.start()] + replacement + text[match.end():]
+    print("[configure] PrismOS MACHDEP patched")
+else:
+    print("[configure] PrismOS MACHDEP already patched")
+
+path.write_text(text)
 PY
-	chmod +x "$cfg"
+
+    chmod +x "$configure"
 }
 
 # ---- stage: fetch -------------------------------------------------------------
