@@ -150,7 +150,7 @@
 // rule inside the old ones.  Arguments beyond the third arrive in
 // r10 / r8 / r9 (mmap needs six).
 
-use crate::arch::intr::IsrFrame;
+use crate::arch::TrapFrame;
 use crate::mem::vmm::AddressSpace;
 use crate::user::abi::Abi;
 use crate::user::elf;
@@ -223,7 +223,7 @@ fn read_user_strv(aspace: &AddressSpace, ptr: u64) -> Result<Vec<Vec<u8>>, i64> 
 }
 
 /// execve(path, argv, envp): see the header comment.
-fn sys_execve(frame: &mut IsrFrame, path_p: u64, argv_p: u64, envp_p: u64) -> i64 {
+fn sys_execve(frame: &mut TrapFrame, path_p: u64, argv_p: u64, envp_p: u64) -> i64 {
     let Some(cur) = process::current() else { return -EFAULT };
     // A worker thread cannot take over the process's identity (phase 4.2).
     if let Err(e) = process::exec_prepare() {
@@ -324,7 +324,7 @@ fn sys_execve(frame: &mut IsrFrame, path_p: u64, argv_p: u64, envp_p: u64) -> i6
 
 /// The dispatcher: called from `syscall_entry` (usermode.rs) with the trap
 /// frame on the current process's kernel stack.  `exit` never returns.
-pub extern "C" fn dispatch(frame: &mut IsrFrame) {
+pub extern "C" fn dispatch(frame: &mut TrapFrame) {
     // One hardware entry, two syscall worlds (user/abi.rs): the ABI of the
     // running process picks the dispatcher.  A Linux program's numbers go
     // straight to the Linux implementations (linux/syscall.rs) -- no
@@ -352,7 +352,7 @@ pub extern "C" fn dispatch(frame: &mut IsrFrame) {
         // The process id: a thread's is its group's (phase 4.2); the
         // thread id is gettid (105).
         2 => process::tgid() as i64,
-        3 => crate::hw::pit::uptime_ms() as i64,
+        3 => crate::hw::tick::uptime_ms() as i64,
         4 => {
             process::yield_current();
             0

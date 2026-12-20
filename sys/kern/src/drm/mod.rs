@@ -42,7 +42,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::ptr::addr_of_mut;
 
-use crate::arch::io::IrqGuard;
+use crate::arch::irq::IrqGuard;
 use crate::boot::Framebuffer;
 use gem::Gem;
 use uapi::*;
@@ -379,7 +379,7 @@ fn copy_field(ptr: u64, len: &mut u64, value: &str) -> i64 {
 pub const REFRESH_HZ: u64 = 60;
 
 pub fn now_ms() -> u64 {
-    crate::hw::pit::uptime_ms()
+    crate::hw::tick::uptime_ms()
 }
 pub fn vblank_seq(ms: u64) -> u64 {
     ms * REFRESH_HZ / 1000

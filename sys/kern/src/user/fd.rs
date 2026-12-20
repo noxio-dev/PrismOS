@@ -607,7 +607,7 @@ fn user_string(ptr: u64) -> Result<String, i64> {
 }
 
 fn uptime_ms() -> u64 {
-    crate::hw::pit::uptime_ms()
+    crate::hw::tick::uptime_ms()
 }
 
 /// Park ~20 ms (see the header): refs into the process table must be gone
@@ -1035,9 +1035,9 @@ pub(crate) fn write_serial(buf: u64, len: usize) -> i64 {
         }
         for &b in &chunk[..n] {
             if b == b'\n' && onlcr {
-                crate::hw::serial::write_byte(b'\r');
+                crate::arch::serial::write_byte(b'\r');
             }
-            crate::hw::serial::write_byte(b);
+            crate::arch::serial::write_byte(b);
         }
         done += n;
     }

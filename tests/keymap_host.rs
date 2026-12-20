@@ -41,7 +41,8 @@ mod arch {
             WRITES.lock().unwrap().push((port, v));
         }
         pub fn io_wait() {}
-
+    }
+    pub mod irq {
         pub struct IrqGuard;
         impl IrqGuard {
             pub fn new() -> IrqGuard {

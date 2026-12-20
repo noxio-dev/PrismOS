@@ -27,7 +27,7 @@
 //     (strict priority: a never-yielding high priority process starves the
 //     others until its watchdog budget runs out);
 //   * time slice: `SLICE_TICKS` ticks (20 ms at 100 Hz).  The LAPIC timer
-//     tick (pit::on_tick -> `on_tick` below) charges the running process and,
+//     tick (tick::on_tick -> `on_tick` below) charges the running process and,
 //     when its slice is used up or a strictly better process became ready,
 //     switches away from inside the interrupt frame -- the whole trap frame
 //     stays on the process's private kernel stack, exactly like a `yield`;
@@ -69,14 +69,14 @@ use alloc::alloc::{alloc as alloc_raw, alloc_zeroed, dealloc, Layout};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::arch::naked_asm;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::arch::intr::IsrFrame;
+use crate::arch::TrapFrame;
 use crate::mem::vmm::{self, AddressSpace};
 use crate::user::elf::Loaded;
-use crate::user::fpu::FpuState;
+use crate::arch::context::{switch_ctx, SavedCtx};
+use crate::arch::fpu::FpuState;
 use crate::user::fd::FdTable;
 use crate::user::signal::{self, SignalState, SIGCHLD, WNOHANG};
 use crate::user::usermode::{self, Prog, DEFAULT_TIMEOUT_TICKS};
@@ -136,34 +136,6 @@ pub enum State {
     Zombie,
 }
 
-/// Kernel context saved by the context switch: the callee-saved registers,
-/// the stack pointer (pointing at the saved return address, setjmp style)
-/// and RFLAGS.  Layout consumed by the naked `switch_ctx` -- keep in sync.
-#[repr(C)]
-pub struct SavedCtx {
-    rsp: u64,    // 0
-    rbx: u64,    // 8
-    rbp: u64,    // 16
-    r12: u64,    // 24
-    r13: u64,    // 32
-    r14: u64,    // 40
-    r15: u64,    // 48
-    rflags: u64, // 56
-}
-
-impl SavedCtx {
-    const ZERO: SavedCtx = SavedCtx {
-        rsp: 0,
-        rbx: 0,
-        rbp: 0,
-        r12: 0,
-        r13: 0,
-        r14: 0,
-        r15: 0,
-        rflags: 2, // IF clear: a new process starts with interrupts masked
-    };
-}
-
 /// What a process runs.  Kernel entries are for in-kernel worker/demo
 /// threads; user entries describe the initial ring 3 context -- a flat
 /// image started from its first byte, or (phase 2.5, `fork`) a whole
@@ -171,7 +143,7 @@ impl SavedCtx {
 pub enum Entry {
     User,
     /// A `fork` child: the parent's syscall frame with rax = 0.
-    UserFrame(IsrFrame),
+    UserFrame(TrapFrame),
     Kernel(fn()),
 }
 
@@ -483,7 +455,7 @@ pub struct ProcInfo {
 /// Snapshot the whole table (procfs's /proc/<pid>/ and the `ps` of a
 /// userland session).  Read-only, interrupts masked for the walk.
 pub fn snapshot_table() -> Vec<ProcInfo> {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: read-only walk with interrupts masked (no spawn / reap /
     // kill can interleave -- they need the CPU we hold).
     let out = unsafe {
@@ -515,20 +487,20 @@ pub fn snapshot_table() -> Vec<ProcInfo> {
             .collect()
     };
     // SAFETY: flags came from cli_save on this stack.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     out
 }
 
 /// Number of live group leaders (the sweeper's scan estimate).
 pub fn count_leaders() -> u64 {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: read-only walk with interrupts masked.
     let n = unsafe {
         let table = &*addr_of_mut!(TABLE);
         table.iter().filter(|p| p.tgid == p.pid && p.state != State::Zombie).count() as u64
     };
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     n
 }
 
@@ -537,7 +509,7 @@ pub fn count_leaders() -> u64 {
 /// itself).  Interrupts masked for the whole walk -- `f` must not enable
 /// them, it writes page tables through the direct map.
 pub fn reclaim_for_each_leader(mut f: impl FnMut(&mut Process)) {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: IRQ-masked single-CPU mutation of the table's entries; no
     // spawn / kill / reap can interleave (they need the CPU we hold).
     unsafe {
@@ -549,7 +521,7 @@ pub fn reclaim_for_each_leader(mut f: impl FnMut(&mut Process)) {
         }
     }
     // SAFETY: flags came from cli_save on this stack.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
 }
 
 /// The OOM killer's pick (mem/reclaim.rs): the live group leader with the
@@ -558,7 +530,7 @@ pub fn reclaim_for_each_leader(mut f: impl FnMut(&mut Process)) {
 /// of whose threads is running would tear down live page tables).
 /// Never a kernel thread.  Returns (pid, rss).
 pub fn oom_victim(exclude_tgid: u64) -> Option<(u64, u64)> {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: read-only walk with interrupts masked.
     let pick = unsafe {
         let table = &*addr_of_mut!(TABLE);
@@ -575,14 +547,14 @@ pub fn oom_victim(exclude_tgid: u64) -> Option<(u64, u64)> {
             .map(|p| (p.pid, p.rss_pages))
     };
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     pick
 }
 
 /// The live pids of process group `pgrp` (phase 3.3.4): what a ^C through
 /// a terminal's foreground claim and a `kill(-pgrp)` reach.
 pub fn group_pids(pgrp: u64) -> Vec<u64> {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: read-only walk with interrupts masked.
     let out = unsafe {
         let table = &*addr_of_mut!(TABLE);
@@ -595,14 +567,14 @@ pub fn group_pids(pgrp: u64) -> Vec<u64> {
             .collect()
     };
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     out
 }
 
 /// Every live pid except `me` and init (the `kill(-1)` ladder: pid 1 is
 /// the session itself, it never takes part in a broadcast).
 pub fn all_pids_but(me: u64) -> Vec<u64> {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: read-only walk with interrupts masked.
     let out = unsafe {
         let table = &*addr_of_mut!(TABLE);
@@ -613,7 +585,7 @@ pub fn all_pids_but(me: u64) -> Vec<u64> {
             .collect()
     };
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     out
 }
 
@@ -642,7 +614,7 @@ fn spawn_common(
     // The tick walks the table to wake sleepers, and the shell calls us with
     // interrupts on: growing the table (which may reallocate) must not be
     // interrupted, so the guard covers the whole spawn.
-    let _g = crate::arch::io::IrqGuard::new();
+    let _g = crate::arch::irq::IrqGuard::new();
     // Process limit (zombies count: they still hold a kernel stack), and the
     // table slot reserved up front so the push below cannot abort the kernel
     // on an exhausted heap.
@@ -664,12 +636,10 @@ fn spawn_common(
     }
     let ktop = kstack as u64 + KSTACK_SIZE as u64;
 
-    // The first switch lands on the trampoline through the saved return
-    // address slot, with rflags = 2 (interrupts masked until ring 3).
-    // SAFETY: the stack was just allocated; writing its top slot is ours.
-    unsafe {
-        *(ktop as *mut u64).wrapping_sub(1) = proc_trampoline as usize as u64;
-    }
+    // The first switch lands on the architecture's trampoline, which calls
+    // `proc_start`, with interrupts masked until ring 3.
+    // SAFETY: the stack was just allocated; planting its first frame is ours.
+    let saved = unsafe { SavedCtx::new_on_stack(ktop) };
 
     let proc = Process {
         pid: 0, // assigned below, under the interrupt guard
@@ -680,7 +650,7 @@ fn spawn_common(
         aspace,
         kstack,
         kstack_top: ktop,
-        saved: SavedCtx { rsp: ktop - 8, ..SavedCtx::ZERO },
+        saved,
         entry: Some(entry),
         start,
         fpu: FpuState::new(),
@@ -824,7 +794,7 @@ pub fn spawn_kernel(name: &'static str, f: fn()) -> Result<u64, &'static str> {
 /// Run `f` on the process with the given pid, if it is in the table.
 /// Interrupts are masked for the walk (the tick shares the table).
 pub fn with_pid_mut<R>(pid: u64, f: impl FnOnce(&mut Process) -> R) -> Option<R> {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: interrupts masked; the callback must not switch away.
     let r = unsafe {
         let table = &mut *addr_of_mut!(TABLE);
@@ -838,7 +808,7 @@ pub fn with_pid_mut<R>(pid: u64, f: impl FnOnce(&mut Process) -> R) -> Option<R>
         r
     };
     // SAFETY: flags came from cli_save on this stack.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     r
 }
 
@@ -855,7 +825,7 @@ pub fn with_pid_mut<R>(pid: u64, f: impl FnOnce(&mut Process) -> R) -> Option<R>
 /// pipe ends -- POSIX); it gets a fresh watchdog budget, a copy of the
 /// parent's x87 / SSE state and empty pending / blocked signal masks.
 /// Returns the child's pid or -ENOMEM.
-pub fn fork_current(frame: &IsrFrame) -> i64 {
+pub fn fork_current(frame: &TrapFrame) -> i64 {
     let Some(cur) = current() else { return -EFAULT };
     if cur.aspace.is_none() {
         return -EFAULT; // a kernel thread cannot fork
@@ -1002,7 +972,7 @@ pub fn wait_status(o: Outcome) -> u16 {
 
 /// Read the outcome of `pid` from the table.
 fn outcome_of(pid: u64) -> Outcome {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: read-only walk with interrupts masked.
     let o = unsafe {
         let table = &*addr_of_mut!(TABLE);
@@ -1016,7 +986,7 @@ fn outcome_of(pid: u64) -> Outcome {
         o
     };
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     o
 }
 
@@ -1172,7 +1142,7 @@ pub fn wait_current(pid_arg: u64, status_ptr: u64, flags: u64, rusage_ptr: u64) 
 
 // ------------------------------------------------------------- rusage
 
-/// One tick is 10 ms (pit::HZ = 100): a tick count becomes the timeval
+/// One tick is 10 ms (tick::HZ = 100): a tick count becomes the timeval
 /// pair rusage reports.
 fn ticks_to_timeval(ticks: u64) -> (u64, u64) {
     (ticks / 100, (ticks % 100) * 10_000)
@@ -1236,60 +1206,10 @@ pub fn sys_getrusage(who: u64, buf: u64) -> i64 {
 
 // ----------------------------------------------------------- context switch
 
-/// The context switch.  Saves the callee-saved registers, RFLAGS and RSP of
-/// the *current* CPU state into `cur`, loads those of `next`, and returns
-/// into `next`'s saved stack.  The `rsp` slots point at a saved return
-/// address (setjmp/longjmp style); for a never-run process it is the
-/// trampoline address planted at spawn time.
-///
-/// rdi = `cur` (saved into), rsi = `next` (restored from).
-///
-/// # Safety
-/// Interrupts must be masked; both contexts must stay valid for the whole
-/// switch (the process table / MAIN own them); `cur` and `next` must differ.
-#[unsafe(naked)]
-pub unsafe extern "C" fn switch_ctx(cur: *mut SavedCtx, next: *const SavedCtx) {
-    naked_asm!(
-        "pushfq",
-        "pop rax",
-        "mov [rdi + 56], rax",   // rflags of the outgoing context
-        "mov [rdi + 8], rbx",
-        "mov [rdi + 16], rbp",
-        "mov [rdi + 24], r12",
-        "mov [rdi + 32], r13",
-        "mov [rdi + 40], r14",
-        "mov [rdi + 48], r15",
-        "mov [rdi], rsp",        // points at the return address of this call
-        "mov rbx, [rsi + 8]",
-        "mov rbp, [rsi + 16]",
-        "mov r12, [rsi + 24]",
-        "mov r13, [rsi + 32]",
-        "mov r14, [rsi + 40]",
-        "mov r15, [rsi + 48]",
-        "push qword ptr [rsi + 56]",
-        "popfq",                 // restored context had IF clear (invariant)
-        "mov rsp, [rsi]",        // onto the incoming stack, at its saved ret addr
-        "ret",
-    );
-}
-
-/// First instruction of a freshly switched-to process: the return address
-/// planted at spawn time.  Runs on the process's own kernel stack with the
-/// callee-saved registers still zero; `CURRENT` and the CPU state (CR3,
-/// RSP0, gs:[0]) were already published by the switcher.
-#[unsafe(naked)]
-unsafe extern "C" fn proc_trampoline() {
-    naked_asm!(
-        "call {start}",
-        "ud2",                   // proc_start never returns
-        start = sym proc_start,
-    );
-}
-
 /// Rust side of the trampoline, running on the fresh kernel stack.
 /// Never returns: a user process dives into ring 3 through `iretq_to_user`,
 /// a kernel thread ends in `exit_current`.
-extern "C" fn proc_start() -> ! {
+pub(crate) extern "C" fn proc_start() -> ! {
     // SAFETY: CURRENT points at us, set by the switcher before the switch.
     let entry = unsafe { (*CURRENT).entry.take() };
     match entry {
@@ -1306,8 +1226,8 @@ extern "C" fn proc_start() -> ! {
             // It was sanitised at fork time; the ring 3 selectors are kept
             // as a belt-and-braces invariant.
             if f.cs & 3 != 3 {
-                f.cs = crate::arch::gdt::USER_CS as u64 + 3;
-                f.ss = crate::arch::gdt::USER_DS as u64 + 3;
+                f.cs = crate::arch::usermode::USER_CS_RPL3;
+                f.ss = crate::arch::usermode::USER_DS_RPL3;
             }
             // SAFETY: the frame holds a full ring 3 context, interrupts
             // masked until iretq turns them back on in ring 3.
@@ -1453,12 +1373,12 @@ pub fn sleep_current_ns(ns: u64) {
         let ns = ns.min(MAX_SLEEP_MS * 1_000_000);
         // Without a fine clock `now_ns` is the tick count and can read up to
         // a tick behind the real time: pad by one so the sleep is never early.
-        let pad = if crate::hw::clock::precise() { 0 } else { crate::hw::pit::TICK_NS };
-        let wake = crate::hw::clock::now_ns() + ns + pad;
+        let pad = if crate::arch::clock::precise() { 0 } else { crate::hw::tick::TICK_NS };
+        let wake = crate::arch::clock::now_ns() + ns + pad;
         (*cur).wake_ns = wake;
         (*cur).state = State::Sleeping;
         // One-shot timer: make sure it fires by then (no-op in periodic mode).
-        crate::hw::apic::arm_at(wake);
+        crate::arch::irq::arm_timer_at(wake);
         match pick_ready((*cur).pid, u8::MAX) {
             Some(next) => {
                 cpu_state_for(next);
@@ -1538,8 +1458,8 @@ fn fire_itimers(now: u64) {
     }
 }
 
-/// Microseconds per scheduler tick (the PIT runs at `pit::HZ`).
-const US_PER_TICK: u64 = 1_000_000 / crate::hw::pit::HZ;
+/// Microseconds per scheduler tick (the PIT runs at `tick::HZ`).
+const US_PER_TICK: u64 = 1_000_000 / crate::hw::tick::HZ;
 
 fn timeval_to_ticks(sec: i64, usec: i64) -> Option<u64> {
     if sec < 0 || !(0..1_000_000).contains(&usec) {
@@ -1563,7 +1483,7 @@ fn ticks_to_tv_bytes(t: u64) -> [u8; 16] {
 /// The itimerval of the running process's ITIMER_REAL: interval, then the
 /// time left until the next expiry.
 fn itimer_value(cur: &Process) -> [u8; 32] {
-    let left = cur.itimer_next.saturating_sub(crate::hw::pit::ticks());
+    let left = cur.itimer_next.saturating_sub(crate::hw::tick::ticks());
     let mut b = [0u8; 32];
     b[..16].copy_from_slice(&ticks_to_tv_bytes(cur.itimer_interval));
     b[16..].copy_from_slice(&ticks_to_tv_bytes(if cur.itimer_next == 0 { 0 } else { left.max(1) }));
@@ -1617,17 +1537,17 @@ pub fn sys_setitimer(which: u64, new_p: u64, old_p: u64) -> i64 {
             return -EFAULT;
         }
     }
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     if value == 0 {
         cur.itimer_next = 0;
         cur.itimer_interval = 0;
     } else {
         // +1: never fire early by a partial tick (itimers count ticks).
-        cur.itimer_next = crate::hw::pit::ticks() + value + 1;
+        cur.itimer_next = crate::hw::tick::ticks() + value + 1;
         cur.itimer_interval = interval;
     }
     // SAFETY: restoring the flags cli_save returned.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     0
 }
 
@@ -1765,7 +1685,7 @@ pub fn exit_current(outcome: Outcome) -> ! {
             // A ring 3-style exit with no process: kernel bug, but do not
             // take the kernel down for user bookkeeping.
             crate::kprintln!("\nkernel: exit with no running process, parking");
-            crate::arch::intr::park();
+            crate::arch::irq::park();
         }
         let pid = (*cur).pid;
         let tgid = (*cur).tgid;
@@ -1798,7 +1718,7 @@ pub fn exit_current(outcome: Outcome) -> ! {
         // Abandon this stack; execution continues in run_until_idle.
         switch_to_main(&mut (*cur).saved);
         // Only reachable if a bug resurrected a zombie: park defensively.
-        crate::arch::intr::park();
+        crate::arch::irq::park();
     }
 }
 
@@ -1906,7 +1826,7 @@ pub fn exit_thread_current() -> ! {
         let cur = CURRENT;
         if cur.is_null() {
             crate::kprintln!("\nkernel: thread_exit with no running process, parking");
-            crate::arch::intr::park();
+            crate::arch::irq::park();
         }
         let pid = (*cur).pid;
         let tgid = (*cur).tgid;
@@ -1946,7 +1866,7 @@ pub fn exit_thread_current() -> ! {
                     zombify_common(&mut *cur, Outcome::Killed);
                 }
                 switch_to_main(&mut (*cur).saved);
-                crate::arch::intr::park();
+                crate::arch::irq::park();
             }
         }
     }
@@ -1976,7 +1896,7 @@ const USER_ADDR_LIMIT: u64 = 0x0000_8000_0000_0000;
 /// group / session and the controlling terminal are copied at clone, not
 /// shared afterwards; signal dispositions are propagated by sigaction, the
 /// pending set and the mask are the thread's own.
-pub fn clone_current(frame: &IsrFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> i64 {
+pub fn clone_current(frame: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> i64 {
     let spec = match crate::user::thread_core::parse_clone(flags) {
         Ok(s) => s,
         Err(e) => return e,
@@ -2136,7 +2056,7 @@ pub fn set_brk(new: u64) {
 pub fn for_siblings(mut f: impl FnMut(&mut Process)) {
     let Some(cur) = current() else { return };
     let (tgid, me) = (cur.tgid, cur.pid);
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: table walk with interrupts masked; the callback only edits
     // the entry it is handed.
     unsafe {
@@ -2147,7 +2067,7 @@ pub fn for_siblings(mut f: impl FnMut(&mut Process)) {
         }
     }
     // SAFETY: flags came from cli_save on this stack.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
 }
 
 /// Flip a *not running* process parked by a bounded wait (a futex, phase
@@ -2164,14 +2084,14 @@ pub fn wake_parked(pid: u64) {
 
 /// True when `pid` names a live (non-zombie) process of the table.
 pub fn has_live(pid: u64) -> bool {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: read-only walk with interrupts masked.
     let found = unsafe {
         let table = &*addr_of_mut!(TABLE);
         table.iter().any(|p| p.pid == pid && p.state != State::Zombie)
     };
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     found
 }
 
@@ -2188,7 +2108,7 @@ pub fn post_signal(pid: u64, sig: u64) -> bool {
 /// handler will see recorded alongside the pending bit.
 pub fn post_signal_from(pid: u64, sig: u64, rec: signal::SigInfoRec) -> bool {
     use crate::user::thread_core::{pick_signal_thread, Candidate};
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: table walk with interrupts masked; state flips only.
     let raised = unsafe {
         let table = &mut *addr_of_mut!(TABLE);
@@ -2229,14 +2149,14 @@ pub fn post_signal_from(pid: u64, sig: u64, rec: signal::SigInfoRec) -> bool {
         raised
     };
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     raised
 }
 
 /// Set the pending bit of `sig` in the ONE thread `tid` when it has a
 /// handler (tgkill, phase 4.2).  True when the bit was raised.
 pub fn post_signal_thread(tid: u64, sig: u64, rec: signal::SigInfoRec) -> bool {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: table walk with interrupts masked; state flips only.
     let raised = unsafe {
         let mut raised = false;
@@ -2256,7 +2176,7 @@ pub fn post_signal_thread(tid: u64, sig: u64, rec: signal::SigInfoRec) -> bool {
         raised
     };
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     raised
 }
 
@@ -2264,7 +2184,7 @@ pub fn post_signal_thread(tid: u64, sig: u64, rec: signal::SigInfoRec) -> bool {
 /// default action, the wait-deadlock guard).  Returns false when there is
 /// no such live process.
 pub fn signal_target(pid: u64, sig: u64) -> bool {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: the target cannot be CURRENT (single CPU, we are running);
     // the table walk and the zombify run with interrupts masked.
     let found = unsafe {
@@ -2288,7 +2208,7 @@ pub fn signal_target(pid: u64, sig: u64) -> bool {
         found
     };
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     found
 }
 
@@ -2327,7 +2247,7 @@ fn reap() {
 /// until the caller reaps them (`drain_and_reap`, right after reading the
 /// outcomes) -- so `ps` and the `user` command can still report them.
 pub fn run_until_idle() {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: main context; every switch below runs with interrupts masked
     // and preserves the IF=0 invariant on both sides.
     unsafe {
@@ -2349,7 +2269,7 @@ pub fn run_until_idle() {
                 None => {
                     if table.iter().any(|p| p.state == State::Sleeping) {
                         // Only sleepers left: let the tick wake one up.
-                        crate::arch::intr::idle_wait();
+                        crate::arch::irq::idle_wait();
                     } else if table.iter().any(|p| p.state == State::Waiting) {
                         // Waiters whose children can never die for them
                         // (their children all wait too: a wait cycle).
@@ -2380,7 +2300,7 @@ pub fn run_until_idle() {
         usermode::set_kstack_top(0);
     }
     // SAFETY: flags came from cli_save on this stack.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
 }
 
 // ---------------------------------------------------------- kernel callbacks
@@ -2388,16 +2308,16 @@ pub fn run_until_idle() {
 /// Called by intr.rs for every exception raised in ring 3: end the process
 /// (containment -- the kernel never panics because of user code).  The
 /// caller filters NMI (vector 2) out before calling.  Never returns.
-pub fn on_user_exception(frame: &mut IsrFrame) -> ! {
+pub fn on_user_exception(frame: &mut TrapFrame) -> ! {
     exit_current(Outcome::Fault {
         vector: frame.vector,
         err: frame.errcode,
         rip: frame.rip,
-        cr2: crate::arch::regs::read_cr2(),
+        cr2: crate::arch::mmu::fault_addr(),
     });
 }
 
-/// Called from the tick handler (pit::on_tick), `from_user` = the tick
+/// Called from the tick handler (tick::on_tick), `from_user` = the tick
 /// interrupted ring 3.  The tick EOI is already sent and interrupts are
 /// masked in the handler, so switching away from the interrupt frame is safe
 /// (the trap frame stays on the process's kernel stack; a dying process's
@@ -2413,8 +2333,8 @@ pub fn on_tick(from_user: bool) {
     // SAFETY: handler context with IF=0; `CURRENT` and the table are only
     // changed with interrupts masked.
     unsafe {
-        wake_due(crate::hw::clock::now_ns());
-        fire_itimers(crate::hw::pit::ticks());
+        wake_due(crate::arch::clock::now_ns());
+        fire_itimers(crate::hw::tick::ticks());
 
         let cur = CURRENT;
         if cur.is_null() {
@@ -2506,7 +2426,7 @@ pub fn on_wake(from_user: bool) {
 /// `kill <pid>`: terminate a process from the shell (main context).  The
 /// process cannot be running: the queue is drained while the shell runs.
 pub fn kill(pid: u64) -> bool {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: main context, no process on the CPU, interrupts masked.
     let found = unsafe {
         let table = &mut *addr_of_mut!(TABLE);
@@ -2524,7 +2444,7 @@ pub fn kill(pid: u64) -> bool {
         found
     };
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     found
 }
 
@@ -2532,18 +2452,18 @@ pub fn kill(pid: u64) -> bool {
 /// scenarios, so the page-leak accounting sees a clean state).
 pub fn drain_and_reap() {
     run_until_idle();
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: main context, no process on the CPU.
     reap();
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
 }
 
 /// True when process group `pgrp` has at least one live member whose
 /// session is `sid` (the setpgid join rule: an existing group may only be
 /// joined from inside its own session, phase 3.3.4).
 pub fn group_exists_in_session(pgrp: u64, sid: u64) -> bool {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: read-only walk with interrupts masked.
     let found = unsafe {
         let table = &*addr_of_mut!(TABLE);
@@ -2552,7 +2472,7 @@ pub fn group_exists_in_session(pgrp: u64, sid: u64) -> bool {
         })
     };
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     found
 }
 
@@ -2560,7 +2480,7 @@ pub fn group_exists_in_session(pgrp: u64, sid: u64) -> bool {
 /// terminal belongs to the whole session, every member resolves
 /// /dev/tty through it, phase 3.3.4).
 pub fn session_pids(sid: u64) -> Vec<u64> {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: read-only walk with interrupts masked.
     let out = unsafe {
         let table = &*addr_of_mut!(TABLE);
@@ -2571,6 +2491,6 @@ pub fn session_pids(sid: u64) -> Vec<u64> {
             .collect()
     };
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     out
 }

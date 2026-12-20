@@ -78,7 +78,7 @@ static NET: SpinLock<NetState> = SpinLock::new(NetState {
 });
 
 fn now_ms() -> u64 {
-    crate::hw::clock::now_ns() / 1_000_000
+    crate::arch::clock::now_ns() / 1_000_000
 }
 
 // ------------------------------------------------------------------- config
@@ -616,14 +616,14 @@ pub fn ping(dst: Ip4, id: u16, seq: u16, payload: &[u8], timeout_ms: u64) -> Res
     }
     let sock = icmp_new();
     let msg = build_icmp_echo(ICMP_ECHO_REQUEST, id, seq, payload);
-    let sent_at = crate::hw::clock::now_ns();
+    let sent_at = crate::arch::clock::now_ns();
     let _ = icmp_send(sock, dst, &msg);
     let mut rtt = None;
     hal::wait_event(timeout_ms, || {
         pump();
         while let Some((from, m)) = icmp_recv(sock) {
             if from == dst && m.len() >= 8 && u16::from_be_bytes([m[6], m[7]]) == seq {
-                rtt = Some((crate::hw::clock::now_ns() - sent_at) / 1_000);
+                rtt = Some((crate::arch::clock::now_ns() - sent_at) / 1_000);
                 return true;
             }
         }

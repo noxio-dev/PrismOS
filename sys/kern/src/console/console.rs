@@ -10,8 +10,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::boot::{BootInfo, FLAG_FB, FLAG_VGATEXT};
 use crate::console::ansi::{self, Action, Out};
 use crate::console::fb::FbConsole;
-use crate::hw::serial;
-use crate::console::vga::Vga;
+use crate::arch::serial;
+use crate::arch::vga::Vga;
 
 struct Console {
     vga: Option<Vga>,
@@ -99,7 +99,7 @@ pub fn _print(args: fmt::Arguments) {
     // this cpu (IrqGuard) and across cpus (the spin lock).  No deadlock is
     // possible: nothing takes PRINT_LOCK twice on the same cpu, and no
     // interrupt handler prints while the holder is in IRQ context.
-    let _guard = crate::arch::io::IrqGuard::new();
+    let _guard = crate::arch::irq::IrqGuard::new();
     let _cross = PRINT_LOCK.lock();
     // Format once into a stack buffer so the kernel log ring (dmesg) can
     // record the exact same text; no allocation, safe before heap init.
@@ -147,7 +147,7 @@ fn serial_tee(ch: char) {
 fn screen_char(ch: char) {
     // Keep IRQ-context prints from interleaving, like _print does; the
     // flush below needs the same single-flight discipline.
-    let _guard = crate::arch::io::IrqGuard::new();
+    let _guard = crate::arch::irq::IrqGuard::new();
     let _cross = PRINT_LOCK.lock();
     // SAFETY: single CPU; the guard serializes output paths.
     let c = unsafe { &mut *addr_of_mut!(CONSOLE) };
@@ -162,7 +162,7 @@ fn screen_char(ch: char) {
 
 /// Carry out one finished escape action on every active screen.
 fn apply(a: Action) {
-    let _guard = crate::arch::io::IrqGuard::new();
+    let _guard = crate::arch::irq::IrqGuard::new();
     let _cross = PRINT_LOCK.lock();
     // SAFETY: single CPU; the guard serializes output paths.
     let c = unsafe { &mut *addr_of_mut!(CONSOLE) };
@@ -481,7 +481,7 @@ pub fn clear() {
 /// Put the text cursor back at the top-left corner without erasing the
 /// screen (redraw a fixed-size text screen in place, without flicker).
 pub fn home() {
-    let _guard = crate::arch::io::IrqGuard::new();
+    let _guard = crate::arch::irq::IrqGuard::new();
     // SAFETY: single CPU, guarded against IRQ-context prints.
     let c = unsafe { &mut *addr_of_mut!(CONSOLE) };
     if let Some(v) = c.vga.as_mut() {
@@ -502,7 +502,7 @@ pub fn is_buffered() -> bool {
 
 /// Redraw the text console in full -- the screen comes back from DRM.
 pub fn repaint() {
-    let _guard = crate::arch::io::IrqGuard::new();
+    let _guard = crate::arch::irq::IrqGuard::new();
     // SAFETY: single CPU, guarded against IRQ-context prints.
     let c = unsafe { &mut *addr_of_mut!(CONSOLE) };
     if let Some(f) = c.fb.as_mut() {
@@ -515,7 +515,7 @@ pub fn repaint() {
 /// when the back buffer is active (false: no framebuffer, or no memory --
 /// drawing then keeps going straight to the screen).
 pub fn enable_backbuffer() -> bool {
-    let _guard = crate::arch::io::IrqGuard::new();
+    let _guard = crate::arch::irq::IrqGuard::new();
     // SAFETY: single CPU, guarded against IRQ-context prints.
     let c = unsafe { &mut *addr_of_mut!(CONSOLE) };
     match c.fb.as_mut() {
@@ -530,7 +530,7 @@ pub fn enable_backbuffer() -> bool {
 /// Interrupts stay masked while `f` runs (one frame: well under one 10 ms
 /// timer tick), and `f` must not print: the console is borrowed.
 pub fn with_surface<R>(f: impl FnOnce(&mut crate::console::gfx::Surface) -> R) -> Option<R> {
-    let _guard = crate::arch::io::IrqGuard::new();
+    let _guard = crate::arch::irq::IrqGuard::new();
     // SAFETY: single CPU with IRQs masked, so no print can interleave.
     let c = unsafe { &mut *addr_of_mut!(CONSOLE) };
     let fbc = c.fb.as_mut()?;
@@ -543,7 +543,7 @@ pub fn with_surface<R>(f: impl FnOnce(&mut crate::console::gfx::Surface) -> R) -
 /// off the screen until `splash_end`.  Needs a framebuffer: returns false
 /// (and changes nothing) on a VGA text boot.
 pub fn splash_begin() -> bool {
-    let _guard = crate::arch::io::IrqGuard::new();
+    let _guard = crate::arch::irq::IrqGuard::new();
     // SAFETY: single CPU with IRQs masked, so no print can interleave.
     let c = unsafe { &mut *addr_of_mut!(CONSOLE) };
     let Some(f) = c.fb.as_mut() else { return false };
@@ -578,12 +578,12 @@ pub fn splash_progress(pct: u32) {
     if !SPLASH.load(Ordering::Relaxed) {
         return;
     }
-    let _guard = crate::arch::io::IrqGuard::new();
+    let _guard = crate::arch::irq::IrqGuard::new();
     // SAFETY: single CPU with IRQs masked, so no print can interleave.
     let c = unsafe { &mut *addr_of_mut!(CONSOLE) };
     SPLASH_PCT.store(pct, Ordering::Relaxed);
     if let Some(f) = c.fb.as_mut() {
-        let frame = (crate::hw::pit::ticks() / 3) as u32;
+        let frame = (crate::hw::tick::ticks() / 3) as u32;
         crate::console::splash::tick(f.surface(), pct, frame);
         f.surface().present();
     }
@@ -597,8 +597,8 @@ pub fn splash_tick() {
     if !SPLASH.load(Ordering::Relaxed) {
         return;
     }
-    let t = crate::hw::pit::ticks();
-    if t % 3 != 0 || crate::hw::smp::current_cpu() != 0 {
+    let t = crate::hw::tick::ticks();
+    if t % 3 != 0 || crate::arch::smp::current_cpu() != 0 {
         return;
     }
     // SAFETY: timer IRQ on the boot CPU with IRQs masked.  Every other console

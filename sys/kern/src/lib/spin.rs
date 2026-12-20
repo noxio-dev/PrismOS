@@ -30,15 +30,16 @@ impl<T> SpinLock<T> {
         SpinLock { locked: AtomicBool::new(false), data: UnsafeCell::new(v) }
     }
 
-    /// Acquire, spinning with `pause` between attempts.
+    /// Acquire, spinning with the CPU's spin-wait hint between attempts.
     pub fn lock(&self) -> Guard<'_, T> {
         while self
             .locked
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
-            // SAFETY: privileged instruction, safe in ring 0.
-            unsafe { core::arch::asm!("pause", options(nomem, nostack, preserves_flags)) };
+            // `pause` on x86, `yield` on arm64: whatever the target's
+            // spin-wait hint is.
+            core::hint::spin_loop();
         }
         Guard { lock: self }
     }

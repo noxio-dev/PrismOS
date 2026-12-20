@@ -174,35 +174,27 @@ fn pwr(port: u8, off: u64, v: u32) {
 /// Poll `cond` for up to `ms` milliseconds (tick based) and a hard spin cap,
 /// so a machine with interrupts off cannot hang here.
 fn wait(ms: u64, mut cond: impl FnMut() -> bool) -> bool {
-    let start = crate::hw::pit::uptime_ms();
+    let start = crate::hw::tick::uptime_ms();
     let mut spins = 0u64;
     loop {
         if cond() {
             return true;
         }
         spins += 1;
-        if crate::hw::pit::uptime_ms().wrapping_sub(start) > ms || spins > 50_000_000 {
+        if crate::hw::tick::uptime_ms().wrapping_sub(start) > ms || spins > 50_000_000 {
             return false;
         }
         core::hint::spin_loop();
     }
 }
 
-/// Are interrupts enabled in RFLAGS right now?
-fn interrupts_on() -> bool {
-    let flags: u64;
-    // SAFETY: reading RFLAGS is side-effect free.
-    unsafe { core::arch::asm!("pushfq; pop {}", out(reg) flags, options(nomem)) };
-    flags & 0x200 != 0
-}
-
 /// Wait for slot `mask` of disk `d` to complete.  With interrupts on this
-/// is truly interrupt-driven (`sti; hlt` sleeps until the MSI lands);
+/// is truly interrupt-driven (`irq::wait` sleeps until the MSI lands);
 /// otherwise (IF=0 context, or after a time-out) it falls back to polling.
 fn wait_slots(d: usize, mask: u32, ms: u64) -> Result<(), BlkError> {
     let Some(disk) = st().disks[d].as_ref() else { return Err(BlkError::Io) };
     let port = disk.port;
-    let deadline = crate::hw::pit::uptime_ms() + ms;
+    let deadline = crate::hw::tick::uptime_ms() + ms;
     loop {
         // Harvest from the hardware directly: a finished command has both
         // its PxSACT (NCQ) and PxCI bits cleared.  This doubles as the
@@ -220,17 +212,18 @@ fn wait_slots(d: usize, mask: u32, ms: u64) -> Result<(), BlkError> {
         if done & mask == mask {
             return Ok(());
         }
-        if crate::hw::pit::uptime_ms() >= deadline {
+        if crate::hw::tick::uptime_ms() >= deadline {
             return Err(BlkError::Timeout);
         }
-        if interrupts_on() {
+        if crate::arch::irq::enabled() {
             // Truly interrupt-driven: sleep until the MSI (or the tick)
-            // lands.  SAFETY: deliberate sti;hlt -- no trailing cli: the
-            // interrupt handler's iretq brings IF back set, so we return
-            // to the loop (and eventually to the caller) with interrupts
-            // in the state we found them.  Leaking IF=0 here froze the
-            // shell after the first disk access (hlt with interrupts off).
-            unsafe { core::arch::asm!("sti", "hlt", options(nomem, nostack)) };
+            // lands.  `wait` is enable+sleep with no trailing disable: the
+            // interrupt handler's return brings the enabled state back, so
+            // we return to the loop (and eventually to the caller) with
+            // interrupts in the state we found them.  Leaking "masked"
+            // here froze the shell after the first disk access (sleeping
+            // with interrupts off).
+            crate::arch::irq::wait();
         } else {
             core::hint::spin_loop();
         }
@@ -453,8 +446,8 @@ fn setup_msi(dev: &pci::PciDev) -> bool {
             // data @8 or @0xC.
             let ctrl = pci::cfg_read16(dev.bus, dev.dev, dev.func, (cap + 2) as u8);
             let is64 = ctrl & (1 << 7) != 0;
-            let addr: u32 = 0xFEE0_0000 | ((crate::hw::apic::lapic_id() as u32) << 12);
-            let data: u32 = 0x31; // vector, edge, fixed delivery
+            // vector 0x31, edge, fixed delivery, to the boot CPU
+            let (addr, data) = crate::arch::irq::msi_message(0x31);
             pci::cfg_write32(dev.bus, dev.dev, dev.func, cap as u8, addr);
             if is64 {
                 pci::cfg_write32(dev.bus, dev.dev, dev.func, (cap + 8) as u8, 0);

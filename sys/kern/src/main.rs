@@ -46,12 +46,12 @@ mod user;
 use arch::{cpu, gdt, idt, intr, vm};
 use boot::BootInfo;
 use fs::fsys;
-use hw::{acpi, ahci, apic, blk, clock, disk, hpet, kbd, nvme, pci, pic, pit, serial, smp, xhci};
+use arch::{acpi, apic, clock, hpet, pic, pit, serial, smp};
+use hw::{ahci, blk, disk, kbd, nvme, pci, xhci};
 use mem::{heap, pmm, vmm};
 use user::process;
 use user::tty;
 
-use core::arch::asm;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -81,14 +81,14 @@ macro_rules! vprintln {
 #[link_section = ".text._start"]
 pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     // The loader enters with interrupts masked; make it explicit.
-    intr::cli();
+    arch::irq::disable();
 
     // SAFETY: the pointer comes straight from the loader.
     let bi = unsafe { BootInfo::from_ptr(boot_info) };
     console::init(bi);
     // Kernel log ring (dmesg): timestamps come from the tick once the PIT
     // is up; before that they read as 0.
-    crate::lib::klog::init(pit::uptime_ms);
+    crate::lib::klog::init(hw::tick::uptime_ms);
 
     // `-v` anywhere in the loader's command line turns the boot log on.
     let verbose = bi.map_or(false, |b| b.cmdline().split_whitespace().any(|o| o == "-v"));
@@ -169,7 +169,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     pic::init();
     vprintln!("Remapping PIC: 8259 to 0x20..0x2f, all lines masked.");
     pit::init();
-    vprintln!("Programming PIT: channel 0 at {} Hz.", pit::HZ);
+    vprintln!("Programming PIT: channel 0 at {} Hz.", hw::tick::HZ);
 
     // --- Device IRQs (registered now, unmasked at the end) ------------------
     serial::init();
@@ -193,7 +193,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         }
         // Boot splash: animate the loading bar (no-op once the splash is off).
         console::splash_tick();
-        pit::on_tick(f.cs & 3 == 3)
+        hw::tick::on_tick(f.cs & 3 == 3)
     });
     intr::register_irq(pic::IRQ_KBD, |_f| kbd::on_irq());
     intr::register_irq(pic::IRQ_MOUSE, |_f| kbd::on_irq12());
@@ -202,7 +202,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     // --- Memory management ----------------------------------------------------
     let Some(bi) = bi else {
         kprintln!("fatal: cannot set up memory management without boot info");
-        intr::park()
+        arch::irq::park()
     };
     let ps = pmm::init(bi);
     vprintln!(
@@ -301,7 +301,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
             apic::lapic_id(),
             apic::lapic_phys(),
             if apic::is_x2apic() { "x2APIC" } else { "xAPIC" },
-            pit::HZ,
+            hw::tick::HZ,
             apic::timer_per_ms(),
             apic::calibration_source()
         );
@@ -349,10 +349,10 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         if !ks.acked {
             kprintln!("  WARNING: keyboard did not ACK -- it may stay silent");
         }
-        irq_unmask(pic::IRQ_KBD);
+        arch::irq::unmask_legacy(pic::IRQ_KBD);
         if kbd::mouse_present() {
             vprintln!("Starting PS/2 mouse: irq{}, evdev /dev/input/event1.", pic::IRQ_MOUSE);
-            irq_unmask(pic::IRQ_MOUSE);
+            arch::irq::unmask_legacy(pic::IRQ_MOUSE);
             kbd::on_irq(); // a byte may already be waiting in the output buffer
         }
     } else {
@@ -362,7 +362,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
 
     console::splash_progress(80);
     // --- Lift off --------------------------------------------------------------
-    intr::sti();
+    arch::irq::enable();
     vprintln!("Enabling interrupts.");
 
     // --- SMP (phase 1.5) --------------------------------------------------------
@@ -553,7 +553,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     // Defense in depth: the disk paths may only ever sleep with interrupts
     // on, but a leaked IF=0 here would freeze the shell on its first idle
     // hlt -- re-enable them unconditionally before handing over.
-    intr::sti();
+    arch::irq::enable();
 
     shell::set_boot_info(Some(bi));
     shell::run()
@@ -572,7 +572,7 @@ fn spawn_init(path: &str) -> Result<u64, &'static str> {
         concat!("PRISMOS=", env!("CARGO_PKG_VERSION")),
     ];
     let mut extra: Vec<&str> = Vec::new();
-    if crate::hw::serial::present() {
+    if crate::arch::serial::present() {
         // The serial UART is there (phase 3.3.5): init reads this and
         // puts a getty on /dev/ttyS0 -- a second session, the one the
         // headless machines and the boot tests talk to.
@@ -597,20 +597,10 @@ fn spawn_init(path: &str) -> Result<u64, &'static str> {
     Ok(pid)
 }
 
-/// Unmask an ISA IRQ on whichever controller is in charge.
-fn irq_unmask(irq: u8) {
-    if apic::enabled() {
-        apic::unmask(irq);
-    } else {
-        pic::unmask(irq);
-    }
-}
 
 pub(crate) fn halt() -> ! {
-    loop {
-        // SAFETY: nothing left to run, sleep forever.
-        unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
-    }
+    // Nothing left to run: sleep forever.
+    arch::irq::halt_forever()
 }
 
 /// Hostname for the "Setting hostname:" line and the rescue banner; the
@@ -628,7 +618,7 @@ fn yn(b: bool) -> &'static str {
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    intr::cli();
+    arch::irq::disable();
     // A panic raised while printing would otherwise deadlock on PRINT_LOCK.
     // SAFETY: the panic handler never returns to the interrupted code.
     unsafe { crate::console::break_print_lock() };
@@ -644,32 +634,7 @@ fn panic(info: &PanicInfo) -> ! {
 // toolchain configurations only, so define them here (strong symbols win).
 // ---------------------------------------------------------------------------
 
-#[no_mangle]
-pub unsafe extern "C" fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
-    asm!("rep movsb", inout("rcx") n => _, inout("rdi") dst => _, inout("rsi") src => _,
-         options(nostack, preserves_flags));
-    dst
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
-    if (dst as usize) <= (src as usize) || (dst as usize) >= (src as usize) + n {
-        return memcpy(dst, src, n);
-    }
-    asm!("std", "rep movsb", "cld",
-         inout("rcx") n => _,
-         inout("rdi") dst.add(n).wrapping_sub(1) => _,
-         inout("rsi") src.add(n).wrapping_sub(1) => _,
-         options(nostack));
-    dst
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn memset(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
-    asm!("rep stosb", inout("rcx") n => _, inout("rdi") dst => _, in("al") c as u8,
-         options(nostack, preserves_flags));
-    dst
-}
+// memcpy / memmove / memset: the architecture's (arch/<arch>/string.rs).
 
 #[no_mangle]
 pub unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {

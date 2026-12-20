@@ -54,11 +54,11 @@ impl Aio {
 static mut REG: Vec<Weak<FileDesc>> = Vec::new();
 
 fn with_reg<R>(f: impl FnOnce(&mut Vec<Weak<FileDesc>>) -> R) -> R {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: single CPU, interrupts masked while the list is touched.
     let r = unsafe { f(&mut *addr_of_mut!(REG)) };
     // SAFETY: restores what cli_save returned.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     r
 }
 

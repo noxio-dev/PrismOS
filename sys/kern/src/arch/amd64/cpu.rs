@@ -199,3 +199,18 @@ impl Cpu {
         from_utf8(&buf[..n]).unwrap_or("")
     }
 }
+/// The ELF auxv `AT_HWCAP` word: on x86 the CPUID.1:EDX feature bits.
+pub fn hwcap() -> u64 {
+    cpuid(1, 0).edx as u64
+}
+
+/// The current frame pointer (RBP; the kernel is built with
+/// `-C force-frame-pointers=yes`).  The chain it starts is
+/// `[fp] = caller's fp`, `[fp + 8] = return address`.
+#[inline(always)]
+pub fn frame_pointer() -> u64 {
+    let fp: u64;
+    // SAFETY: reading the current RBP is side-effect free.
+    unsafe { core::arch::asm!("mov {}, rbp", out(reg) fp, options(nomem, nostack, preserves_flags)) };
+    fp
+}

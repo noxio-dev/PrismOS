@@ -31,7 +31,7 @@ thread_local! {
 const UBASE: u64 = 0x1000_0000;
 
 mod arch {
-    pub mod io {
+    pub mod irq {
         pub struct IrqGuard;
         impl IrqGuard {
             pub fn new() -> IrqGuard {
@@ -42,7 +42,7 @@ mod arch {
 }
 
 mod hw {
-    pub mod pit {
+    pub mod tick {
         pub fn uptime_ms() -> u64 {
             super::super::CLOCK_MS.with(|c| c.get())
         }

@@ -16,7 +16,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::hw::acpi;
+use crate::arch::acpi;
 
 const REG_CAP: u64 = 0x00;
 const REG_CFG: u64 = 0x10;

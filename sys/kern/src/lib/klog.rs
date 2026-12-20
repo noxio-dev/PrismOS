@@ -107,7 +107,7 @@ fn push(level: Level, msg: &str) {
     let bytes = msg.as_bytes();
     let take = bytes.len().min(MAX_MSG);
     let total = HDR + take;
-    let _g = crate::arch::io::IrqGuard::new();
+    let _g = crate::arch::irq::IrqGuard::new();
     let r = ring();
     let mut w = W.load(Ordering::Relaxed);
 
@@ -203,7 +203,7 @@ fn walk(r: &[u8; CAP], from: usize, to: usize, min_level: Level, out: &mut Vec<R
 /// Walk the live region, oldest record first; `min_level` filters.
 pub fn read(min_level: Level) -> Vec<Record> {
     let mut out = Vec::new();
-    let _g = crate::arch::io::IrqGuard::new();
+    let _g = crate::arch::irq::IrqGuard::new();
     let r = ring();
     let w = W.load(Ordering::Acquire);
     if WRAPPED.load(Ordering::Acquire) {

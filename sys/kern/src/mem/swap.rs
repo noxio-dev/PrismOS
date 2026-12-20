@@ -25,7 +25,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::arch::io::IrqGuard;
+use crate::arch::irq::IrqGuard;
 use crate::hw::blk::{read_gpt, BlockDev, GptEntry, Partition, SECTOR};
 
 /// GPT type GUID of the swap partition (uuid5(prismos.noxio.dev, "swap"),

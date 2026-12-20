@@ -742,15 +742,13 @@ pub fn sys_arch_prctl(code: u64, addr: u64) -> i64 {
             }
             if code == ARCH_SET_FS {
                 cur.fs_base = addr;
-                // SAFETY: scalar MSR write from the running process's own
-                // syscall context.
-                unsafe { crate::arch::io::wrmsr(usermode::MSR_FS_BASE, addr) };
+                // Live at once: the caller is the running process.
+                usermode::set_fs_base(addr);
             } else {
                 cur.gs_base = addr;
-                // While we run, the user GS base lives in the shadow half of
-                // the swapgs pair (usermode.rs owns the convention).
-                // SAFETY: as above.
-                unsafe { crate::arch::io::wrmsr(usermode::MSR_KERNEL_GS_BASE, addr) };
+                // The architecture decides where the user GS base lives while
+                // the kernel runs (x86: the swapgs shadow slot).
+                usermode::set_user_gs_base(addr);
             }
             0
         }
@@ -855,25 +853,25 @@ static RTC_READ: AtomicBool = AtomicBool::new(false);
 pub(crate) fn realtime_ns() -> u64 {
     if !RTC_READ.load(Ordering::Acquire) {
         // The CMOS reads must not be stretched by a tick storm: mask them.
-        let flags = crate::arch::io::cli_save();
-        if let Some(dt) = crate::hw::rtc::read() {
+        let flags = crate::arch::irq::save_disable();
+        if let Some(dt) = crate::arch::rtc::read() {
             // Anchor on the moment of the read, not on boot: realtime
             // before 3.5.1 was the RTC plus the uptime *at that point of
             // the first call*, i.e. ahead by however long the first caller
             // took to show up.
             let unix_ns = unix_ms(&dt) * 1_000_000;
-            RTC_ZERO_NS.store(unix_ns.saturating_sub(crate::hw::clock::now_ns()), Ordering::Relaxed);
+            RTC_ZERO_NS.store(unix_ns.saturating_sub(crate::arch::clock::now_ns()), Ordering::Relaxed);
         }
         RTC_READ.store(true, Ordering::Release);
         // SAFETY: flags came from cli_save on this stack.
-        unsafe { crate::arch::io::restore_flags(flags) };
+        unsafe { crate::arch::irq::restore(flags) };
     }
-    RTC_ZERO_NS.load(Ordering::Relaxed) + crate::hw::clock::now_ns()
+    RTC_ZERO_NS.load(Ordering::Relaxed) + crate::arch::clock::now_ns()
 }
 
 /// A DateTime in unix milliseconds (days_from_civil, Howard Hinnant's
 /// civil-from-days algorithm run backwards).
-fn unix_ms(dt: &crate::hw::rtc::DateTime) -> u64 {
+fn unix_ms(dt: &crate::arch::rtc::DateTime) -> u64 {
     let (y, m, d) = (dt.year as i64, dt.month as i64, dt.day as i64);
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -898,12 +896,12 @@ fn unix_ms(dt: &crate::hw::rtc::DateTime) -> u64 {
 pub fn sys_clock_gettime(clk: u64, ts: u64) -> i64 {
     let ns = match clk {
         0 | 5 => realtime_ns(),                         // REALTIME, REALTIME_COARSE
-        1 | 4 | 6 | 7 => crate::hw::clock::now_ns(),    // MONOTONIC & friends
+        1 | 4 | 6 | 7 => crate::arch::clock::now_ns(),    // MONOTONIC & friends
         2 | 3 => {
             // PROCESS / THREAD CPUTIME: the charged ticks (100 Hz -> 10 ms;
             // single-threaded, so the two are the same number).
             let Some(cur) = process::current() else { return -EFAULT };
-            cur.used * crate::hw::pit::TICK_NS
+            cur.used * crate::hw::tick::TICK_NS
         }
         _ => return -EINVAL,
     };
@@ -1390,9 +1388,9 @@ pub fn sys_nanosleep(req_p: u64, rem_p: u64) -> i64 {
         process::yield_current();
         return if write_rem(0) { 0 } else { -EFAULT };
     }
-    let deadline = crate::hw::clock::now_ns().saturating_add(ns);
+    let deadline = crate::arch::clock::now_ns().saturating_add(ns);
     loop {
-        let now = crate::hw::clock::now_ns();
+        let now = crate::arch::clock::now_ns();
         if now >= deadline {
             break;
         }
@@ -1437,9 +1435,8 @@ pub fn sys_sync() -> i64 {
 
 /// `reboot(cmd)` (syscall 57): flush every file system, then restart or
 /// power the machine off.  The commands are the Linux ones; anything else
-/// is -EINVAL.  The exit routes are the classic ISA ones: the 0x604 and
-/// 0xB004 words the emulators watch, then the CF9 reset register -- one of
-/// them takes on every machine this kernel has booted on.
+/// is -EINVAL.  How the machine actually restarts or powers off is the
+/// port's (arch/<arch>/power.rs).
 pub fn sys_reboot(cmd: u64) -> i64 {
     const LINUX_REBOOT_CMD_RESTART: u64 = 0x0123_4567;
     const LINUX_REBOOT_CMD_POWER_OFF: u64 = 0x4321_FEDC;
@@ -1450,36 +1447,22 @@ pub fn sys_reboot(cmd: u64) -> i64 {
             if cmd == LINUX_REBOOT_CMD_POWER_OFF {
                 power_off()
             } else {
-                // SAFETY: raw port writes, the last thing this kernel does.
-                unsafe {
-                    crate::arch::io::outw(0x604, 0x2000); // QEMU (the newer PIIX4 datum)
-                    crate::arch::io::outw(0xB004, 0x2000); // Bochs / older QEMU
-                    crate::arch::io::outb(0xCF9, 0x0E); // the CF9 reset register
-                }
-                // Nothing answered: spin with interrupts off.
-                crate::arch::intr::park()
+                // The chipset / emulator reset routes; spins with
+                // interrupts off if nothing answers.
+                crate::arch::power::restart_chipset()
             }
         }
         LINUX_REBOOT_CMD_HALT => {
             crate::fs::fsys::sync_all();
-            crate::arch::intr::park()
+            crate::arch::irq::park()
         }
         _ => -EINVAL,
     }
 }
 
-/// The power-off attempt list, the same every hobby kernel walks: the
-/// QEMU / Bochs words, then the ACPI PM1a control register -- the port is
-/// discovered by the same person who writes this README, and until then
-/// the words are what works on the machines that matter.
+/// Power the machine off (the port knows how: arch/<arch>/power.rs).
 fn power_off() -> ! {
-    // SAFETY: raw port writes, the last thing this kernel does.
-    unsafe {
-        crate::arch::io::outw(0x604, 0x2000);
-        crate::arch::io::outw(0xB004, 0x2000);
-        crate::arch::io::outw(0x4004, 0x3400);
-    }
-    crate::arch::intr::park()
+    crate::arch::power::power_off()
 }
 
 // --------------------------------------------------- sessions (phase 3.3.4)

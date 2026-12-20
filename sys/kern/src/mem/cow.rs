@@ -31,7 +31,7 @@
 
 use core::ptr::addr_of_mut;
 
-use crate::arch::io::IrqGuard;
+use crate::arch::irq::IrqGuard;
 
 const PAGE: u64 = 4096;
 

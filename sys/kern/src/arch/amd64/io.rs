@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 noxio-dev
 //
-// Port I/O primitives shared by the legacy device drivers (PS/2, 8042, 8259,
-// PIT, RTC, 16550 UART), plus the model-specific register accessors.
+// x86 port I/O primitives shared by the legacy device drivers (PS/2, 8042,
+// 8259, PIT, RTC, 16550 UART, PCI configuration mechanism #1), plus the
+// model-specific register accessors.  x86 only: other architectures have no
+// I/O port space and no MSRs.  (Interrupt masking is in irq.rs.)
 
 use core::arch::asm;
 
@@ -55,64 +57,7 @@ pub fn io_wait() {
     unsafe { outb(0x80, 0) };
 }
 
-// ------------------------------------------------------------- interrupts
-
-/// Read the interrupt flag (IF) from RFLAGS.
-#[inline]
-#[allow(dead_code)]
-pub fn interrupts_enabled() -> bool {
-    let flags: u64;
-    // SAFETY: plain flag register read.
-    unsafe { asm!("pushfq\npop {}", out(reg) flags) };
-    flags & 0x200 != 0
-}
-
-/// Disable interrupts; returns the previous RFLAGS so it can be restored.
-/// NOTE: no `preserves_flags` here -- `cli` modifies RFLAGS by design.
-#[inline]
-pub fn cli_save() -> u64 {
-    let flags: u64;
-    // SAFETY: standard cli with the old RFLAGS captured first.
-    unsafe { asm!("pushfq\npop {}\ncli", out(reg) flags) };
-    flags
-}
-
-/// Restore RFLAGS (and with it the interrupt state) saved by `cli_save`.
-#[inline]
-pub unsafe fn restore_flags(flags: u64) {
-    asm!("push {}\npopfq", in(reg) flags);
-}
-
-/// Disable interrupts for the lifetime of the guard.  Each guard restores the
-/// RFLAGS it captured, so nesting works naturally: an inner guard taken while
-/// interrupts are already masked saves IF=0 and keeps them masked on drop.
-pub struct IrqGuard {
-    flags: u64,
-}
-
-impl IrqGuard {
-    #[inline]
-    pub fn new() -> IrqGuard {
-        IrqGuard { flags: cli_save() }
-    }
-}
-
-impl Drop for IrqGuard {
-    #[inline]
-    fn drop(&mut self) {
-        // SAFETY: flags came from cli_save on the same stack.
-        unsafe { restore_flags(self.flags) };
-    }
-}
-
-/// Halt until the next interrupt.  Interrupts must be enabled for this to
-/// ever return; the PIT keeps a 100 Hz heartbeat so even a quiet machine
-/// wakes up regularly.
-#[inline]
-pub fn hlt() {
-    // SAFETY: hlt is idempotent and safe in any privilege-0 context.
-    unsafe { asm!("hlt", options(nomem, nostack, preserves_flags)) };
-}
+// ------------------------------------------------------------------- MSRs
 
 /// Read a model-specific register.
 ///

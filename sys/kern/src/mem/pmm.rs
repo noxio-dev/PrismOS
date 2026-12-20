@@ -21,7 +21,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::boot::{BootInfo, MEM_USABLE};
-use crate::arch::io::IrqGuard;
+use crate::arch::irq::IrqGuard;
 
 const PAGE: u64 = 4096;
 /// Nothing below this address is ever handed out.

@@ -13,7 +13,6 @@ pub mod gfx;
 pub mod font;
 pub mod splash;
 pub mod unifont;
-pub mod vga;
 
 #[allow(clippy::module_inception)]
 mod console;

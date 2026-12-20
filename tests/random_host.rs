@@ -15,7 +15,7 @@ macro_rules! kprintln {
 }
 
 mod arch {
-    pub mod io {
+    pub mod irq {
         pub struct IrqGuard;
         impl IrqGuard {
             pub fn new() -> IrqGuard {
@@ -23,16 +23,30 @@ mod arch {
             }
         }
     }
-    pub mod cpu {
-        pub struct Cpuid {
-            pub eax: u32,
-            pub ebx: u32,
-            pub ecx: u32,
-            pub edx: u32,
+    /// The architecture's entropy sources, replaced: a host cycle counter
+    /// and a CPU with neither a hardware RNG nor a seed source (so the
+    /// jitter / interrupt path is the one under test).
+    pub mod entropy {
+        #[cfg(target_arch = "x86_64")]
+        pub fn cycle_counter() -> u64 {
+            unsafe { core::arch::x86_64::_rdtsc() }
         }
-        /// A CPU with neither RDRAND nor RDSEED: the jitter / interrupt path.
-        pub fn cpuid(_leaf: u32, _sub: u32) -> Cpuid {
-            Cpuid { eax: 0, ebx: 0, ecx: 0, edx: 0 }
+        #[cfg(not(target_arch = "x86_64"))]
+        pub fn cycle_counter() -> u64 {
+            use std::time::{SystemTime, UNIX_EPOCH};
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0)
+        }
+        pub fn has_hw_rng() -> bool {
+            false
+        }
+        pub fn has_hw_seed() -> bool {
+            false
+        }
+        pub fn hw_rng64() -> Option<u64> {
+            None
+        }
+        pub fn hw_seed64() -> Option<u64> {
+            None
         }
     }
 }

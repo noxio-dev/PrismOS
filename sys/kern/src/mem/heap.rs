@@ -31,7 +31,7 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{addr_of_mut, null_mut};
 
-use crate::arch::io::IrqGuard;
+use crate::arch::irq::IrqGuard;
 use crate::mem::vmm;
 
 const PAGE: usize = 4096;

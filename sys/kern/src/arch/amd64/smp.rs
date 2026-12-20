@@ -28,7 +28,7 @@ use core::arch::global_asm;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use crate::hw::acpi;
+use crate::arch::acpi;
 
 /// Physical (== virtual, identity mapped) address of the trampoline page.
 const TRAMPOLINE: u64 = 0xA000;
@@ -250,7 +250,7 @@ unsafe fn ap_main(cpu: u64, _lapic: u64) -> ! {
     // Per-CPU LAPIC: spurious vector, error LVT and a periodic timer on
     // AP_TIMER at the BSP's calibrated rate.
     // SAFETY: touches only this CPU's LAPIC.
-    unsafe { crate::hw::apic::init_lapic_secondary(AP_TIMER) };
+    unsafe { crate::arch::apic::init_lapic_secondary(AP_TIMER) };
 
     let c = cpu_at(cpu);
     c.online.store(true, Ordering::Release);
@@ -283,7 +283,7 @@ pub fn on_ipi() {
 /// found through its LAPIC id (the trampoline passed the index, but
 /// interrupt context has to re-derive it).
 pub fn current_cpu() -> usize {
-    let id = crate::hw::apic::lapic_id();
+    let id = crate::arch::apic::lapic_id();
     for (i, c) in cpus().iter().enumerate() {
         if c.present && c.lapic == id {
             return i;
@@ -298,10 +298,10 @@ pub fn current_cpu() -> usize {
 /// online afterwards (>= 1: the BSP counts).
 pub fn init() -> usize {
     let Some(a) = acpi::info() else { return 1 };
-    if !crate::hw::apic::enabled() {
+    if !crate::arch::apic::enabled() {
         return 1;
     }
-    let bsp_lapic = crate::hw::apic::lapic_id();
+    let bsp_lapic = crate::arch::apic::lapic_id();
     let cr3 = crate::arch::regs::read_cr3();
 
     {
@@ -342,17 +342,17 @@ pub fn init() -> usize {
         // INIT-SIPI-SIPI (Intel SDM Vol 3A, chapters 8.4 and 10.4).
         // SAFETY: privileged LAPIC IPI writes from the BSP.
         unsafe {
-            crate::hw::apic::send_ipi(e.apic_id, 0x500); // INIT, edge, assert
-            crate::hw::pit::spin_ms(10);
-            crate::hw::apic::send_ipi(e.apic_id, 0x600 | SIPI_VECTOR as u64); // SIPI
-            crate::hw::pit::spin_ms(1);
-            crate::hw::apic::send_ipi(e.apic_id, 0x600 | SIPI_VECTOR as u64); // SIPI again
+            crate::arch::apic::send_ipi(e.apic_id, 0x500); // INIT, edge, assert
+            crate::hw::tick::spin_ms(10);
+            crate::arch::apic::send_ipi(e.apic_id, 0x600 | SIPI_VECTOR as u64); // SIPI
+            crate::hw::tick::spin_ms(1);
+            crate::arch::apic::send_ipi(e.apic_id, 0x600 | SIPI_VECTOR as u64); // SIPI again
         }
         // Wait for the AP to come online (a few hundred ms on real hardware,
         // instant under TCG).
         let mut waited = 0u64;
         while !slot.online.load(Ordering::Acquire) && waited < 3000 {
-            crate::hw::pit::spin_ms(1);
+            crate::hw::tick::spin_ms(1);
             waited += 1;
         }
         if slot.online.load(Ordering::Acquire) {
@@ -422,10 +422,10 @@ pub fn ipi_ping_all() -> (usize, usize) {
         let c = cpu_at(idx[k]);
         if c.online.load(Ordering::Acquire) && idx[k] != 0 {
             // SAFETY: privileged LAPIC IPI write.
-            unsafe { crate::hw::apic::send_ipi(c.lapic, AP_IPI as u64) };
+            unsafe { crate::arch::apic::send_ipi(c.lapic, AP_IPI as u64) };
         }
     }
-    crate::hw::pit::spin_ms(50);
+    crate::hw::tick::spin_ms(50);
     let mut answered = 0;
     let mut aps = 0;
     for k in 0..n {

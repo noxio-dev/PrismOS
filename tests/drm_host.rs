@@ -22,7 +22,7 @@ pub mod uapi_impl;
 pub mod scanout_impl;
 
 mod arch {
-    pub mod io {
+    pub mod irq {
         pub struct IrqGuard;
         impl IrqGuard {
             pub fn new() -> IrqGuard {

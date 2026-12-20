@@ -80,9 +80,7 @@ pub static LAST_FRAMES: core::sync::atomic::AtomicUsize = core::sync::atomic::At
 /// every return address, symbolized.  Stops at a null, non-canonical or
 /// non-increasing RBP, or after 32 frames.
 pub fn backtrace() {
-    let mut rbp: u64;
-    // SAFETY: reading the current RBP is side-effect free.
-    unsafe { core::arch::asm!("mov {}, rbp", out(reg) rbp, options(nomem, nostack, preserves_flags)) };
+    let mut rbp: u64 = crate::arch::cpu::frame_pointer();
     crate::kprintln!("backtrace:");
     let mut n = 0;
     while rbp != 0 && n < 32 {
