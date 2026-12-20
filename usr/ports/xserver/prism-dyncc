@@ -200,7 +200,7 @@ while [ $# -gt 0 ]; do
 	-l)    addlib "$2"; shift 2 ;;
 	-l*)   addlib "${1#-l}"; shift ;;
 	*.lo)  ordered="$ordered ${1%.lo}.o"; shift ;;
-	*.o|*.a) ordered="$ordered $1"; shift ;;
+	*.o|*.a|*.so|*.so.*) ordered="$ordered $1"; shift ;;
 	*)     shift ;;
 	esac
 done

@@ -177,9 +177,11 @@ compile() {
 }
 
 link() {
-        out= objs= archives= libs= ldirs= srcs= tmpobjs= cppflags=
+        out= objs= archives= libs= ldirs= srcs= tmpobjs= cppflags= shared=0 soname=
         while [ $# -gt 0 ]; do
                 case "$1" in
+                -shared)    shared=1; shift ;;
+                -Wl,-soname,*) soname="${1#-Wl,-soname,}"; shift ;;
                 -o)         out=$2; shift 2 ;;
                 --version|-v|-V|-qversion|-dumpversion|-dumpmachine|-print-*)
                             exec "$CCRAW" "$@" ;;
@@ -229,15 +231,24 @@ link() {
         done
 
         # -z muldefs: a package's own getopt / optind / optarg against libc.a's.
-        "$LD" -m elf_x86_64 -pie --no-dynamic-linker -z separate-code \
-                -z max-page-size=4096 -z noexecstack -z norelro -z muldefs -e _start \
-                -o "$out" \
-                "$SYSROOT/usr/lib/Scrt1.o" "$SYSROOT/usr/lib/crti.o" \
-                "$CRTBEGIN" \
-                $objs \
-                --start-group "$SYSROOT/usr/lib/libc.a" \
-                $archives $resolved "$LIBGCC" --end-group \
-                "$CRTEND" "$SYSROOT/usr/lib/crtn.o"
+        if [ "$shared" = 1 ]; then
+                "$LD" -m elf_x86_64 -shared ${soname:+-soname "$soname"} \
+                        -z max-page-size=4096 -z noexecstack -z muldefs \
+                        -o "$out" \
+                        "$SYSROOT/usr/lib/crti.o" "$CRTBEGIN" \
+                        $objs $archives $resolved "$LIBGCC" \
+                        "$CRTEND" "$SYSROOT/usr/lib/crtn.o"
+        else
+                "$LD" -m elf_x86_64 -pie --no-dynamic-linker -z separate-code \
+                        -z max-page-size=4096 -z noexecstack -z norelro -z muldefs -e _start \
+                        -o "$out" \
+                        "$SYSROOT/usr/lib/Scrt1.o" "$SYSROOT/usr/lib/crti.o" \
+                        "$CRTBEGIN" \
+                        $objs \
+                        --start-group "$SYSROOT/usr/lib/libc.a" \
+                        $archives $resolved "$LIBGCC" --end-group \
+                        "$CRTEND" "$SYSROOT/usr/lib/crtn.o"
+        fi
         rc=$?
         rm -f $tmpobjs
         exit $rc
@@ -260,7 +271,7 @@ EOF
 # -ffunction-sections / -fdata-sections let OpenSSH's --gc-sections link
 # drop what it does not call (the 4 MiB loader cap is real: a static sshd is
 # about 3 MiB with this set and more than 5 MiB without the trimming).
-OPENSSL_OPTS="no-shared no-asm no-threads no-dso no-async no-afalgeng no-ktls
+OPENSSL_OPTS="shared no-asm no-threads no-dso no-async no-afalgeng no-ktls
  no-secure-memory no-engine no-comp no-legacy no-module no-docs no-tests
  no-apps no-fips no-autoload-config
  no-dsa no-rc2 no-rc4 no-rc5 no-idea no-seed no-cast no-bf no-camellia no-aria

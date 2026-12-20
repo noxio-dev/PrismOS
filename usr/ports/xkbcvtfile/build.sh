@@ -191,10 +191,11 @@ do_xcvt() {
 	write_cross_file "$WORK/$name/prismos-cross.ini"
 	cross_pkgconfig
 
+	sed -i "s/^subdir('cvt')/# subdir('cvt')/" "$SRC/$name/meson.build" 2>/dev/null || true
 	meson setup "$WORK/$name/build" "$SRC/$name" \
 		--cross-file "$WORK/$name/prismos-cross.ini" \
 		--prefix=/usr --libdir=lib --buildtype=release \
-		-Ddefault_library=static -Db_lundef=false \
+		-Ddefault_library=both -Db_lundef=false \
 		>"$WORK/$name/meson.log" 2>&1 \
 		|| { tail -n 25 "$WORK/$name/meson.log" >&2; die "$name: meson setup failed (log: $WORK/$name/meson.log; $WORK/$name/build/meson-logs/meson-log.txt)"; }
 
@@ -245,7 +246,8 @@ do_xkbfile() {
 	fi
 
 	BUILD=$(sh "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
-	say xkbfile "configure --host=$TARGET_TRIPLET --disable-shared"
+	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; s/linux\*)/linux*|prismos*)/g; s/linux\* |/linux* | prismos* |/g' "$sd/configure"
+	say xkbfile "configure --host=$TARGET_TRIPLET --enable-shared --enable-static"
 	# shellcheck disable=SC2086
 	( cd "$WORK/$name" \
 		&& env CC="$CC_TARGET" \
@@ -260,7 +262,7 @@ do_xkbfile() {
 		"$sd/configure" \
 			--build="$BUILD" --host="$TARGET_TRIPLET" \
 			--prefix=/usr \
-			--enable-static --disable-shared \
+			--enable-static --enable-shared \
 			--disable-dependency-tracking --disable-nls --disable-rpath \
 			$extra \
 			>configure.log 2>&1 ) \

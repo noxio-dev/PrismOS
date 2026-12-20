@@ -369,6 +369,15 @@ $B/xf86-input-evdev.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xserver.
 	sh usr/ports/xf86-input-evdev/build.sh
 	@touch $@
 
+# ---- xeyes (libICE, libSM, libXt, libXext, libXmu, libXrender, xeyes) -------
+XEYES_PORT_FILES := $(shell find usr/ports/xeyes -type f | sort) usr/ports/libdrm/prism-cc usr/ports/xserver/prism-dyncc
+
+xeyes: $B/xeyes.stamp
+$B/xeyes.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $(XEYES_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xeyes/build.sh
+	@touch $@
+
 # The applets the image carries as /usr/bin symlinks to busybox: the
 # roadmap's own list (3.4.1's ash ls cat echo mkdir rm cp mv + 3.4.4's ps
 # mount df grep sed awk tar vi) plus the small utilities a session leans

@@ -248,7 +248,9 @@ cross_pkg() {
 		extra="$extra --enable-malloc0returnsnull=no"
 	fi
 	BUILD=$(sh "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
-	say "$p" "configure --host=$TARGET --disable-shared"
+	# Teach libtool in configure that prismos* can build shared libraries
+	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; s/linux\*)/linux*|prismos*)/g; s/linux\* |/linux* | prismos* |/g' "$sd/configure"
+	say "$p" "configure --host=$TARGET --enable-shared --enable-static"
 	# shellcheck disable=SC2086
 	env CC="$CC" \
 	    AR="$PREFIX/bin/$TARGET-ar" \
@@ -260,9 +262,11 @@ cross_pkg() {
 	    CPPFLAGS="-I$SYSROOT/usr/include" \
 	    LDFLAGS="-L$SYSROOT/usr/lib" \
 	    PKG_CONFIG=pkg-config \
+	    can_build_shared=yes \
+	    lt_cv_deplibs_check_method=pass_all \
 	"$sd/configure" \
 		--build="$BUILD" --host="$TARGET" --prefix=/usr \
-		--disable-shared --enable-static --disable-dependency-tracking \
+		--enable-shared --enable-static --disable-dependency-tracking \
 		--disable-nls --disable-rpath \
 		$extra "$@" \
 		> "$WORK/$p-configure.log" 2>&1 \
