@@ -57,7 +57,7 @@ pub(crate) type Timer = Rc<RefCell<TimerCore>>;
 /// The clock a timer runs on, read now, in nanoseconds.
 fn now_on(clock: Clock) -> u64 {
     match clock {
-        Clock::Monotonic => crate::hw::clock::now_ns(),
+        Clock::Monotonic => crate::arch::clock::now_ns(),
         Clock::Realtime => crate::user::sysc::realtime_ns(),
     }
 }

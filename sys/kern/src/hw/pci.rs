@@ -7,10 +7,7 @@
 
 #![allow(dead_code)]
 
-use crate::arch::io::{inl, outl};
 
-const CONFIG_ADDR: u16 = 0xCF8;
-const CONFIG_DATA: u16 = 0xCFC;
 pub const MAX_DEVICES: usize = 64;
 
 pub const CMD_IO: u16 = 1 << 0;
@@ -65,26 +62,12 @@ static mut COUNT: usize = 0;
 
 // ------------------------------------------------------- config space access
 
-fn addr(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
-    0x8000_0000 | (bus as u32) << 16 | (dev as u32) << 11 | (func as u32) << 8 | (off as u32 & 0xFC)
-}
-
 pub fn cfg_read32(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
-    let _g = crate::arch::io::IrqGuard::new();
-    // SAFETY: standard configuration mechanism #1.
-    unsafe {
-        outl(CONFIG_ADDR, addr(bus, dev, func, off));
-        inl(CONFIG_DATA)
-    }
+    crate::arch::pci::cfg_read32(bus, dev, func, off)
 }
 
 pub fn cfg_write32(bus: u8, dev: u8, func: u8, off: u8, val: u32) {
-    let _g = crate::arch::io::IrqGuard::new();
-    // SAFETY: as above.
-    unsafe {
-        outl(CONFIG_ADDR, addr(bus, dev, func, off));
-        outl(CONFIG_DATA, val);
-    }
+    crate::arch::pci::cfg_write32(bus, dev, func, off, val)
 }
 
 pub fn cfg_read16(bus: u8, dev: u8, func: u8, off: u8) -> u16 {

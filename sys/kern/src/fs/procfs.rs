@@ -128,7 +128,7 @@ fn root_source() -> Option<&'static String> {
 
 /// Wall-clock seconds since boot, with two decimals (the uptime shape).
 fn uptime_str() -> String {
-    let ms = crate::hw::pit::uptime_ms();
+    let ms = crate::hw::tick::uptime_ms();
     format!("{}.{:02} {}.{}\n", ms / 1000, (ms % 1000) / 10, ms / 1000, (ms % 1000) / 10)
 }
 

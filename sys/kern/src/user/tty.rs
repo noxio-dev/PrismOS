@@ -183,11 +183,11 @@ fn get_input_byte(which: Term) -> Option<u8> {
             // session up the two terminals stay strangers: ttyS0's queue
             // is its getty's, and the console is the keyboard's.
             if process::init_pid().is_none() {
-                return crate::hw::serial::pop_rx();
+                return crate::arch::serial::pop_rx();
             }
             None
         }
-        Term::Serial => crate::hw::serial::pop_rx(),
+        Term::Serial => crate::arch::serial::pop_rx(),
     }
 }
 
@@ -202,7 +202,7 @@ pub fn pump() {
 
 /// Drain one terminal's pending input.
 pub fn pump_term(which: Term) {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: interrupts masked; the discipline is single-threaded by this
     // guard (the tick and a read path can never interleave a pop).
     let mut n = 0usize; // TEMP
@@ -213,7 +213,7 @@ pub fn pump_term(which: Term) {
         }
     }
     // SAFETY: flags came from cli_save on this stack.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     if n > 0 { // TEMP: locate the burst-typing stall (pump vs take vs copy_out)
         let w = if matches!(which, Term::Serial) { "ser" } else { "cons" };
         // crate::kprintln!("[pump] {} n={}", w, n);
@@ -380,9 +380,9 @@ fn echo(which: Term, s: &str) {
             };
             for &b in s.as_bytes() {
                 if b == b'\n' && onlcr {
-                    crate::hw::serial::write_byte(b'\r');
+                    crate::arch::serial::write_byte(b'\r');
                 }
-                crate::hw::serial::write_byte(b);
+                crate::arch::serial::write_byte(b);
             }
         }
     }
@@ -449,7 +449,7 @@ fn echo_char(which: Term, b: u8) {
 /// answers at most one line (an empty one is the end of file); a raw read
 /// takes whatever is queued.  None = nothing complete yet.
 pub fn take(which: Term, out: &mut [u8]) -> Option<usize> {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: interrupts masked; the queues are ours for the duration.
     let r = unsafe {
         let tty = tty_of(which);
@@ -475,7 +475,7 @@ pub fn take(which: Term, out: &mut [u8]) -> Option<usize> {
         }
     };
     // SAFETY: flags came from cli_save on this stack.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     r
 }
 
@@ -483,7 +483,7 @@ pub fn take(which: Term, out: &mut [u8]) -> Option<usize> {
 /// select's probe).  Raw mode also counts undrained hardware bytes: the
 /// read path pumps before it takes.
 pub fn readable(which: Term) -> bool {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: read-only look under masked interrupts.
     let r = unsafe {
         let tty = tty_of(which);
@@ -493,12 +493,12 @@ pub fn readable(which: Term) -> bool {
             !tty.raw.is_empty()
                 || match which {
                     Term::Console => crate::hw::kbd::has_char(),
-                    Term::Serial => crate::hw::serial::has_byte(),
+                    Term::Serial => crate::arch::serial::has_byte(),
                 }
         }
     };
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     r
 }
 
@@ -518,7 +518,7 @@ pub fn queue_depths(which: Term) -> (usize, usize) {
 pub fn hardware_pending(which: Term) -> usize {
     match which {
         Term::Console => crate::hw::kbd::has_char() as usize,
-        Term::Serial => crate::hw::serial::has_byte() as usize,
+        Term::Serial => crate::arch::serial::has_byte() as usize,
     }
 }
 /// The read paths call this on entry and clear it (`0`) on the way out.
@@ -534,7 +534,7 @@ pub fn set_reader(which: Term, pid: u64) {
 /// input again (and COM1's ring drains to nobody until the next serial
 /// session opens).
 pub fn reset_input() {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: the disciplines are ours under masked interrupts.
     unsafe {
         for which in [Term::Console, Term::Serial] {
@@ -547,7 +547,7 @@ pub fn reset_input() {
         }
     }
     // SAFETY: flags came from cli_save on this stack.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
 }
 
 /// The parked reader of `which`, if any.
@@ -580,14 +580,14 @@ pub const TERMIOS_LEN: usize = 60;
 /// Serialize the termios state of `which` into `out` (exactly
 /// TERMIOS_LEN bytes).
 pub fn get_termios(which: Term, out: &mut [u8; TERMIOS_LEN]) {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: read-only copy under masked interrupts.
     let (iflag, oflag, cflag, lflag, cc) = unsafe {
         let t = tty_of(which);
         (t.iflag, t.oflag, t.cflag, t.lflag, t.cc)
     };
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     out[0..4].copy_from_slice(&iflag.to_le_bytes());
     out[4..8].copy_from_slice(&oflag.to_le_bytes());
     out[8..12].copy_from_slice(&cflag.to_le_bytes());
@@ -610,7 +610,7 @@ pub fn set_termios(which: Term, bytes: &[u8; TERMIOS_LEN]) {
     let lflag = read_u32(12) & KNOWN_LFLAG;
     let mut cc = [0u8; NCCS];
     cc.copy_from_slice(&bytes[17..49]);
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: the discipline is ours under masked interrupts.
     unsafe {
         let t = tty_of(which);
@@ -655,7 +655,7 @@ pub fn set_termios(which: Term, bytes: &[u8; TERMIOS_LEN]) {
         }
     }
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
 }
 
 /// The size TIOCGWINSZ reports for `which`: what TIOCSWINSZ stored, else

@@ -20,7 +20,7 @@
 //        slices, CPU accounting and interval timers count ticks); the
 //        deadline interrupts in between wake sleepers and nothing else.
 //        Not tickless: an idle CPU still takes its 100 Hz tick.
-//      - periodic at pit::HZ, the pre-3.5.1 behaviour: `clock=pit` or
+//      - periodic at tick::HZ, the pre-3.5.1 behaviour: `clock=pit` or
 //        `clock=periodic` on the command line, or no fine clock.
 //    The application processors always run periodic timers of their own.
 //
@@ -31,7 +31,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use crate::arch::io::{rdmsr, wrmsr};
-use crate::hw::acpi;
+use crate::arch::acpi;
 
 pub const TIMER_VECTOR: u8 = 0x30;
 pub const SPURIOUS_VECTOR: u8 = 0xFF;
@@ -217,7 +217,7 @@ pub fn eoi(irq: u8) {
     if enabled() {
         lapic_eoi();
     } else {
-        crate::hw::pic::eoi(irq);
+        crate::arch::pic::eoi(irq);
     }
 }
 
@@ -293,7 +293,7 @@ fn set_isa_mask(irq: u8, masked: bool) {
     if masked {
         lo |= LVT_MASKED;
     }
-    let _g = crate::arch::io::IrqGuard::new();
+    let _g = crate::arch::irq::IrqGuard::new();
     io_write(io, 0x10 + 2 * n + 1, lapic_id() << 24);
     io_write(io, 0x10 + 2 * n, lo);
 }
@@ -307,12 +307,12 @@ fn calibrate(ms: u32) -> Option<u64> {
     lwrite(REG_TIMER_INIT, 0xFFFF_FFFF);
     let mut ok = false;
     if let Some(a) = acpi::info() {
-        if a.hpet && crate::hw::hpet::wait_ms(ms as u64) {
+        if a.hpet && crate::arch::hpet::wait_ms(ms as u64) {
             ok = true;
             src = 1;
         }
     }
-    if !ok && crate::hw::pit::wait_ms_ch2(ms) {
+    if !ok && crate::arch::pit::wait_ms_ch2(ms) {
         ok = true;
         src = 2;
     }
@@ -338,18 +338,18 @@ fn calibrate(ms: u32) -> Option<u64> {
 /// the remainder) but needless.  The refinement only replaces the first
 /// estimate when the two agree within 5%.
 fn refine_per_ms(first: u64) -> u64 {
-    if !crate::hw::clock::is_tsc() {
+    if !crate::arch::clock::is_tsc() {
         return first;
     }
     lwrite(REG_TIMER_DIV, 0x3);
     lwrite(REG_LVT_TIMER, LVT_MASKED | TIMER_VECTOR as u32);
     lwrite(REG_TIMER_INIT, 0xFFFF_FFFF);
-    let t0 = crate::hw::clock::now_ns();
+    let t0 = crate::arch::clock::now_ns();
     let end = t0 + 5_000_000;
     let mut t1 = t0;
     while t1 < end {
         core::hint::spin_loop();
-        t1 = crate::hw::clock::now_ns();
+        t1 = crate::arch::clock::now_ns();
     }
     let cur = lread(REG_TIMER_CUR);
     lwrite(REG_TIMER_INIT, 0);
@@ -370,10 +370,10 @@ fn refine_per_ms(first: u64) -> u64 {
 /// more than one tick from now (the tick is due by then anyway).  Counts are
 /// rounded up so the shot cannot land early.  Interrupts must be masked.
 fn program(deadline_ns: u64) {
-    let now = crate::hw::clock::now_ns();
+    let now = crate::arch::clock::now_ns();
     let delta = deadline_ns
         .saturating_sub(now)
-        .clamp(MIN_SHOT_NS, crate::hw::pit::TICK_NS);
+        .clamp(MIN_SHOT_NS, crate::hw::tick::TICK_NS);
     // delta <= 10 ms and per_ms is at most ~1e6: the product fits in u64.
     let counts = (delta * TIMER_PER_MS.load(Ordering::Relaxed)).div_ceil(1_000_000);
     let counts = counts.clamp(1, u32::MAX as u64) as u32;
@@ -388,12 +388,12 @@ pub fn arm_at(deadline_ns: u64) {
     if !ONESHOT.load(Ordering::Relaxed) {
         return;
     }
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     if deadline_ns < ARMED_NS.load(Ordering::Relaxed) {
         program(deadline_ns);
     }
     // SAFETY: flags came from cli_save on this stack.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
 }
 
 /// The LAPIC timer interrupt: this handler is the new PIT.
@@ -407,19 +407,19 @@ pub fn arm_at(deadline_ns: u64) {
 pub fn on_timer(from_user: bool) {
     lapic_eoi();
     if !ONESHOT.load(Ordering::Relaxed) {
-        crate::hw::pit::on_tick(from_user);
+        crate::hw::tick::on_tick(from_user);
         return;
     }
-    let now = crate::hw::clock::now_ns();
+    let now = crate::arch::clock::now_ns();
     ARMED_NS.store(u64::MAX, Ordering::Relaxed); // the shot just fired
     let mut next_tick = NEXT_TICK_NS.load(Ordering::Relaxed);
     let tick_due = now >= next_tick;
     if tick_due {
-        next_tick += crate::hw::pit::TICK_NS;
+        next_tick += crate::hw::tick::TICK_NS;
         if next_tick <= now {
             // More than a period behind (a long masked section): restart
             // the cadence rather than replay the ticks in a storm.
-            next_tick = now + crate::hw::pit::TICK_NS;
+            next_tick = now + crate::hw::tick::TICK_NS;
         }
         NEXT_TICK_NS.store(next_tick, Ordering::Relaxed);
     }
@@ -429,7 +429,7 @@ pub fn on_timer(from_user: bool) {
     }
     program(next);
     if tick_due {
-        crate::hw::pit::on_tick(from_user);
+        crate::hw::tick::on_tick(from_user);
     } else {
         crate::user::process::on_wake(from_user);
     }
@@ -503,27 +503,27 @@ pub fn init() -> bool {
     };
     let per_ms = refine_per_ms(per_ms);
     TIMER_PER_MS.store(per_ms, Ordering::Relaxed);
-    let initial = (per_ms * 1000 / crate::hw::pit::HZ) as u32;
+    let initial = (per_ms * 1000 / crate::hw::tick::HZ) as u32;
     TIMER_INITIAL.store(initial, Ordering::Relaxed);
 
     // Point of no return: silence the 8259 and the PIT heartbeat, then let
     // the LAPIC timer tick.
-    let _g = crate::arch::io::IrqGuard::new();
+    let _g = crate::arch::irq::IrqGuard::new();
     // SAFETY: mask both 8259s completely.
     unsafe {
         crate::arch::io::outb(0x21, 0xFF);
         crate::arch::io::outb(0xA1, 0xFF);
     }
-    crate::hw::pit::stop();
+    crate::arch::pit::stop();
     lwrite(REG_TIMER_DIV, 0x3);
-    if ONESHOT_ALLOWED.load(Ordering::Relaxed) && crate::hw::clock::precise() {
+    if ONESHOT_ALLOWED.load(Ordering::Relaxed) && crate::arch::clock::precise() {
         // One-shot deadline mode: the first shot is the first tick, every
         // later one is armed by the handler (and by sleepers, `arm_at`).
-        let now = crate::hw::clock::now_ns();
-        NEXT_TICK_NS.store(now + crate::hw::pit::TICK_NS, Ordering::Relaxed);
+        let now = crate::arch::clock::now_ns();
+        NEXT_TICK_NS.store(now + crate::hw::tick::TICK_NS, Ordering::Relaxed);
         ONESHOT.store(true, Ordering::Relaxed);
         lwrite(REG_LVT_TIMER, TIMER_VECTOR as u32); // mode 00: one-shot
-        program(now + crate::hw::pit::TICK_NS);
+        program(now + crate::hw::tick::TICK_NS);
     } else {
         lwrite(REG_LVT_TIMER, LVT_PERIODIC | TIMER_VECTOR as u32);
         lwrite(REG_TIMER_INIT, initial);

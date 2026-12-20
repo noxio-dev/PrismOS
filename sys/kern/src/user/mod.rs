@@ -36,7 +36,6 @@ pub mod abi;
 pub mod elf;
 pub mod epoll_core;
 pub mod fd;
-pub mod fpu;
 pub mod ident;
 pub mod ident_rules;
 pub mod futex;

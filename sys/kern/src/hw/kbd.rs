@@ -50,7 +50,8 @@ use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use super::keymap::{self, Engine, Keymap, LED_CAP};
-use crate::arch::io::{inb, io_wait, outb, IrqGuard};
+use crate::arch::io::{inb, io_wait, outb};
+use crate::arch::irq::IrqGuard;
 
 const KBD_DATA: u16 = 0x60;
 const KBD_STATUS: u16 = 0x64;
@@ -1003,7 +1004,7 @@ pub fn poll() -> bool {
 /// the same CPU.  (A PS/2 and a USB keyboard typed on at the very same
 /// instant from two CPUs could still interleave; the ring is SPSC.)
 pub fn inject_key(sc: u8, ext: bool, release: bool) {
-    let _irq = crate::arch::io::IrqGuard::new();
+    let _irq = crate::arch::irq::IrqGuard::new();
     // SAFETY: interrupts are masked; see the note above for the SMP case.
     let kbd = unsafe { &mut *addr_of_mut!(KBD) };
     let queue = unsafe { &mut *addr_of_mut!(QUEUE) };

@@ -106,25 +106,21 @@ mod prim {
         unsafe { crate::arch::io::outl(p, v) }
     }
 
-    /// Are interrupts enabled in RFLAGS right now?
+    /// Are interrupts enabled on this CPU right now?
     #[inline]
     pub fn interrupts_on() -> bool {
-        let flags: u64;
-        // SAFETY: reading RFLAGS has no side effect.
-        unsafe { core::arch::asm!("pushfq; pop {}", out(reg) flags, options(nomem)) };
-        flags & 0x200 != 0
+        crate::arch::irq::enabled()
     }
 
     /// Sleep until the next interrupt when they are on, spin otherwise.  No
-    /// trailing `cli`: the handler's `iretq` restores IF set, so the caller
-    /// comes back with interrupts in the state it found them (the same
-    /// discipline as the AHCI wait loop).
+    /// trailing disable: the handler's return restores the enabled state, so
+    /// the caller comes back with interrupts in the state it found them (the
+    /// same discipline as the AHCI wait loop).  `irq::wait` is the atomic
+    /// enable+sleep, so the wake-up cannot slip between the two.
     #[inline]
     pub fn idle() {
         if interrupts_on() {
-            // SAFETY: deliberate sti;hlt, the CPU delays delivery by one
-            // instruction so the wake-up cannot slip between the two.
-            unsafe { core::arch::asm!("sti", "hlt", options(nomem, nostack)) };
+            crate::arch::irq::wait();
         } else {
             core::hint::spin_loop();
         }
@@ -134,26 +130,26 @@ mod prim {
     /// one, the 10 ms tick count otherwise.
     #[inline]
     pub fn now_ms() -> u64 {
-        crate::hw::clock::now_ns() / 1_000_000
+        crate::arch::clock::now_ns() / 1_000_000
     }
 
     /// Monotonic microseconds, and whether the clock is precise enough for
     /// sub-tick busy waits (TSC / HPET).
     #[inline]
     pub fn now_us() -> u64 {
-        crate::hw::clock::now_ns() / 1_000
+        crate::arch::clock::now_ns() / 1_000
     }
 
     #[inline]
     pub fn precise_clock() -> bool {
-        crate::hw::clock::precise()
+        crate::arch::clock::precise()
     }
 
     /// Margin added to every wait: with only the 10 ms tick as a clock, a
     /// difference of two readings can undershoot the real time by a tick.
     #[inline]
     pub fn slack_ms() -> u64 {
-        if crate::hw::clock::precise() { 1 } else { 10 }
+        if crate::arch::clock::precise() { 1 } else { 10 }
     }
 
     /// `n` physically contiguous zeroed pages below 4 GiB (identity mapped).

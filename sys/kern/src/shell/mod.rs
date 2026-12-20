@@ -17,7 +17,7 @@ mod shuser;
 use crate::boot::BootInfo;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
-pub(crate) use cmds::usage;
+pub(crate) use cmds::{usage, Cmd};
 
 static BOOT: AtomicPtr<BootInfo> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -109,7 +109,7 @@ pub(crate) fn parse_u64(s: &str) -> Option<u64> {
     }
 }
 
-fn bad_number(cmd: &str, tok: &str) {
+pub(crate) fn bad_number(cmd: &str, tok: &str) {
     crate::kprintln!("{}: '{}' is not a number (decimal, or 0x-prefixed hex)", cmd, tok);
 }
 

@@ -29,7 +29,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::arch::io::IrqGuard;
+use crate::arch::irq::IrqGuard;
 use crate::mem::swap;
 use crate::mem::vma::VmaKind;
 use crate::mem::vmm::{self, AddressSpace};

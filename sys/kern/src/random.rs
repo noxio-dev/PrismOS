@@ -277,50 +277,28 @@ impl Rng {
 
 // ----------------------------------------------------------------- sources
 
+// The hardware side (cycle counter, the CPU's own generators) is the
+// architecture's: see arch/README.md, module `entropy`.
+
 #[inline]
 fn rdtsc() -> u64 {
-    // SAFETY: rdtsc exists on every x86-64 CPU.
-    unsafe { core::arch::x86_64::_rdtsc() }
+    crate::arch::entropy::cycle_counter()
 }
 
 fn have_rdrand() -> bool {
-    crate::arch::cpu::cpuid(1, 0).ecx & (1 << 30) != 0
+    crate::arch::entropy::has_hw_rng()
 }
 
 fn have_rdseed() -> bool {
-    crate::arch::cpu::cpuid(0, 0).eax >= 7 && crate::arch::cpu::cpuid(7, 0).ebx & (1 << 18) != 0
+    crate::arch::entropy::has_hw_seed()
 }
 
 fn rdrand64() -> Option<u64> {
-    for _ in 0..10 {
-        let v: u64;
-        let ok: u8;
-        // SAFETY: the caller checked cpuid.1:ecx[30]; CF reports success.
-        unsafe {
-            core::arch::asm!("rdrand {v}", "setc {ok}", v = out(reg) v, ok = out(reg_byte) ok, options(nomem, nostack));
-        }
-        if ok != 0 {
-            return Some(v);
-        }
-    }
-    None
+    crate::arch::entropy::hw_rng64()
 }
 
 fn rdseed64() -> Option<u64> {
-    for _ in 0..64 {
-        let v: u64;
-        let ok: u8;
-        // SAFETY: the caller checked cpuid.7:ebx[18]; CF reports success.
-        unsafe {
-            core::arch::asm!("rdseed {v}", "setc {ok}", v = out(reg) v, ok = out(reg_byte) ok, options(nomem, nostack));
-        }
-        if ok != 0 {
-            return Some(v);
-        }
-        // SAFETY: pause is always safe.
-        unsafe { core::arch::asm!("pause", options(nomem, nostack, preserves_flags)) };
-    }
-    None
+    crate::arch::entropy::hw_seed64()
 }
 
 /// Timed bursts of dependent memory work; the cycle counts jitter with
@@ -410,7 +388,7 @@ pub fn add_boot_fact(data: &[u8]) {
 /// Mix caller-supplied bytes (a write to /dev/random): no credit, so a
 /// hostile writer cannot make the generator believe it is seeded.
 pub fn add_bytes(data: &[u8]) {
-    let _g = crate::arch::io::IrqGuard::new();
+    let _g = crate::arch::irq::IrqGuard::new();
     let mut r = RNG.lock();
     for c in data.chunks(64) {
         r.mix(b'W', c);
@@ -447,7 +425,7 @@ pub fn is_seeded() -> bool {
 /// Fill `out` with cryptographically strong random bytes.  Never blocks:
 /// callers that must not run unseeded check `is_seeded` first.
 pub fn fill(out: &mut [u8]) {
-    let _g = crate::arch::io::IrqGuard::new();
+    let _g = crate::arch::irq::IrqGuard::new();
     let mut r = RNG.lock();
     // Fold the cycle counter in every call: cheap insurance against a
     // snapshot-restored VM replaying a stream.

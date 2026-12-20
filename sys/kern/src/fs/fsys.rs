@@ -84,7 +84,7 @@ pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 /// Seconds since the Unix epoch from the RTC (0 when it cannot be read).
 pub fn unix_now() -> u32 {
-    match crate::hw::rtc::read() {
+    match crate::arch::rtc::read() {
         Some(t) => {
             let days = days_from_civil(t.year as i64, t.month as i64, t.day as i64);
             let secs = days * 86400 + t.hour as i64 * 3600 + t.min as i64 * 60 + t.sec as i64;

@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 // ------------------------------------------------- the simulated kernel
 
 mod arch {
-    pub mod io {
+    pub mod irq {
         pub struct IrqGuard;
         impl IrqGuard {
             pub fn new() -> IrqGuard {
@@ -74,7 +74,7 @@ fn advance(ms: u64) {
 }
 
 mod hw {
-    pub mod pit {
+    pub mod tick {
         pub fn uptime_ms() -> u64 {
             super::super::CLOCK_MS.with(|c| c.get())
         }

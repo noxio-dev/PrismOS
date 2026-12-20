@@ -216,7 +216,7 @@ pub fn run() {
 
 /// What a key press does to the game; returns (redraw needed, quit).
 fn handle(game: &mut Game, c: u8, next_step: &mut u64) -> (bool, bool) {
-    let now = crate::hw::pit::uptime_ms();
+    let now = crate::hw::tick::uptime_ms();
     match decode(c) {
         Some(Action::Quit) => (false, true),
         Some(Action::Turn(d)) => {
@@ -250,8 +250,8 @@ fn handle(game: &mut Game, c: u8, next_step: &mut u64) -> (bool, bool) {
 
 /// Shared loop: poll the keyboard, step on schedule, redraw on change.
 fn game_loop(mut draw: impl FnMut(&Game)) -> Game {
-    let mut game = Game::new(0, crate::hw::pit::uptime_ms() as u32 ^ 0x9E37_79B9);
-    let mut next_step = crate::hw::pit::uptime_ms() + game.tick_ms();
+    let mut game = Game::new(0, crate::hw::tick::uptime_ms() as u32 ^ 0x9E37_79B9);
+    let mut next_step = crate::hw::tick::uptime_ms() + game.tick_ms();
     draw(&game);
     loop {
         let mut dirty = false;
@@ -262,7 +262,7 @@ fn game_loop(mut draw: impl FnMut(&Game)) -> Game {
             }
             dirty |= redraw;
         }
-        let now = crate::hw::pit::uptime_ms();
+        let now = crate::hw::tick::uptime_ms();
         if game.state == State::Playing && now >= next_step {
             game.step();
             // No catch-up burst after a long stall.
@@ -273,7 +273,7 @@ fn game_loop(mut draw: impl FnMut(&Game)) -> Game {
             draw(&game);
         }
         // Sleep until the next interrupt (timer tick or key press).
-        crate::arch::io::hlt();
+        crate::arch::irq::halt();
     }
 }
 

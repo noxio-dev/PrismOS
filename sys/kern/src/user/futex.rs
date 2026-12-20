@@ -100,29 +100,29 @@ static mut WAITERS: Vec<Waiter> = Vec::new();
 /// Append a waiter.  Out-of-memory aborts like every Vec push here (the
 /// kernel heap is bounded, a futex waiter is 32 bytes).
 fn push_waiter(w: Waiter) {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: interrupts masked; the push may reallocate, nobody else is
     // walking (single CPU).
     unsafe { (*addr_of_mut!(WAITERS)).push(w) };
     // SAFETY: flags came from cli_save on this stack.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
 }
 
 /// The `woken` flag of `pid`'s waiter, if the entry still exists.
 fn own_woken(pid: u64) -> Option<bool> {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: read-only walk with interrupts masked.
     let r = unsafe {
         (*addr_of_mut!(WAITERS)).iter().find(|w| w.pid == pid).map(|w| w.woken)
     };
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     r
 }
 
 /// Drop `pid`'s waiter (a single-threaded process parks on one word).
 fn remove_waiter(pid: u64) {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: structure change with interrupts masked.
     unsafe {
         let t = &mut *addr_of_mut!(WAITERS);
@@ -131,7 +131,7 @@ fn remove_waiter(pid: u64) {
         }
     }
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
 }
 
 /// A process left the table: drop its waiter (a dead process waits on
@@ -246,7 +246,7 @@ fn futex_wait(space: u64, me: u64, uaddr: u64, op: u64, val: u64, timeout_p: u64
         Ok(t) => t,
         Err(e) => return e,
     };
-    let now = crate::hw::pit::uptime_ms();
+    let now = crate::hw::tick::uptime_ms();
     let deadline = match ts {
         None => now + MAX_WAIT_MS, // "forever", house-capped
         Some(ms) if op == FUTEX_WAIT => now + ms.min(MAX_WAIT_MS),
@@ -268,7 +268,7 @@ fn futex_wait(space: u64, me: u64, uaddr: u64, op: u64, val: u64, timeout_p: u64
             None => return 0,
             Some(false) => {}
         }
-        if crate::hw::pit::uptime_ms() >= deadline {
+        if crate::hw::tick::uptime_ms() >= deadline {
             remove_waiter(me);
             return -ETIMEDOUT;
         }
@@ -285,7 +285,7 @@ fn futex_wake(space: u64, uaddr: u64, count: u64, mask: u32) -> i64 {
     if count == 0 {
         return 0;
     }
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     let mut pids: Vec<u64> = Vec::new();
     // SAFETY: walk with interrupts masked; the pids leave the table's
     // scope before anybody can move it.
@@ -302,7 +302,7 @@ fn futex_wake(space: u64, uaddr: u64, count: u64, mask: u32) -> i64 {
         }
     }
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     let n_woken = pids.len();
     for pid in pids {
         process::wake_parked(pid);
@@ -337,7 +337,7 @@ fn futex_requeue(
             return -EAGAIN;
         }
     }
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     let mut pids: Vec<u64> = Vec::new();
     let mut woken = 0u64;
     let mut requeued = 0u64;
@@ -360,7 +360,7 @@ fn futex_requeue(
         }
     }
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     for pid in pids {
         process::wake_parked(pid);
     }

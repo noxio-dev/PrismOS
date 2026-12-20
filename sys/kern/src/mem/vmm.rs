@@ -29,8 +29,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::boot::{BootInfo, FLAG_FB};
-use crate::arch::intr::IsrFrame;
-use crate::arch::io::{rdmsr, wrmsr};
+use crate::arch::TrapFrame;
 
 pub const PAGE: u64 = 4096;
 pub const PAGE_2M: u64 = 2 * 1024 * 1024;
@@ -270,8 +269,6 @@ pub fn translate(virt: u64) -> Option<u64> {
     }
 }
 
-const IA32_PAT: u32 = 0x277;
-
 /// Make PAT entry 1 -- the one a PWT-only mapping selects -- write-combining
 /// (type 0x01), leaving the other seven as the firmware set them.  The
 /// reset value has entry 1 = write-through, which the kernel never uses, so
@@ -282,33 +279,14 @@ const IA32_PAT: u32 = 0x277;
 /// brought up later has to write the same value, or its view of the
 /// framebuffer would differ from the boot CPU's.
 fn enable_pat_wc() -> bool {
-    // CPUID.1:EDX bit 16 = PAT, bit 5 = MSR.
-    // SAFETY: CPUID leaf 1 exists on every x86-64 CPU.
-    let edx = unsafe { core::arch::x86_64::__cpuid(1) }.edx;
-    if edx & (1 << 16) == 0 || edx & (1 << 5) == 0 {
-        return false;
-    }
-    // SAFETY: IA32_PAT exists when CPUID reports PAT; the new value only
-    // changes entry 1 to a valid type (WC = 1).
-    unsafe {
-        let cur = crate::arch::io::rdmsr(IA32_PAT);
-        let new = (cur & !(0xFFu64 << 8)) | (0x01u64 << 8);
-        if new != cur {
-            crate::arch::io::wrmsr(IA32_PAT, new);
-        }
-    }
-    true
+    crate::arch::mmu::enable_write_combining()
 }
 
 /// Build the kernel page tables and switch CR3.
 pub fn init(bi: &BootInfo) -> bool {
     // NX first: a PTE with bit 63 set faults as "reserved bit" when NXE
     // is off, so the bit must be live before any NX entry exists.
-    // SAFETY: MSR access in boot context.
-    unsafe {
-        let efer = rdmsr(0xC000_0080);
-        wrmsr(0xC000_0080, efer | (1 << 11));
-    }
+    crate::arch::mmu::enable_nx();
 
     let Some(pml4) = crate::mem::pmm::alloc_page() else { return false };
 
@@ -449,7 +427,7 @@ pub fn init(bi: &BootInfo) -> bool {
 
     // ---- direct map over managed RAM (NX, RW) ----------------------------
     let top = crate::mem::pmm::stats_snapshot().top.max(1 << 32);
-    let pdpe1g = crate::arch::cpu::Cpu::detect().has(crate::arch::cpu::Feature::Pdpe1Gb);
+    let pdpe1g = crate::arch::mmu::has_1g_pages();
     // SAFETY: as above.
     unsafe {
         let mut covered: u64 = 0;
@@ -546,7 +524,7 @@ pub fn init(bi: &BootInfo) -> bool {
     // entries for the image), so the next instruction fetch resolves fine.
     unsafe {
         PML4 = pml4;
-        crate::arch::regs::write_cr3(pml4);
+        crate::arch::mmu::set_root(pml4);
     }
     // From here on page-table edits go through the direct map; high memory
     // can be handed out by the PMM too.
@@ -656,7 +634,7 @@ pub fn map_mmio(phys: u64, len: u64) -> Option<u64> {
     }
     let off = phys & (PAGE - 1);
     let pages = (off + len).div_ceil(PAGE);
-    let _guard = crate::arch::io::IrqGuard::new();
+    let _guard = crate::arch::irq::IrqGuard::new();
     let va = MMIO_NEXT.fetch_add(pages * PAGE, Ordering::Relaxed);
     if va + pages * PAGE > MMIO_END {
         return None;
@@ -689,13 +667,13 @@ pub fn activate_kernel() {
     let pml4 = kernel_cr3();
     if pml4 != 0 {
         // SAFETY: the kernel tables map the running code, stacks and heap.
-        unsafe { crate::arch::regs::write_cr3(pml4) };
+        unsafe { crate::arch::mmu::set_root(pml4) };
     }
 }
 
 fn current_cr3() -> u64 {
     // SAFETY: plain register read.
-    crate::arch::regs::read_cr3() & PHYS_MASK
+    crate::arch::mmu::root() & PHYS_MASK
 }
 
 /// True when PML4 slot `i` is owned by the kernel (shared, never user-mapped).
@@ -914,7 +892,7 @@ impl AddressSpace {
         unsafe { (slot_addr as *mut u64).write_volatile(val) };
         if self.is_active() {
             // SAFETY: the stale translation may sit in the current TLB.
-            unsafe { crate::arch::regs::invlpg(virt & !(PAGE - 1)) };
+            unsafe { crate::arch::mmu::flush_page(virt & !(PAGE - 1)) };
         }
     }
 
@@ -1021,7 +999,7 @@ impl AddressSpace {
     /// The kernel half must be shared (it always is), so the running code
     /// stays mapped; callers switch CR3 on purpose.
     pub unsafe fn activate(&self) {
-        crate::arch::regs::write_cr3(self.pml4);
+        crate::arch::mmu::set_root(self.pml4);
     }
 
     /// True when the kernel half (identity map and kernel image) is shared
@@ -1233,7 +1211,7 @@ impl AddressSpace {
         unsafe { (slot_a as *mut u64).write_volatile(phys | f) };
         if self.is_active() {
             // SAFETY: the stale (not-present) translation may be cached.
-            unsafe { crate::arch::regs::invlpg(virt & !(PAGE - 1)) };
+            unsafe { crate::arch::mmu::flush_page(virt & !(PAGE - 1)) };
         }
         crate::mem::swap::slot_free(s);
         crate::mem::swap::note_swap_in();
@@ -1313,7 +1291,7 @@ impl AddressSpace {
         unsafe { tw_live(pt, i1, phys | f) };
         if self.is_active() {
             // SAFETY: the stale not-present translation may be cached.
-            unsafe { crate::arch::regs::invlpg(virt & !(PAGE - 1)) };
+            unsafe { crate::arch::mmu::flush_page(virt & !(PAGE - 1)) };
         }
         // Charge the running process when it owns this space (a syscall of
         // its own just touched the page -- a minor fault, like ring 3's).
@@ -1509,8 +1487,8 @@ impl AddressSpace {
                 return None;
             }
             // The parent's PTEs changed: drop the stale writable entries.
-            let cr3 = crate::arch::regs::read_cr3();
-            crate::arch::regs::write_cr3(cr3);
+            let cr3 = crate::arch::mmu::root();
+            crate::arch::mmu::set_root(cr3);
         }
         Some(child)
     }
@@ -1558,7 +1536,7 @@ impl AddressSpace {
             }
         }
         // SAFETY: the TLB may hold the old (read-only) entry.
-        unsafe { crate::arch::regs::invlpg(va) };
+        unsafe { crate::arch::mmu::flush_page(va) };
         true
     }
 
@@ -1620,7 +1598,7 @@ impl AddressSpace {
                     if pte & P != 0 {
                         let phys = pte & PHYS_MASK;
                         (slot as *mut u64).write_volatile(0);
-                        crate::arch::regs::invlpg(v);
+                        crate::arch::mmu::flush_page(v);
                         if crate::mem::cow::release(phys) {
                             crate::mem::pmm::free_page(phys);
                         }
@@ -1743,7 +1721,7 @@ impl AddressSpace {
                         let npte = fresh | ((pte | RW) & !PHYS_MASK);
                         (slot as *mut u64).write_volatile(npte);
                         let _ = crate::mem::cow::release(phys);
-                        crate::arch::regs::invlpg(v);
+                        crate::arch::mmu::flush_page(v);
                         pte = npte; // fall through: the rewrite below is a no-op
                     }
                 }
@@ -1766,7 +1744,7 @@ impl AddressSpace {
                 unsafe {
                     (slot as *mut u64).write_volatile(npte);
                     // The TLB may hold the old entry.
-                    crate::arch::regs::invlpg(v);
+                    crate::arch::mmu::flush_page(v);
                 }
             }
             v += PAGE;
@@ -1854,8 +1832,8 @@ impl Drop for AddressSpace {
 
 /// #PF handler: the `crash page` smoke test faults on CRASH_TEST_ADDR and
 /// is recovered by mapping a zeroed page; everything else is fatal.
-pub fn handle_page_fault(frame: &mut IsrFrame) {
-    let cr2 = crate::arch::regs::read_cr2();
+pub fn handle_page_fault(frame: &mut TrapFrame) {
+    let cr2 = crate::arch::mmu::fault_addr();
     let err = frame.errcode;
 
     if cr2 == CRASH_TEST_ADDR && err & 1 == 0 {
@@ -1902,5 +1880,5 @@ pub fn handle_page_fault(frame: &mut IsrFrame) {
          rsi {:#018x}  rdi {:#018x}  rbp {:#018x}  rsp {:#018x}",
         frame.rax, frame.rbx, frame.rcx, frame.rdx, frame.rsi, frame.rdi, frame.rbp, frame.rsp
     );
-    crate::arch::intr::park();
+    crate::arch::irq::park();
 }

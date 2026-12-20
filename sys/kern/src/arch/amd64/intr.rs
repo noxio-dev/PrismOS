@@ -257,31 +257,31 @@ extern "C" fn isr_handler(frame: &mut IsrFrame) {
             IRQ_COUNTS[irq as usize].fetch_add(1, Ordering::Relaxed);
             // Acknowledge the PIC first so the line can fire again while
             // the handler runs (classic EOI-first discipline).
-            crate::hw::apic::eoi(irq);
+            crate::arch::apic::eoi(irq);
             // SAFETY: IRQ table is written only at init with interrupts off.
             let table = unsafe { &*addr_of_mut!(IRQ_TABLE) };
             if let Some(h) = table[irq as usize] {
                 h(frame);
             }
         }
-        0x30 => crate::hw::apic::on_timer(frame.cs & 3 == 3),
+        0x30 => crate::arch::apic::on_timer(frame.cs & 3 == 3),
         0x31 => {
             crate::hw::ahci::on_irq();
-            crate::hw::apic::lapic_eoi();
+            crate::arch::apic::lapic_eoi();
         }
         0x32 => {
-            crate::hw::smp::on_ap_timer();
-            crate::hw::apic::lapic_eoi();
+            crate::arch::smp::on_ap_timer();
+            crate::arch::apic::lapic_eoi();
         }
         0x33 => {
-            crate::hw::smp::on_ipi();
-            crate::hw::apic::lapic_eoi();
+            crate::arch::smp::on_ipi();
+            crate::arch::apic::lapic_eoi();
         }
         0xFF => {} // spurious: no EOI by definition
         _ => {
             crate::kprintln!("\nunexpected interrupt vector {}", v);
             dump_frame(frame);
-            park();
+            super::irq::park();
         }
     }
 }
@@ -348,7 +348,7 @@ fn handle_exception(frame: &mut IsrFrame) {
             if v == 13 {
                 dump_gp_extra(frame);
             }
-            park();
+            super::irq::park();
         }
     }
 }
@@ -412,37 +412,4 @@ fn dump_frame(f: &IsrFrame) {
         f.rax, f.rbx, f.rcx, f.rdx, f.rsi, f.rdi, f.rbp, f.rsp, f.rflags, f.r8, f.r9, f.r10,
         f.r11, f.r12, f.r13, f.r14, f.r15, f.rip, f.cs, f.ss
     );
-}
-
-/// Interrupts off, halt forever.  Used after fatal exceptions.
-pub fn park() -> ! {
-    crate::kprintln!("machine parked (cli; hlt) -- safe to power off or reboot");
-    loop {
-        // SAFETY: deliberate final halt with interrupts masked.
-        unsafe { asm!("cli\nhlt", options(nomem, nostack)) };
-    }
-}
-
-/// Sleep until the next interrupt, from a context that runs with IF=0:
-/// `sti; hlt` (the CPU delays interrupt delivery by one instruction after
-/// `sti`, so the wake-up cannot slip between the two), then `cli` again.
-/// Used by the scheduler's idle loop while only sleeping processes remain.
-#[inline]
-pub fn idle_wait() {
-    // SAFETY: deliberate enable/halt/disable sequence, IF is 0 again after.
-    unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) };
-}
-
-/// Enable interrupts.  (No `preserves_flags`: `sti` modifies RFLAGS.)
-#[inline]
-pub fn sti() {
-    // SAFETY: deliberate interrupt enable.
-    unsafe { asm!("sti", options(nomem, nostack)) };
-}
-
-/// Disable interrupts.  (No `preserves_flags`: `cli` modifies RFLAGS.)
-#[inline]
-pub fn cli() {
-    // SAFETY: deliberate interrupt disable.
-    unsafe { asm!("cli", options(nomem, nostack)) };
 }

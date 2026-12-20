@@ -12,7 +12,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::arch::io::hlt;
+use crate::arch::irq::halt;
 
 const BACKSPACE: u8 = 0x7F;
 
@@ -24,7 +24,7 @@ fn get_char() -> Option<u8> {
     if let Some(c) = crate::hw::kbd::pop_char() {
         return Some(c);
     }
-    if let Some(b) = crate::hw::serial::pop_rx() {
+    if let Some(b) = crate::arch::serial::pop_rx() {
         return Some(b);
     }
     None
@@ -72,7 +72,7 @@ pub fn read_line(buf: &mut [u8]) -> usize {
     loop {
         let Some(c) = get_char() else {
             // Nothing pending: sleep until the next interrupt.
-            hlt();
+            halt();
             continue;
         };
 

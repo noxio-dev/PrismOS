@@ -4,9 +4,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 fn main() {
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
 
-    // Kernel image layout.
-    println!("cargo:rustc-link-arg-bins=-T{dir}/linker.ld");
-    println!("cargo:rerun-if-changed=linker.ld");
+    // Kernel image layout: one linker script per architecture, picked from
+    // the compilation target (Cargo sets CARGO_CFG_TARGET_ARCH from
+    // --target / build.target).  x86_64 -> src/arch/amd64/linker.ld,
+    // aarch64 -> src/arch/arm64/linker.ld.
+    let arch_dir = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("x86_64") => "amd64",
+        Ok("aarch64") => "arm64",
+        Ok(other) => panic!("PrismOS: no port for target_arch `{other}` (see src/arch/README.md)"),
+        Err(_) => panic!("PrismOS: CARGO_CFG_TARGET_ARCH not set"),
+    };
+    let linker = format!("{dir}/src/arch/{arch_dir}/linker.ld");
+    if !std::path::Path::new(&linker).exists() {
+        panic!("PrismOS: missing linker script {linker}");
+    }
+    println!("cargo:rustc-link-arg-bins=-T{linker}");
+    println!("cargo:rerun-if-changed={linker}");
     println!("cargo:rerun-if-changed=build.rs");
 
     // IMPORTANT : sans ça, build.rs ne rétourne que quand linker.ld ou

@@ -189,7 +189,7 @@ pub fn run() {
     let mut paused = false;
     let mut speed = 100i64; // percent
     let mut clock: i64 = 0; // scaled milliseconds
-    let mut last = crate::hw::pit::uptime_ms();
+    let mut last = crate::hw::tick::uptime_ms();
     let mut next_frame = last;
     let mut prev_box: Option<(i32, i32, i32, i32)> = None;
     let (mut frames, mut fps, mut fps_at) = (0u32, 0u32, last);
@@ -233,9 +233,9 @@ pub fn run() {
         }
         hud_dirty |= redraw_hud;
 
-        let now = crate::hw::pit::uptime_ms();
+        let now = crate::hw::tick::uptime_ms();
         if now < next_frame {
-            crate::arch::io::hlt();
+            crate::arch::irq::halt();
             continue;
         }
         next_frame = now + FRAME_MS;

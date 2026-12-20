@@ -19,7 +19,7 @@
 //     process returns to ring 3 -- which happens on every syscall return, so
 //     a program making calls sees its handlers run "between instructions".
 //     SIGCHLD is raised in a parent when a child dies (if it listens);
-//   * delivery pushes the *whole* register frame (IsrFrame) on the user stack
+//   * delivery pushes the *whole* register frame (TrapFrame) on the user stack
 //     below a 128-byte red-zone gap, prefixed with the interrupted signal
 //     mask (phase 3.2), then enters the handler like a call: rdi = signal
 //     number, return address = the restorer the action installed
@@ -75,9 +75,9 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use crate::arch::intr::IsrFrame;
+use crate::arch::TrapFrame;
 use crate::mem::vmm::{USER_BASE, USER_END, USER_SIGCODE};
-use crate::user::fpu::FpuState;
+use crate::arch::fpu::FpuState;
 use crate::user::process;
 use crate::user::usermode::EFAULT;
 
@@ -728,7 +728,7 @@ pub fn sys_sigtimedwait(set_p: u64, info_p: u64, ts_p: u64, sz: u64) -> i64 {
         }
 
         Some(
-            crate::hw::pit::uptime_ms()
+            crate::hw::tick::uptime_ms()
                 .saturating_add(sec.saturating_mul(1000))
                 .saturating_add(nsec / 1_000_000)
         )
@@ -761,7 +761,7 @@ pub fn sys_sigtimedwait(set_p: u64, info_p: u64, ts_p: u64, sz: u64) -> i64 {
         }
 
         if let Some(d) = deadline {
-            if crate::hw::pit::uptime_ms() >= d {
+            if crate::hw::tick::uptime_ms() >= d {
                 return -11; // EAGAIN
             }
         }
@@ -899,7 +899,7 @@ fn broadcast_but_self(me: u64, sig: u64) -> usize {
 /// edited them -- the mask from `uc_sigmask` (minus SIGKILL's bit) and the
 /// x87 / SSE state from `__fpregs_mem`.  The syscall itself "never returns"
 /// a value: the rewritten trap frame is what `sysretq` consumes.
-pub fn sys_sigreturn(frame: &mut IsrFrame) {
+pub fn sys_sigreturn(frame: &mut TrapFrame) {
     let Some(cur) = process::current() else { return };
     let Some(aspace) = cur.aspace.as_ref() else { return };
 
@@ -947,7 +947,7 @@ pub fn sys_sigreturn(frame: &mut IsrFrame) {
     *frame = saved;
 }
 
-fn bad_sigreturn(frame: &mut IsrFrame) -> ! {
+fn bad_sigreturn(frame: &mut TrapFrame) -> ! {
     process::exit_current(process::Outcome::Fault {
         vector: 14,
         err: 0,
@@ -959,12 +959,12 @@ fn bad_sigreturn(frame: &mut IsrFrame) -> ! {
 /// Keep a user-supplied frame from smuggling privileged state in (it lives
 /// in plain user memory: the handler could have rewritten it).  Ring 3
 /// selectors, a user-space rip/rsp, IF forced on, sane flag bits only.
-fn sanitize_user_frame(f: &mut IsrFrame) -> bool {
+fn sanitize_user_frame(f: &mut TrapFrame) -> bool {
     if f.rip < USER_BASE || f.rip >= USER_END || f.rsp < USER_BASE || f.rsp >= USER_END {
         return false;
     }
-    f.cs = crate::arch::gdt::USER_CS as u64 + 3;
-    f.ss = crate::arch::gdt::USER_DS as u64 + 3;
+    f.cs = crate::arch::usermode::USER_CS_RPL3;
+    f.ss = crate::arch::usermode::USER_DS_RPL3;
     // Keep the arithmetic / status flags the code may care about, force IF
     // (a process hiding from the tick would starve the watchdog), drop TF,
     // NT, IOPL, AC, VM and the rest.
@@ -1002,7 +1002,7 @@ pub fn pipe_sigpipe() -> i64 {
 /// or the `sigreturn` trampoline.  Called from the syscall dispatch, just
 /// before `sysretq`.  sigreturn reads this exact layout back -- keep both
 /// in sync.
-pub fn deliver(frame: &mut IsrFrame) {
+pub fn deliver(frame: &mut TrapFrame) {
     // Descriptors in O_ASYNC mode that became ready owe their owners a SIGIO.
     crate::user::fd::sigio::scan();
     // A default-action signal the timer raised (SIGALRM with no handler):

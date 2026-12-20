@@ -25,7 +25,7 @@
 
 use alloc::rc::Rc;
 
-use crate::arch::io::IrqGuard;
+use crate::arch::irq::IrqGuard;
 use crate::user::fd::{copy_in, copy_out};
 
 pub mod ps2;
@@ -297,7 +297,7 @@ fn st() -> &'static mut State {
 }
 
 fn now() -> (i64, i64) {
-    let ms = crate::hw::pit::uptime_ms();
+    let ms = crate::hw::tick::uptime_ms();
     ((ms / 1000) as i64, ((ms % 1000) * 1000) as i64)
 }
 

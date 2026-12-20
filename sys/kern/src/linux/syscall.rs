@@ -31,7 +31,7 @@
 // program that made it: the layer never answers -ENOSYS and lets the
 // caller carry on guessing.
 
-use crate::arch::intr::IsrFrame;
+use crate::arch::TrapFrame;
 use crate::linux::user::fd;
 use crate::user::process;
 
@@ -47,7 +47,7 @@ const SYS_EXIT_GROUP: u64 = 231;
 /// The dispatcher: called from `crate::user::syscall::dispatch` (the ABI
 /// fork) with the trap frame on the current process's kernel stack.  The
 /// exits never return.
-pub extern "C" fn dispatch(frame: &mut IsrFrame) {
+pub extern "C" fn dispatch(frame: &mut TrapFrame) {
     let ret: i64 = match frame.rax {
         SYS_WRITE => fd::sys_write(frame.rdi, frame.rsi, frame.rdx),
         SYS_EXIT | SYS_EXIT_GROUP => {

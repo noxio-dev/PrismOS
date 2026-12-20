@@ -37,7 +37,9 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 
 use crate::arch::cpu::{cpuid, Cpu, Feature};
-use crate::hw::{hpet, pit};
+use crate::arch::hpet;
+use crate::arch::pit;
+use crate::hw::tick;
 
 /// Fixed-point shift of the cycles -> nanoseconds multiplier.
 const SHIFT: u32 = 32;
@@ -294,7 +296,7 @@ pub fn now_ns() -> u64 {
             hpet::counter().wrapping_sub(BASE.load(Ordering::Relaxed)),
             MULT.load(Ordering::Relaxed),
         ),
-        _ => return pit::tick_ms() * 1_000_000,
+        _ => return tick::tick_ms() * 1_000_000,
     };
     LAST.fetch_max(raw, Ordering::Relaxed).max(raw)
 }

@@ -188,15 +188,15 @@ fn sock_of(fd: u64) -> Result<(Rc<FileDesc>, Rc<RefCell<UnixSock>>), i64> {
 static mut PARKED: Vec<u64> = Vec::new();
 
 pub(super) fn parked_enter(pid: u64) {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: interrupts masked, single CPU, nobody else walks the vector.
     unsafe { (*addr_of_mut!(PARKED)).push(pid) };
     // SAFETY: flags came from cli_save on this stack.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
 }
 
 pub(crate) fn parked_leave(pid: u64) {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: as parked_enter.
     unsafe {
         let t = &mut *addr_of_mut!(PARKED);
@@ -205,7 +205,7 @@ pub(crate) fn parked_leave(pid: u64) {
         }
     }
     // SAFETY: as parked_enter.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
 }
 
 /// Something a sleeper may be waiting for just happened: flip every parked
@@ -214,7 +214,7 @@ pub(crate) fn parked_leave(pid: u64) {
 /// process killed while parked is pruned here (it never reached
 /// `parked_leave`).
 pub(crate) fn notify() {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: as parked_enter.
     let pids: Vec<u64> = unsafe {
         let t = &mut *addr_of_mut!(PARKED);
@@ -222,7 +222,7 @@ pub(crate) fn notify() {
         t.clone()
     };
     // SAFETY: as parked_enter.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     for pid in pids {
         process::wake_parked(pid);
     }
@@ -239,11 +239,11 @@ type Key = String;
 static mut REG: Vec<(Key, Weak<RefCell<UnixSock>>)> = Vec::new();
 
 fn reg_lookup(key: &str) -> Option<Rc<RefCell<UnixSock>>> {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: read-only walk with interrupts masked.
     let r = unsafe { (*addr_of_mut!(REG)).iter().find(|(k, _)| k == key).and_then(|(_, w)| w.upgrade()) };
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     r
 }
 
@@ -251,7 +251,7 @@ fn reg_lookup(key: &str) -> Option<Rc<RefCell<UnixSock>>> {
 /// node, so whatever held the old (unlinked) one loses it; an abstract name
 /// that a live socket holds is -EADDRINUSE.
 fn reg_insert(key: &str, sock: &Rc<RefCell<UnixSock>>, replace: bool) -> bool {
-    let flags = crate::arch::io::cli_save();
+    let flags = crate::arch::irq::save_disable();
     // SAFETY: structure change with interrupts masked.
     let ok = unsafe {
         let t = &mut *addr_of_mut!(REG);
@@ -272,7 +272,7 @@ fn reg_insert(key: &str, sock: &Rc<RefCell<UnixSock>>, replace: bool) -> bool {
         unsafe { (*addr_of_mut!(REG)).push((String::from(key), Rc::downgrade(sock))) };
     }
     // SAFETY: as cli_save.
-    unsafe { crate::arch::io::restore_flags(flags) };
+    unsafe { crate::arch::irq::restore(flags) };
     ok
 }
 

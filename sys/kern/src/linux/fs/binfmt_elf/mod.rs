@@ -139,10 +139,8 @@ pub fn load_elf_binary(
         Some(p) => (p.cred.uid, p.cred.euid, p.cred.gid, p.cred.egid),
         None => (0, 0, 0, 0),
     };
-    // SAFETY: CPUID leaf 1 exists on every x86-64 CPU.  (Recent compilers
-    // made the intrinsic safe; older ones still need the block.)
-    #[allow(unused_unsafe)]
-    let hwcap = unsafe { core::arch::x86_64::__cpuid(1) }.edx as u64;
+    // AT_HWCAP: the architecture's CPU capability word (x86: CPUID.1:EDX).
+    let hwcap = crate::arch::cpu::hwcap();
     let aux = stack::Aux {
         phdr: main.phdr.unwrap_or(0),
         phnum: hdr.ehdr.e_phnum as u64,
