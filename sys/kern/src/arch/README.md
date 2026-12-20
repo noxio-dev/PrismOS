@@ -42,6 +42,7 @@ with these names".
 | `pci`       | `cfg_read32`, `cfg_write32` (x86: ports 0xCF8/0xCFC; arm64: ECAM) |
 | `power`     | `restart`, `restart_chipset`, `power_off` |
 | `string`    | `memcpy`, `memmove`, `memset` (`#[no_mangle]`) |
+| `signal`    | the signal frame: `SIGRET_SIZE`, `sigreturn_addr(frame)`, `build_frame(frame, &SigSetup) -> Option<SigBuilt>`, `enter_handler(frame, &SigSetup, &SigBuilt)`, `restore(frame, raw) -> Option<(TrapFrame, mask)>` (types in `user/signal.rs`; the port owns the `ucontext` layout, the saved registers / FP state and how the handler is entered) |
 | `smp`       | `current_cpu`, `init`, `snapshot`, `ipi_ping_all` |
 | `shell`     | `COMMANDS: &[Cmd]` (port-specific debug commands; may be empty) |
 | `ktest`     | `TESTS: &[Test]` (port-specific in-kernel tests; may be empty) |
@@ -74,8 +75,7 @@ Left in place on purpose; they are the work an arm64 port has to face first:
   wait), `user/signal.rs` and `mem/vmm.rs::handle_page_fault` read and write
   those fields directly.  Needs accessor methods (`syscall_nr()`, `arg(n)`,
   `set_ret()`, `pc()`, `sp()`...) on the frame, per port.
-* **Signal frames** (`user/signal.rs`): the `ucontext`/`sigcontext` layout and
-  the trampoline machine code are the Linux x86-64 ones.
+* **Signal frames** are behind `arch::signal` now (see the contract).  Still x86: the trampoline machine code on the `USER_SIGCODE` page (`user/elf.rs`, `user/sysc.rs`); arm64 needs `mov x8, #139; svc #0`.
 * **Page-table format** (`mem/vmm.rs`): the 4-level x86-64 PTE bits, PML4
   split between user and kernel half, PAT.  Only the root/TLB/NX/WC
   primitives are behind `arch::mmu`; the entry format is not.

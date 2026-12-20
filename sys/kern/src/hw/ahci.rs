@@ -435,6 +435,14 @@ fn ata_string(b: &[u8], first_word: usize, out: &mut [u8]) {
 /// Walk the PCI capability list and set up a single-message MSI at
 /// vector 0x31 (edge, fixed, physical destination = this CPU's LAPIC).
 fn setup_msi(dev: &pci::PciDev) -> bool {
+    // ARM64 QEMU virt has no MSI receiver configured yet. AHCI completion
+    // paths already poll PxCI/PxSACT, so keep interrupts disabled and use
+    // that bounded path until GICv2m/ITS routing is available.
+    #[cfg(target_arch = "aarch64")]
+    {
+        let _ = dev;
+        return false;
+    }
     let mut cap = pci::cfg_read8(dev.bus, dev.dev, dev.func, 0x34) as u32 & !0x3;
     if cap == 0 {
         return false;

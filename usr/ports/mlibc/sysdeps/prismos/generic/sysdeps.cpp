@@ -29,6 +29,7 @@
 #include <sys/sysinfo.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/uio.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
 #include <termios.h>
@@ -169,6 +170,30 @@ int Sysdeps<Write>::operator()(int fd, const void *buf, size_t count, ssize_t *b
         if(int e = sc_error(ret); e)
                 return e;
         *bytes_written = static_cast<ssize_t>(ret);
+        return 0;
+}
+
+int Sysdeps<Writev>::operator()(int fd, const struct iovec *iovs, int iovc, ssize_t *bytes_written) {
+        /* No kernel writev: one write per iovec.  No allocation, so it is
+         * safe from signal handlers.  A short write or an error after some
+         * bytes went out stops the loop and reports what was written. */
+        ssize_t total = 0;
+        for(int i = 0; i < iovc; i++) {
+                if(!iovs[i].iov_len)
+                        continue;
+                if(iovs[i].iov_len > static_cast<size_t>(SSIZE_MAX - total))
+                        return total ? 0 : EINVAL;
+                auto ret = sys(PRISM_SYS_WRITE, fd, iovs[i].iov_base, iovs[i].iov_len);
+                if(int e = sc_error(ret); e) {
+                        if(total)
+                                break;
+                        return e;
+                }
+                total += static_cast<ssize_t>(ret);
+                if(static_cast<size_t>(ret) < iovs[i].iov_len)
+                        break;
+        }
+        *bytes_written = total;
         return 0;
 }
 

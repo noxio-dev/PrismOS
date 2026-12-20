@@ -72,12 +72,10 @@
 // 12 sigreturn(), 38 sigaction(sig, act, oldact), 39 sigprocmask(how, set,
 // oldset) (phase 3.2), 112 sigaltstack(ss, old_ss).
 
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::arch::TrapFrame;
 use crate::mem::vmm::{USER_BASE, USER_END, USER_SIGCODE};
-use crate::arch::fpu::FpuState;
 use crate::user::process;
 use crate::user::usermode::EFAULT;
 
@@ -140,50 +138,34 @@ pub const SS_ONSTACK: i32 = 1;
 pub const SS_DISABLE: i32 = 2;
 pub const MINSIGSTKSZ: u64 = 2048;
 
-// The frame pushed at delivery (see the header).  The ucontext_t layout
-// follows mlibc's x86-64 abi-bits/signal.h, field by field:
-//
-//   0    uc_flags      u64
-//   8    uc_link       u64
-//   16   uc_stack      { ss_sp u64, ss_flags i32 (+4 pad), ss_size u64 }
-//   40   uc_mcontext   { gregs[23] u64, fpregs ptr u64, reserved[8] u64 }
-//   296  uc_sigmask    128 bytes (1024-bit sigset_t; the first word is ours)
-//   424  __fpregs_mem  512-byte FXSAVE image
-//   936  __ssp         4 x u64
-//   968  (end)
-const UC_SIZE: usize = 968;
-const UC_STACK: usize = 16;
-const UC_GREGS: usize = 40;
-const UC_FPREGS_PTR: usize = UC_GREGS + 23 * 8; // 224
-const UC_SIGMASK: usize = 296;
-const UC_FPREGS_MEM: usize = 424;
 /// `siginfo_t` is 128 bytes on every Linux ABI.
-const SI_SIZE: usize = 128;
+pub const SI_SIZE: usize = 128;
 
-// gregs indices (mlibc's REG_* order).
-const REG_R8: usize = 0;
-const REG_R9: usize = 1;
-const REG_R10: usize = 2;
-const REG_R11: usize = 3;
-const REG_R12: usize = 4;
-const REG_R13: usize = 5;
-const REG_R14: usize = 6;
-const REG_R15: usize = 7;
-const REG_RDI: usize = 8;
-const REG_RSI: usize = 9;
-const REG_RBP: usize = 10;
-const REG_RBX: usize = 11;
-const REG_RDX: usize = 12;
-const REG_RAX: usize = 13;
-const REG_RCX: usize = 14;
-const REG_RSP: usize = 15;
-const REG_RIP: usize = 16;
-const REG_EFL: usize = 17;
-const REG_CSGSFS: usize = 18;
-const REG_ERR: usize = 19;
-const REG_TRAPNO: usize = 20;
-const REG_OLDMASK: usize = 21;
-const REG_CR2: usize = 22;
+/// What the port needs to push a signal frame (`arch::signal::build_frame`).
+pub struct SigSetup<'a> {
+    pub sig: u64,
+    pub handler: u64,
+    /// Where the handler returns: the libc restorer or the kernel trampoline.
+    pub ret_addr: u64,
+    /// The mask `sigreturn` will give back (stored in the ucontext).
+    pub saved_mask: u32,
+    pub siginfo: &'a [u8; SI_SIZE],
+    pub alt_sp: u64,
+    pub alt_size: u64,
+    /// `uc_stack.ss_flags`: SS_DISABLE / SS_ONSTACK / 0.
+    pub st_flags: i32,
+    /// Push the frame on the alternate stack rather than below the sp.
+    pub use_alt: bool,
+}
+
+/// The frame the port laid out: `buf` goes to user memory at `sp`.
+pub struct SigBuilt {
+    pub sp: u64,
+    pub buf: Vec<u8>,
+    pub info_addr: u64,
+    pub uc_addr: u64,
+}
+
 
 const ESRCH: i64 = 3;
 const EPERM: i64 = 1;
@@ -892,58 +874,25 @@ fn broadcast_but_self(me: u64, sig: u64) -> usize {
 
 // ---------------------------------------------------------------- sigreturn
 
-/// `sigreturn()`: restore what delivery pushed.  At the restorer /
-/// trampoline `frame.rsp` points at the `ucontext_t` (the handler's `ret`
-/// popped the return address right below it).  The general registers, rip,
-/// rflags and rsp come from `uc_mcontext.gregs` -- the handler may have
-/// edited them -- the mask from `uc_sigmask` (minus SIGKILL's bit) and the
-/// x87 / SSE state from `__fpregs_mem`.  The syscall itself "never returns"
-/// a value: the rewritten trap frame is what `sysretq` consumes.
+/// `sigreturn()`: restore what delivery pushed.  The port knows where the
+/// frame is (`sigreturn_addr`) and how to read it back (`restore`: registers,
+/// pc, sp and flags -- the handler may have edited them -- plus the FP state,
+/// the saved mask comes back to us); the mask is applied here, minus
+/// SIGKILL's bit.  The syscall itself "never returns" a value: the rewritten
+/// trap frame is what the return to user mode consumes.
 pub fn sys_sigreturn(frame: &mut TrapFrame) {
     let Some(cur) = process::current() else { return };
     let Some(aspace) = cur.aspace.as_ref() else { return };
 
-    let mut uc = [0u8; UC_SIZE];
-    if !aspace.read(frame.rsp, &mut uc) {
+    let mut raw = alloc::vec![0u8; crate::arch::signal::SIGRET_SIZE];
+    if !aspace.read(crate::arch::signal::sigreturn_addr(frame), &mut raw) {
         bad_sigreturn(frame);
     }
-    let rd = |off: usize| u64::from_le_bytes(uc[off..off + 8].try_into().unwrap());
-    let g = |i: usize| rd(UC_GREGS + i * 8);
-
-    // Start from the trap frame we are in (its vector / errcode bookkeeping
-    // is as good as any) and overwrite what the context carries.
-    let mut saved = *frame;
-    saved.r8 = g(REG_R8);
-    saved.r9 = g(REG_R9);
-    saved.r10 = g(REG_R10);
-    saved.r11 = g(REG_R11);
-    saved.r12 = g(REG_R12);
-    saved.r13 = g(REG_R13);
-    saved.r14 = g(REG_R14);
-    saved.r15 = g(REG_R15);
-    saved.rdi = g(REG_RDI);
-    saved.rsi = g(REG_RSI);
-    saved.rbp = g(REG_RBP);
-    saved.rbx = g(REG_RBX);
-    saved.rdx = g(REG_RDX);
-    saved.rax = g(REG_RAX);
-    saved.rcx = g(REG_RCX);
-    saved.rsp = g(REG_RSP);
-    saved.rip = g(REG_RIP);
-    saved.rflags = g(REG_EFL);
-    if !sanitize_user_frame(&mut saved) {
+    let Some((saved, saved_mask)) = crate::arch::signal::restore(frame, &raw) else {
         // The handler smashed its own context (or crafted one): over.
-        bad_sigreturn(frame);
-    }
-    let saved_mask = rd(UC_SIGMASK) as u32;
+        bad_sigreturn(frame)
+    };
     with_current(|s| s.blocked = saved_mask & !(1 << SIGKILL));
-
-    // The FP state last, once nothing can fail any more: FXRSTOR of the
-    // image the handler left (its MXCSR masked by `from_user`).
-    let fp: &[u8; 512] = uc[UC_FPREGS_MEM..UC_FPREGS_MEM + 512].try_into().unwrap();
-    // SAFETY: the FPU is enabled for user processes; the image is sanitized.
-    unsafe { Box::new(FpuState::from_user(fp)).restore() };
-
     *frame = saved;
 }
 
@@ -951,26 +900,9 @@ fn bad_sigreturn(frame: &mut TrapFrame) -> ! {
     process::exit_current(process::Outcome::Fault {
         vector: 14,
         err: 0,
-        rip: frame.rip,
-        cr2: frame.rsp,
+        rip: frame.pc(),
+        cr2: frame.sp(),
     })
-}
-
-/// Keep a user-supplied frame from smuggling privileged state in (it lives
-/// in plain user memory: the handler could have rewritten it).  Ring 3
-/// selectors, a user-space rip/rsp, IF forced on, sane flag bits only.
-fn sanitize_user_frame(f: &mut TrapFrame) -> bool {
-    if f.rip < USER_BASE || f.rip >= USER_END || f.rsp < USER_BASE || f.rsp >= USER_END {
-        return false;
-    }
-    f.cs = crate::arch::usermode::USER_CS_RPL3;
-    f.ss = crate::arch::usermode::USER_DS_RPL3;
-    // Keep the arithmetic / status flags the code may care about, force IF
-    // (a process hiding from the tick would starve the watchdog), drop TF,
-    // NT, IOPL, AC, VM and the rest.
-    const KEEP: u64 = 0xCD5; // CF PF AF ZF SF DF OF
-    f.rflags = (f.rflags & KEEP) | 0x202;
-    true
 }
 
 // ---------------------------------------------------------------- delivery
@@ -1078,42 +1010,9 @@ pub fn deliver(frame: &mut TrapFrame) {
     let ret_addr = if action.flags & SA_RESTORER != 0 { action.restorer } else { USER_SIGCODE };
 
     // Which stack: the alternate one when the action asks for it and the
-    // program is not already running on it, else the interrupted stack
-    // below the 128-byte red zone.
-    let on_alt = alt.contains(frame.rsp);
-    let base = if action.flags & SA_ONSTACK != 0 && alt.size != 0 && !on_alt {
-        alt.sp + alt.size
-    } else {
-        let Some(b) = frame.rsp.checked_sub(128) else { return };
-        b
-    };
-
-    // Lay the frame out downward from `base`: siginfo, then the ucontext,
-    // then the return address, so that the handler's entry rsp is 8 mod 16
-    // (the state right after a `call`) and the ucontext 16-aligned.
-    let Some(info_addr) = base.checked_sub(SI_SIZE as u64).map(|a| a & !0xF) else { return };
-    let Some(uc_addr) = info_addr.checked_sub(UC_SIZE as u64).map(|a| a & !0xF) else { return };
-    let Some(sp) = uc_addr.checked_sub(8) else { return };
-    let end = info_addr + SI_SIZE as u64;
-
-    // The live x87 / SSE registers still hold the interrupted program's
-    // state (the kernel is soft-float): snapshot them for the frame.
-    // On the heap, not the stack: FXSAVE / FXRSTOR #GP on an address that is
-    // not 16-byte aligned, and the syscall entry path does not hand us the
-    // ABI-aligned kernel stack a `repr(align(16))` local would rely on.
-    let mut fp = Box::new(FpuState::new());
-    // SAFETY: the FPU is enabled for user processes.
-    unsafe { fp.save() };
-
-    // Build the whole block in one buffer, [sp, end), padding included.
-    let mut buf: Vec<u8> = Vec::new();
-    buf.resize((end - sp) as usize, 0);
-    let put64 = |buf: &mut Vec<u8>, addr: u64, v: u64| {
-        let o = (addr - sp) as usize;
-        buf[o..o + 8].copy_from_slice(&v.to_le_bytes());
-    };
-    put64(&mut buf, sp, ret_addr);
-    let uc = |off: usize| uc_addr + off as u64;
+    // program is not already running on it, else the interrupted stack.
+    let on_alt = alt.contains(frame.sp());
+    let use_alt = action.flags & SA_ONSTACK != 0 && alt.size != 0 && !on_alt;
     // uc_stack: what the program has configured, and whether it is on it.
     let st_flags: i32 = if alt.size == 0 {
         SS_DISABLE
@@ -1122,53 +1021,24 @@ pub fn deliver(frame: &mut TrapFrame) {
     } else {
         0
     };
-    put64(&mut buf, uc(UC_STACK), alt.sp);
-    {
-        let o = (uc(UC_STACK + 8) - sp) as usize;
-        buf[o..o + 4].copy_from_slice(&st_flags.to_le_bytes());
-    }
-    put64(&mut buf, uc(UC_STACK + 16), alt.size);
-    // gregs
-    let gregs: [(usize, u64); 23] = [
-        (REG_R8, frame.r8),
-        (REG_R9, frame.r9),
-        (REG_R10, frame.r10),
-        (REG_R11, frame.r11),
-        (REG_R12, frame.r12),
-        (REG_R13, frame.r13),
-        (REG_R14, frame.r14),
-        (REG_R15, frame.r15),
-        (REG_RDI, frame.rdi),
-        (REG_RSI, frame.rsi),
-        (REG_RBP, frame.rbp),
-        (REG_RBX, frame.rbx),
-        (REG_RDX, frame.rdx),
-        (REG_RAX, frame.rax),
-        (REG_RCX, frame.rcx),
-        (REG_RSP, frame.rsp),
-        (REG_RIP, frame.rip),
-        (REG_EFL, frame.rflags),
-        (REG_CSGSFS, (frame.cs & 0xFFFF) | ((frame.ss & 0xFFFF) << 48)),
-        (REG_ERR, frame.errcode),
-        (REG_TRAPNO, frame.vector),
-        (REG_OLDMASK, u64::from(saved_mask)),
-        (REG_CR2, 0),
-    ];
-    for (i, v) in gregs {
-        put64(&mut buf, uc(UC_GREGS + i * 8), v);
-    }
-    put64(&mut buf, uc(UC_FPREGS_PTR), uc(UC_FPREGS_MEM));
-    put64(&mut buf, uc(UC_SIGMASK), u64::from(saved_mask));
-    {
-        let o = (uc(UC_FPREGS_MEM) - sp) as usize;
-        buf[o..o + 512].copy_from_slice(fp.as_bytes());
-    }
-    // siginfo_t
-    {
-        let si = build_siginfo(sig, rec);
-        let o = (info_addr - sp) as usize;
-        buf[o..o + SI_SIZE].copy_from_slice(&si);
-    }
+    let siginfo = build_siginfo(sig, rec);
+    let setup = SigSetup {
+        sig,
+        handler: action.handler,
+        ret_addr,
+        saved_mask,
+        siginfo: &siginfo,
+        alt_sp: alt.sp,
+        alt_size: alt.size,
+        st_flags,
+        use_alt,
+    };
+
+    // The port lays the frame out (return address / lr, siginfo, ucontext
+    // with the saved registers and FP state).  No room: the signal stays
+    // pending.
+    let Some(built) = crate::arch::signal::build_frame(frame, &setup) else { return };
+    let (sp, end) = (built.sp, built.sp + built.buf.len() as u64);
 
     // The pages we touch may be copy-on-write after a fork: resolve EVERY
     // page of [sp, end) first, then write (a failure leaves the signal
@@ -1181,12 +1051,12 @@ pub fn deliver(frame: &mut TrapFrame) {
         ok &= aspace.ensure_writable(page);
         page += 0x1000;
     }
-    ok &= aspace.write(sp, &buf, false);
+    ok &= aspace.write(sp, &built.buf, false);
     if !ok {
         process::exit_current(process::Outcome::Fault {
             vector: 14,
             err: 0x6, // user-mode write, not present
-            rip: frame.rip,
+            rip: frame.pc(),
             cr2: sp,
         });
     }
@@ -1209,21 +1079,8 @@ pub fn deliver(frame: &mut TrapFrame) {
         s.blocked = m;
     });
 
-    // The handler starts from a pristine FPU (the saved image is in the
-    // frame) and with the direction flag clear, as the ABI promises.
-    // SAFETY: as above.
-    unsafe { Box::new(FpuState::new()).restore() };
-
-    // Enter the handler like a call: rdi = signal, rsi / rdx = siginfo /
-    // ucontext (only an SA_SIGINFO handler looks at them), rax = 0
-    // (clobbered by design), return address = restorer / trampoline.
-    frame.rdi = sig;
-    frame.rsi = info_addr;
-    frame.rdx = uc_addr;
-    frame.rax = 0;
-    frame.rip = action.handler;
-    frame.rsp = sp;
-    frame.rflags &= !0x400; // DF
+    // Finally enter the handler (the port also gives it a pristine FPU).
+    crate::arch::signal::enter_handler(frame, &setup, &built);
 }
 
 /// The 128-byte `siginfo_t` of signal `sig`: signo, errno 0, the code, and

@@ -21,6 +21,9 @@ struct PrismOSSysdepTags :
         Exit,
         Write,
         Read,
+        /* writev(): no kernel syscall, served in user space over Write
+         * (signal-safe, no allocation) so mlibc's logging fallback is gone */
+        Writev,
         Open,
         Seek,
         Close,

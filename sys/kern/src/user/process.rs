@@ -901,8 +901,8 @@ pub fn fork_current(frame: &TrapFrame) -> i64 {
     let child_cr3 = aspace.cr3();
     // The child resumes as if fork() had just returned 0.
     let mut child_frame = *frame;
-    child_frame.rax = 0;
-    child_frame.rflags = (child_frame.rflags | 0x200) & !0x100; // IF on, TF off
+    child_frame.set_ret(0);
+    child_frame.resume_flags(); // IF on, TF off
     match spawn_common(
         name,
         Some(aspace),
@@ -1225,10 +1225,7 @@ pub(crate) extern "C" fn proc_start() -> ! {
             // A fork child (phase 2.5): the parent's syscall frame, rax = 0.
             // It was sanitised at fork time; the ring 3 selectors are kept
             // as a belt-and-braces invariant.
-            if f.cs & 3 != 3 {
-                f.cs = crate::arch::usermode::USER_CS_RPL3;
-                f.ss = crate::arch::usermode::USER_DS_RPL3;
-            }
+            f.ensure_user_mode();
             // SAFETY: the frame holds a full ring 3 context, interrupts
             // masked until iretq turns them back on in ring 3.
             unsafe { usermode::iretq_to_user(&mut f) }
@@ -1959,10 +1956,10 @@ pub fn clone_current(frame: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid:
 
     // The child resumes as if clone() had just returned 0, on its own stack.
     let mut child_frame = *frame;
-    child_frame.rax = 0;
-    child_frame.rflags = (child_frame.rflags | 0x200) & !0x100; // IF on, TF off
+    child_frame.set_ret(0);
+    child_frame.resume_flags(); // IF on, TF off
     if stack != 0 {
-        child_frame.rsp = stack;
+        child_frame.set_sp(stack);
     }
     match spawn_common(
         name,
@@ -2310,9 +2307,9 @@ pub fn run_until_idle() {
 /// caller filters NMI (vector 2) out before calling.  Never returns.
 pub fn on_user_exception(frame: &mut TrapFrame) -> ! {
     exit_current(Outcome::Fault {
-        vector: frame.vector,
-        err: frame.errcode,
-        rip: frame.rip,
+        vector: frame.trap_number(),
+        err: frame.fault_code(),
+        rip: frame.pc(),
         cr2: crate::arch::mmu::fault_addr(),
     });
 }

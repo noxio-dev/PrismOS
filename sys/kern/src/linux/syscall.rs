@@ -48,10 +48,10 @@ const SYS_EXIT_GROUP: u64 = 231;
 /// fork) with the trap frame on the current process's kernel stack.  The
 /// exits never return.
 pub extern "C" fn dispatch(frame: &mut TrapFrame) {
-    let ret: i64 = match frame.rax {
-        SYS_WRITE => fd::sys_write(frame.rdi, frame.rsi, frame.rdx),
+    let ret: i64 = match frame.syscall_nr() {
+        SYS_WRITE => fd::sys_write(frame.arg(0), frame.arg(1), frame.arg(2)),
         SYS_EXIT | SYS_EXIT_GROUP => {
-            process::exit_current(process::Outcome::Exited(frame.rdi))
+            process::exit_current(process::Outcome::Exited(frame.arg(0)))
         }
         nr => {
             // Not in the table: say so, then stop the program (SIGSYS is
@@ -61,7 +61,7 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
             process::exit_current(process::Outcome::Signaled(31))
         }
     };
-    frame.rax = ret as u64;
+    frame.set_ret(ret as u64);
     // A pending signal goes out between the return value and the drop into
     // ring 3, like on the PrismOS side (same frame, same trampoline page).
     // A Linux program cannot install handlers yet, so delivery today is

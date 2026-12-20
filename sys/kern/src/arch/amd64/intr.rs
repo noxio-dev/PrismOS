@@ -413,3 +413,96 @@ fn dump_frame(f: &IsrFrame) {
         f.r11, f.r12, f.r13, f.r14, f.r15, f.rip, f.cs, f.ss
     );
 }
+
+// Portable accessors (same names as arch/arm64/frame.rs), so the syscall
+// layer does not spell x86 register names.  Linux x86-64 syscall ABI:
+// number in rax, arguments rdi rsi rdx r10 r8 r9, result in rax.
+impl IsrFrame {
+    /// Syscall number.
+    #[inline]
+    pub fn syscall_nr(&self) -> u64 {
+        self.rax
+    }
+
+    /// Syscall argument `n` (0..=5).
+    #[inline]
+    pub fn arg(&self, n: usize) -> u64 {
+        match n {
+            0 => self.rdi,
+            1 => self.rsi,
+            2 => self.rdx,
+            3 => self.r10,
+            4 => self.r8,
+            5 => self.r9,
+            _ => 0,
+        }
+    }
+
+    /// Set the syscall return value.
+    #[inline]
+    pub fn set_ret(&mut self, v: u64) {
+        self.rax = v;
+    }
+
+    #[inline]
+    pub fn pc(&self) -> u64 {
+        self.rip
+    }
+
+    #[inline]
+    pub fn sp(&self) -> u64 {
+        self.rsp
+    }
+}
+
+// More portable accessors (same names as arch/arm64/frame.rs): fault
+// reporting and the few frame edits fork / clone / exec make.
+impl IsrFrame {
+    /// Did the interrupt / exception come from user mode?  (CS.RPL == 3.)
+    #[inline]
+    pub fn from_user(&self) -> bool {
+        self.cs & 3 == 3
+    }
+
+    /// The CPU's trap number (x86: the IDT vector).
+    #[inline]
+    pub fn trap_number(&self) -> u64 {
+        self.vector
+    }
+
+    /// The page-fault error code in x86 format: bit 0 present, 1 write,
+    /// 2 user, 4 instruction fetch.  (Other ports synthesise this format.)
+    #[inline]
+    pub fn fault_code(&self) -> u64 {
+        self.errcode
+    }
+
+    #[inline]
+    pub fn set_sp(&mut self, v: u64) {
+        self.rsp = v;
+    }
+
+    /// Resume with interrupts on and single-step off (RFLAGS.IF set, TF clear).
+    #[inline]
+    pub fn resume_flags(&mut self) {
+        self.rflags = (self.rflags | 0x200) & !0x100;
+    }
+
+    /// Belt and braces: make sure the frame returns to ring 3.
+    #[inline]
+    pub fn ensure_user_mode(&mut self) {
+        if self.cs & 3 != 3 {
+            self.cs = super::usermode::USER_CS_RPL3;
+            self.ss = super::usermode::USER_DS_RPL3;
+        }
+    }
+
+    /// Print the general registers (fatal-fault report).
+    pub fn dump_regs(&self) {
+        crate::kprintln!(
+            "rax {:#018x}  rbx {:#018x}  rcx {:#018x}  rdx {:#018x}\n\
+             rsi {:#018x}  rdi {:#018x}  rbp {:#018x}  rsp {:#018x}",
+            self.rax, self.rbx, self.rcx, self.rdx, self.rsi, self.rdi, self.rbp, self.rsp
+        );
+    }
+}

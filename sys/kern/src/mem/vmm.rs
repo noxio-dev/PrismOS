@@ -35,8 +35,14 @@ pub const PAGE: u64 = 4096;
 pub const PAGE_2M: u64 = 2 * 1024 * 1024;
 pub const PAGE_1G: u64 = 1024 * 1024 * 1024;
 pub const KERNBASE: u64 = 0xFFFF_FFFF_8000_0000;
+#[cfg(target_arch = "x86_64")]
 pub const DIRECT_MAP_BASE: u64 = 0xFFFF_8880_0000_0000;
+#[cfg(target_arch = "aarch64")]
+pub const DIRECT_MAP_BASE: u64 = 0; // identity map while ARM64 MMU is off
+#[cfg(target_arch = "x86_64")]
 pub const HEAP_BASE: u64 = KERNBASE + 0x1000_0000; // +256 MiB above KERNBASE
+#[cfg(target_arch = "aarch64")]
+pub const HEAP_BASE: u64 = 0x4100_0000; // reserved identity-mapped bootstrap heap
 pub const HEAP_SIZE: u64 = 16 * 1024 * 1024;
 
 /// Address the `crash page` command faults on; recovered by the #PF handler.
@@ -284,6 +290,14 @@ fn enable_pat_wc() -> bool {
 
 /// Build the kernel page tables and switch CR3.
 pub fn init(bi: &BootInfo) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        // The current arm64 bring-up runs with the loader's MMU-off identity
+        // address space. The linker reserves the heap below the first 32 MiB
+        // of QEMU RAM; user mappings need the arm64 page-table backend.
+        let _ = bi;
+        return true;
+    }
     // NX first: a PTE with bit 63 set faults as "reserved bit" when NXE
     // is off, so the bit must be live before any NX entry exists.
     crate::arch::mmu::enable_nx();
@@ -550,6 +564,10 @@ pub fn init(bi: &BootInfo) -> bool {
 /// heap::init).  Stops at the first page the PMM cannot supply and returns
 /// the number of bytes actually mapped, contiguous from HEAP_BASE.
 pub fn map_heap(size: u64) -> u64 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        return size.min(HEAP_SIZE) & !(PAGE - 1);
+    }
     let end = HEAP_BASE + (size.min(HEAP_SIZE) & !(PAGE - 1));
     let mut v = HEAP_BASE;
     while v < end {
@@ -568,6 +586,18 @@ pub fn map_heap(size: u64) -> u64 {
 /// for page tables and other users: when it cannot cover the whole region
 /// nothing is mapped and 0 is returned.  Returns the number of bytes mapped.
 pub fn map_region(virt: u64, size: u64) -> u64 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        // The linker reserves this identity-mapped RAM window for the
+        // framebuffer back buffer. Other dynamic mappings need ARM64 page
+        // tables, which are not part of this MMU-off boot path.
+        const BACK_START: u64 = 0x4400_0000;
+        const BACK_END: u64 = 0x4500_0000;
+        if virt >= BACK_START && virt.checked_add(size).is_some_and(|end| end <= BACK_END) {
+            return size.div_ceil(PAGE) * PAGE;
+        }
+        return 0;
+    }
     let pages = size.div_ceil(PAGE);
     let free = crate::mem::pmm::stats_snapshot().free_pages.load(Ordering::Relaxed);
     // Keep 1 MiB + the page-table pages we may need for ourselves.
@@ -1834,7 +1864,7 @@ impl Drop for AddressSpace {
 /// is recovered by mapping a zeroed page; everything else is fatal.
 pub fn handle_page_fault(frame: &mut TrapFrame) {
     let cr2 = crate::arch::mmu::fault_addr();
-    let err = frame.errcode;
+    let err = frame.fault_code();
 
     if cr2 == CRASH_TEST_ADDR && err & 1 == 0 {
         // The deliberate not-present fault: map a fresh zero page RW+NX and
@@ -1843,7 +1873,7 @@ pub fn handle_page_fault(frame: &mut TrapFrame) {
             if map_4k(cr2 & !(PAGE - 1), phys, RW | NX) {
                 crate::kprintln!(
                     "\npage fault #PF at {:#x} (cr2 {:#x}): page mapped, continuing",
-                    frame.rip,
+                    frame.pc(),
                     cr2
                 );
                 return;
@@ -1866,7 +1896,7 @@ pub fn handle_page_fault(frame: &mut TrapFrame) {
     };
     crate::kprintln!(
         "\npage fault #PF at {:#x}, cr2 {:#x} ({}), errcode {:#x}",
-        frame.rip,
+        frame.pc(),
         cr2,
         why,
         err
@@ -1875,10 +1905,6 @@ pub fn handle_page_fault(frame: &mut TrapFrame) {
         Some(p) => crate::kprintln!("cr2 maps to physical {:#x}", p),
         None => crate::kprintln!("cr2 is unmapped"),
     }
-    crate::kprintln!(
-        "rax {:#018x}  rbx {:#018x}  rcx {:#018x}  rdx {:#018x}\n\
-         rsi {:#018x}  rdi {:#018x}  rbp {:#018x}  rsp {:#018x}",
-        frame.rax, frame.rbx, frame.rcx, frame.rdx, frame.rsi, frame.rdi, frame.rbp, frame.rsp
-    );
+    frame.dump_regs();
     crate::arch::irq::park();
 }

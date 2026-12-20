@@ -159,7 +159,55 @@ pub fn init() -> usize {
     // SAFETY: boot context.
     unsafe { COUNT = 0 };
     scan_bus(0, &mut visited);
+    #[cfg(target_arch = "aarch64")]
+    assign_qemu_virt_bars();
     devices().len()
+}
+
+/// QEMU virt starts a `-kernel` guest without firmware resource allocation.
+/// Assign the discovered memory BARs in its low PCI aperture before a device
+/// driver tries to map them. The PCI command register remains under each
+/// driver's control.
+#[cfg(target_arch = "aarch64")]
+fn assign_qemu_virt_bars() {
+    let mut next = 0x1000_0000u64;
+    let mut next_io = 0xC000u64;
+    let count = unsafe { COUNT };
+    for di in 0..count {
+        let d = unsafe { DEVICES[di] };
+        let mut i = 0usize;
+        while i < 6 {
+            let Some(bar) = d.bar(i) else { i += 1; continue };
+            if bar.io && bar.addr == 0 && bar.size != 0 {
+                let size = bar.size.next_power_of_two().max(4);
+                next_io = (next_io + size - 1) & !(size - 1);
+                if next_io.checked_add(size).is_none_or(|end| end > 0x1_0000) { break; }
+                let flags = d.bars[i] & 3;
+                cfg_write32(d.bus, d.dev, d.func, 0x10 + i as u8 * 4, next_io as u32 | flags);
+                unsafe { DEVICES[di].bars[i] = next_io as u32 | flags; }
+                next_io += size;
+                i += 1;
+                continue;
+            }
+            if !bar.io && bar.addr == 0 && bar.size != 0 {
+                let size = bar.size.next_power_of_two().max(4096);
+                next = (next + size - 1) & !(size - 1);
+                if next.checked_add(size).is_none_or(|end| end > 0x3f00_0000) { break; }
+                let off = 0x10 + i as u8 * 4;
+                let flags = d.bars[i] & 0xF;
+                cfg_write32(d.bus, d.dev, d.func, off, next as u32 | flags);
+                if bar.is64 && i < 5 {
+                    cfg_write32(d.bus, d.dev, d.func, off + 4, (next >> 32) as u32);
+                    unsafe { DEVICES[di].bars[i + 1] = (next >> 32) as u32; }
+                }
+                unsafe { DEVICES[di].bars[i] = next as u32 | flags; }
+                next += size;
+                i += if bar.is64 { 2 } else { 1 };
+                continue;
+            }
+            i += 1;
+        }
+    }
 }
 
 pub fn devices() -> &'static [PciDev] {
@@ -192,13 +240,7 @@ impl PciDev {
             return None;
         }
         let raw = self.bars[i];
-        if raw == 0 {
-            return None;
-        }
         let off = 0x10 + 4 * i as u8;
-        let io = raw & 1 != 0;
-        let is64 = !io && (raw >> 1) & 3 == 2;
-        let prefetch = !io && raw & 8 != 0;
         let cmd = self.read_command();
         // Decoding must be off while the BAR holds the all-ones probe value.
         cfg_write16(self.bus, self.dev, self.func, 0x04, cmd & !(CMD_IO | CMD_MEM));
@@ -209,6 +251,11 @@ impl PciDev {
             v
         };
         let lo = probe(off, raw);
+        // A 32-bit memory BAR with no firmware assignment reads as zero,
+        // although writing all ones still reveals its implemented size.
+        let io = raw & 1 != 0 || (raw == 0 && lo & 1 != 0);
+        let is64 = !io && ((raw >> 1) & 3 == 2 || (raw == 0 && lo & 6 == 4));
+        let prefetch = !io && (raw & 8 != 0 || (raw == 0 && lo & 8 != 0));
         let (addr, size);
         if io {
             addr = (raw & !3) as u64;
@@ -226,6 +273,7 @@ impl PciDev {
             size = (!m).wrapping_add(1) & 0xFFFF_FFFF;
         }
         cfg_write16(self.bus, self.dev, self.func, 0x04, cmd);
+        if size == 0 { return None; }
         Some(Bar { addr, size, io, prefetch, is64 })
     }
 }

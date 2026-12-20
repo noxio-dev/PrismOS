@@ -28,6 +28,7 @@ pub mod regs;
 pub mod rtc;
 pub mod serial;
 pub mod shell;
+pub mod signal;
 pub mod string;
 pub mod smp;
 pub mod tss;

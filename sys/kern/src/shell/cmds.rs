@@ -159,8 +159,12 @@ fn cmd_help(_args: &mut Args) {
 }
 
 fn cmd_version(_args: &mut Args) {
-    crate::kprintln!("PrismOS kernel {} (build {}) (Rust, x86_64)",
-                 env!("CARGO_PKG_VERSION"), env!("BUILD_DATE"));
+    #[cfg(target_arch = "x86_64")]
+    const ARCH: &str = "x86_64";
+    #[cfg(target_arch = "aarch64")]
+    const ARCH: &str = "aarch64";
+    crate::kprintln!("PrismOS kernel {} (build {}) (Rust, {})",
+                 env!("CARGO_PKG_VERSION"), env!("BUILD_DATE"), ARCH);
 }
 
 fn cmd_echo(args: &mut Args) {

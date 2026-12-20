@@ -22,7 +22,10 @@ use crate::boot::Framebuffer;
 use crate::console::unifont;
 
 /// Virtual address of the back buffer (unused hole above the kernel heap).
+#[cfg(target_arch = "x86_64")]
 const BACK_BASE: u64 = crate::mem::vmm::KERNBASE + 0x2000_0000;
+#[cfg(target_arch = "aarch64")]
+const BACK_BASE: u64 = 0x4400_0000;
 /// Largest back buffer we are willing to build (4K at 32 bpp is ~33 MB).
 const BACK_MAX: u64 = 48 * 1024 * 1024;
 
