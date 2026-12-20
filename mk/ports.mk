@@ -119,6 +119,15 @@ $B/busybox.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(BUSYBOX_PORT_FILES
 	sh usr/ports/busybox/build.sh
 	@touch $@
 
+NCURSES_PORT_FILES := $(shell find usr/ports/ncurses -type f | sort)
+
+.PHONY: ncurses
+ncurses: $B/ncurses.stamp
+$B/ncurses.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(NCURSES_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/ncurses/build.sh
+	@touch $@
+	
 # ---- phase 4.2: nano, a full-screen editor on the console -------------------
 # usr/ports/nano cross-builds GNU nano 9.3 on ncurses 6.6 -- the curses layer
 # is part of the port and ships DYNAMIC: ncurses builds both models
@@ -142,6 +151,12 @@ $B/busybox.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(BUSYBOX_PORT_FILES
 
 NANO_PORT_FILES := $(shell find usr/ports/nano -type f | sort)
 
+nano: $B/nano.stamp
+$B/nano.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/ncurses.stamp $(NANO_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/nano/build.sh
+	@touch $@
+
 # doom's data: the shareware IWAD is not redistributable, so the build
 # does not fetch it -- the user drops one in the tree and the root
 # target copies it into the image at the directory doom's d_iwad.c
@@ -152,12 +167,6 @@ NANO_PORT_FILES := $(shell find usr/ports/nano -type f | sort)
 # exits with the game's own "no IWAD found" report.
 DOOM_WAD ?= $(firstword $(wildcard doom1.wad DOOM1.WAD doom.wad))
 DOOM_PORT_FILES := $(shell find usr/pkg/doom/src/main.c usr/pkg/doom/prism.toml | sort)
-
-nano: $B/nano.stamp
-$B/nano.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(NANO_PORT_FILES)
-	@mkdir -p $(@D)
-	sh usr/ports/nano/build.sh
-	@touch $@
 
 # ---- phase 4.3: C++ -- libstdc++ with threads, the shared libgcc ---------------
 # usr/ports/libstdcxx is the "gcc pass 2": a second gcc build, after mlibc,
@@ -369,6 +378,20 @@ $B/xf86-input-evdev.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xserver.
 	sh usr/ports/xf86-input-evdev/build.sh
 	@touch $@
 
+.PHONY: libxpm
+libxpm: $(B)/libxpm.stamp
+
+$(B)/libxpm.stamp:
+	sh usr/ports/libxpm/build.sh
+	touch $@
+	
+.PHONY: libxaw
+libxaw: $(B)/libxaw.stamp
+
+$(B)/libxaw.stamp:
+	sh usr/ports/libxaw/build.sh
+	touch $@
+
 # ---- xeyes (libICE, libSM, libXt, libXext, libXmu, libXrender, xeyes) -------
 XEYES_PORT_FILES := $(shell find usr/ports/xeyes -type f | sort) usr/ports/libdrm/prism-cc usr/ports/xserver/prism-dyncc
 
@@ -386,6 +409,17 @@ $B/twm.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.s
 	@mkdir -p $(@D)
 	sh usr/ports/twm/build.sh
 	@touch $@
+
+.PHONY: xterm
+xterm: $B/xterm.stamp
+
+$B/xterm.stamp: usr/ports/xterm/build.sh \
+                usr/ports/xserver/prism-dyncc \
+                $B/ncurses.stamp \
+                $(B)/libxaw.stamp \
+                $(B)/libxpm.stamp
+	sh usr/ports/xterm/build.sh
+	touch $@
 
 # The applets the image carries as /usr/bin symlinks to busybox: the
 # roadmap's own list (3.4.1's ash ls cat echo mkdir rm cp mv + 3.4.4's ps
