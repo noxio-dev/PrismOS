@@ -378,6 +378,15 @@ $B/xeyes.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore
 	sh usr/ports/xeyes/build.sh
 	@touch $@
 
+TWM_PORT_FILES := usr/ports/twm/build.sh
+
+twm: $B/twm.stamp
+
+$B/twm.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $(TWM_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/twm/build.sh
+	@touch $@
+
 # The applets the image carries as /usr/bin symlinks to busybox: the
 # roadmap's own list (3.4.1's ash ls cat echo mkdir rm cp mv + 3.4.4's ps
 # mount df grep sed awk tar vi) plus the small utilities a session leans
