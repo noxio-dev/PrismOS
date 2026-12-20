@@ -246,16 +246,16 @@ do_zlib() {
 	mkdir -p "$WORK"
 	cp -R "$SRC/$ZD" "$WORK/zlib"
 	cd "$WORK/zlib"
-	say zlib "configure --static (CC=prism-cc)"
+	say zlib "configure (CC=prism-cc)"
 	env CC="$CC" AR="$PREFIX/bin/x86_64-prismos-ar" \
 	    RANLIB="$PREFIX/bin/x86_64-prismos-ranlib" \
 	    NM="$PREFIX/bin/x86_64-prismos-nm" \
-	    CFLAGS="-O2" \
-	    ./configure --static --prefix=/usr --uname=prismos \
+	    CFLAGS="-O2 -fPIC" \
+	    ./configure --prefix=/usr --uname=prismos \
 		> "$WORK/zlib-configure.log" 2>&1 \
 		|| { tail -n 30 "$WORK/zlib-configure.log" >&2; die "zlib configure failed (log: $WORK/zlib-configure.log, configure.log in the tree)"; }
-	say zlib "make libz.a"
-	make -j"$JOBS" libz.a > "$WORK/zlib-build.log" 2>&1 \
+	say zlib "make libz.a libz.so"
+	make -j"$JOBS" libz.a libz.so.1.3.1 > "$WORK/zlib-build.log" 2>&1 \
 		|| { tail -n 40 "$WORK/zlib-build.log" >&2; die "zlib build failed (log: $WORK/zlib-build.log)"; }
 	mkdir -p "$SYSROOT"
 	make install DESTDIR="$SYSROOT" > "$WORK/zlib-install.log" 2>&1 \
@@ -326,7 +326,7 @@ do_freetype() {
 	# shellcheck disable=SC2086
 	meson setup "$WORK/freetype-build" "$SRC/$FD" --cross-file "$WORK/freetype-cross.txt" \
 		--prefix=/usr --libdir=lib --buildtype=release \
-		-Ddefault_library=static -Db_lundef=false $opts \
+		-Ddefault_library=both -Db_lundef=false $opts \
 		> "$WORK/freetype-setup.log" 2>&1 \
 		|| { tail -n 40 "$WORK/freetype-setup.log" >&2; die "freetype meson setup failed (log: $WORK/freetype-setup.log; $WORK/freetype-build/meson-logs/meson-log.txt)"; }
 	say freetype "ninja -j$JOBS"
@@ -374,7 +374,8 @@ autotools_pkg() {
 		cfg_has "$sd/configure" "${fl#--disable-}" && extra="$extra $fl"
 	done
 
-	say "$p" "configure --host=x86_64-prismos --disable-shared"
+	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; s/linux\*)/linux*|prismos*)/g; s/linux\* |/linux* | prismos* |/g' "$sd/configure"
+	say "$p" "configure --host=x86_64-prismos --enable-shared --enable-static"
 	BUILD=$(sh "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
 	# shellcheck disable=SC2086
 	env CC="$CC" \
@@ -382,22 +383,22 @@ autotools_pkg() {
 	    RANLIB="$PREFIX/bin/x86_64-prismos-ranlib" \
 	    NM="$PREFIX/bin/x86_64-prismos-nm" \
 	    STRIP="$PREFIX/bin/x86_64-prismos-strip" \
-	    CFLAGS="-O2" \
+	    CFLAGS="-O2 -fPIC" \
 	    CPPFLAGS="-I$SYSROOT/usr/include" \
 	    LDFLAGS="-L$SYSROOT/usr/lib" \
 	    PKG_CONFIG=pkg-config \
 	"$sd/configure" \
 		--build="$BUILD" --host=x86_64-prismos --prefix=/usr \
-		--disable-shared --enable-static --disable-dependency-tracking \
+		--enable-shared --enable-static --disable-dependency-tracking \
 		--disable-nls --disable-rpath \
 		$extra "$@" \
 		> "$WORK/$p-configure.log" 2>&1 \
 		|| { tail -n 40 "$WORK/$p-configure.log" >&2; die "$p configure failed (log: $WORK/$p-configure.log, config.log in $WORK/$p)"; }
 	say "$p" "make -j$JOBS"
-	make -j"$JOBS" > "$WORK/$p-build.log" 2>&1 \
+	make -j"$JOBS" noinst_PROGRAMS= > "$WORK/$p-build.log" 2>&1 \
 		|| { tail -n 40 "$WORK/$p-build.log" >&2; die "$p build failed (log: $WORK/$p-build.log)"; }
 	mkdir -p "$SYSROOT"
-	make install DESTDIR="$SYSROOT" > "$WORK/$p-install.log" 2>&1 \
+	make install DESTDIR="$SYSROOT" noinst_PROGRAMS= > "$WORK/$p-install.log" 2>&1 \
 		|| { tail -n 30 "$WORK/$p-install.log" >&2; die "$p install failed (log: $WORK/$p-install.log)"; }
 	# libtool leaves .la files whose paths name the build machine
 	find "$SYSROOT/usr/lib" -name '*.la' -exec rm -f {} + 2>/dev/null || true
