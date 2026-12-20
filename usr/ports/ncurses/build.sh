@@ -271,11 +271,30 @@ do_stage() {
     tic -x -o "$OUT/terminfo" "$src_info"
 
     mkdir -p "$XORG_SYSROOT/usr/include" "$XORG_SYSROOT/usr/lib"
+
+    mkdir -p "$XORG_SYSROOT/usr/include" "$XORG_SYSROOT/usr/lib"
+
     cp -a "$OUT/usr/include/." "$XORG_SYSROOT/usr/include/"
     cp -a "$OUT/usr/lib/." "$XORG_SYSROOT/usr/lib/"
-    dso_real=$(basename "$dsoinst")
-    ln -sfn "$dso_real" "$XORG_SYSROOT/usr/lib/libncursesw.so.$major"
-    ln -sfn "libncursesw.so.$major" "$XORG_SYSROOT/usr/lib/libncursesw.so"
+
+    # Install the actual shared library
+    install -m 755 "$OUT/libncursesw.so.$major" \
+        "$XORG_SYSROOT/usr/lib/libncursesw.so.$major"
+
+    # Create linker symlink
+    ln -sfn "libncursesw.so.$major" \
+        "$XORG_SYSROOT/usr/lib/libncursesw.so"
+
+    # Verify both library and symlink
+    [ -f "$XORG_SYSROOT/usr/lib/libncursesw.so.$major" ] || {
+        echo "ports/ncurses: versioned DSO missing from XORG_SYSROOT" >&2
+        exit 1
+    }
+
+    [ -e "$XORG_SYSROOT/usr/lib/libncursesw.so" ] || {
+        echo "ports/ncurses: linker symlink is broken" >&2
+        exit 1
+    }
 
     mkdir -p "$NANO_OUT/terminfo/p"
     cp -f "$OUT/libncursesw.so.$major" "$NANO_OUT/libncursesw.so.$major"

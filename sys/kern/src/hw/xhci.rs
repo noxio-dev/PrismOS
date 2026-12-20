@@ -1176,6 +1176,9 @@ fn probe(d: &pci::PciDev, idx: usize) -> bool {
     if bar.io || bar.size < 0x1000 {
         return false;
     }
+    if bar.addr == 0 {
+        return false;
+    }
     d.enable(pci::CMD_MEM | pci::CMD_BUS_MASTER | pci::CMD_INTX_DISABLE);
     let Some(cap) = hal::map_bar(bar.addr, bar.size.min(0x10_0000)) else { return false };
     let lenver = hal::rd32(cap);
@@ -1333,5 +1336,4 @@ pub fn poll() {
         }
     }
     usbhc::poll(); // EHCI / OHCI / UHCI keyboards
-    usbhid::tick(); // once per timer tick, whatever the controller
 }

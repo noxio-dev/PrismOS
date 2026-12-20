@@ -964,6 +964,11 @@ pub fn on_irq() {
 
 /// Next decoded character, or None (for the line discipline).
 pub fn pop_char() -> Option<u8> {
+    // ARM64 QEMU virt has no i8042, and GICv2 may boot without timer IRQs.
+    // Poll xHCI here so graphics programs using the shared keyboard queue
+    // (cube, snake, kernel shell) continue receiving HID reports.
+    #[cfg(target_arch = "aarch64")]
+    crate::hw::xhci::poll();
     // SAFETY: consumer side of the SPSC ring.
     let queue = unsafe { &mut *addr_of_mut!(QUEUE) };
     queue.pop()

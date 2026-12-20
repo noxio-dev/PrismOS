@@ -33,11 +33,13 @@ static BOOT_MS: AtomicU64 = AtomicU64::new(0);
 pub fn on_tick(from_user: bool) {
     let t = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
     BOOT_MS.store(t * 10, Ordering::Relaxed); // 100 Hz -> 10 ms per tick
+    crate::console::splash_tick();
     if t % 250 == 0 { // TEMP heartbeat: proves IRQ0 + scheduling alive
         // crate::kprintln!("[hb] t={} from_user={}", t * 10, from_user as u8);
     }
     crate::random::irq_event(0); // the tick's exact cycle count is entropy
     crate::hw::xhci::poll(); // USB keyboard reports (try_lock, never waits)
+    crate::hw::usbhid::tick(); // repeat rate follows HZ, not poll frequency
     crate::user::process::on_tick(from_user);
 }
 

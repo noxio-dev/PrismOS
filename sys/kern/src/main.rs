@@ -43,15 +43,20 @@ mod random;
 mod shell;
 mod user;
 
+#[cfg(target_arch = "x86_64")]
 use arch::{cpu, gdt, idt, intr, vm};
+#[cfg(target_arch = "x86_64")]
+use arch::{acpi, apic, clock, hpet, pic, pit, serial, smp};
+#[cfg(target_arch = "x86_64")]
 use boot::BootInfo;
 use fs::fsys;
-use arch::{acpi, apic, clock, hpet, pic, pit, serial, smp};
+#[cfg(target_arch = "x86_64")]
 use hw::{ahci, blk, disk, kbd, nvme, pci, xhci};
 use mem::{heap, pmm, vmm};
 use user::process;
 use user::tty;
 
+#[cfg(target_arch = "x86_64")]
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -79,6 +84,7 @@ macro_rules! vprintln {
 
 #[no_mangle]
 #[link_section = ".text._start"]
+#[cfg(target_arch = "x86_64")]
 pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     // The loader enters with interrupts masked; make it explicit.
     arch::irq::disable();
@@ -193,7 +199,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         }
         // Boot splash: animate the loading bar (no-op once the splash is off).
         console::splash_tick();
-        hw::tick::on_tick(f.cs & 3 == 3)
+        hw::tick::on_tick(f.from_user())
     });
     intr::register_irq(pic::IRQ_KBD, |_f| kbd::on_irq());
     intr::register_irq(pic::IRQ_MOUSE, |_f| kbd::on_irq12());
@@ -386,7 +392,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     // --- PCI / storage (needs the system tick for command time-outs) ----------
     // Run the init *outside* the macro: its arguments are not evaluated
     // when verbose is off.
-    let npci = pci::init();
+    let npci = hw::pci::init();
     vprintln!("Scanning PCI bus: {} function(s) found.", npci);
     let ndisks = ahci::init();
     match ahci::controller() {
@@ -559,6 +565,204 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     shell::run()
 }
 
+/// AArch64 entry into the shared kernel boot path. QEMU's bare ELF hand-off
+/// does not provide PrismOS BootInfo; run-arm64-qemu.sh supplies the generated
+/// machine DTB through fw_cfg so the platform module can build the handoff.
+/// Without a valid DTB, it uses the fixed `virt` RAM layout. The rest of the flow is the same VFS,
+/// process table and rescue shell used by amd64; with no root disk, init
+/// fails to load and this drops directly into the normal kernel shell.
+#[cfg(target_arch = "aarch64")]
+#[no_mangle]
+pub extern "C" fn arm64_main() -> ! {
+    arch::irq::disable();
+    let display = arch::boot::init_ramfb();
+    let bi = arch::boot::boot_info();
+    console::init(Some(bi));
+    lib::klog::init(hw::tick::uptime_ms);
+    // Match the x86 boot policy: -v shows boot details and overrides splash.
+    let verbose = bi.cmdline().split_whitespace().any(|o| o == "-v");
+    VERBOSE.store(verbose, Ordering::Relaxed);
+    let splash = !verbose && bi.cmdline().split_whitespace().any(|o| o == "splash");
+    if splash { let _ = console::splash_begin(); }
+    vprintln!("PrismOS {} (Rust, arm64)", env!("CARGO_PKG_VERSION"));
+    vprintln!("Firmware: {}.", bi.firmware_name());
+    if arch::boot::dtb_valid() {
+        vprintln!("Enumerating device tree: memory and bootargs parsed.");
+        let (gicd, gicr, _gicc, gicv) = arch::boot::gic_bases();
+        vprintln!("DTB platform: {} CPU(s), PL011 at {:#x}, GICv{} distributor {:#x}, redistributor {:#x}, timer PPI {}.",
+            arch::boot::cpu_count(), arch::boot::uart_base(), gicv, gicd, gicr, arch::boot::timer_ppi());
+    } else {
+        let (dtb, reason) = arch::boot::dtb_diagnostic();
+        let why = match reason {
+            1 => "x0 is null",
+            2 => "bad FDT magic",
+            3 => "invalid FDT header bounds",
+            4 => "malformed FDT structure",
+            5 => "no memory node found",
+            6 => "no FDT supplied in fw_cfg",
+            _ => "unknown parser result",
+        };
+        vprintln!("Enumerating device tree: fallback layout ({}, x0={:#x}).", why, dtb);
+    }
+    vprintln!("Real memory: {} MiB usable.", bi.usable_bytes() >> 20);
+    vprintln!("Kernel: {} KiB at phys {:#x}.", bi.kernel_size >> 10, bi.kernel_phys);
+    if display.is_ok() {
+        vprintln!("Display: QEMU ramfb {}x{}.", bi.fb.width, bi.fb.height);
+    } else if arch::boot::qemu_virt() {
+        kprintln!("Display: ramfb unavailable ({:#x}); console on PL011.", display.unwrap_err());
+    } else {
+        vprintln!("Display: no framebuffer provided; console on PL011.");
+    }
+    vprintln!("Modules: {}.", bi.modules().len());
+    vprintln!("Command line: \"{}\".", bi.cmdline());
+    vprintln!();
+
+    let cpu = arch::cpu::Cpu::detect();
+    vprintln!("CPU: {}", cpu.brand());
+    vprintln!("  Origin=\"{}\"  Family {}  Model {}  Stepping {}",
+        cpu.vendor(), cpu.family(), cpu.model(), cpu.stepping());
+    let mut features = [0u8; 256];
+    vprintln!("  Features={}", cpu.features_into(&mut features));
+    vprintln!("Attaching serial: PL011 115200 8n1, polling RX (interrupt-driven RX unavailable).");
+    console::splash_progress(12);
+
+    let ps = pmm::init(bi);
+    vprintln!("Probing physical memory: {} MiB in {} pages ({} free), bitmap ok.",
+        (ps.top - ps.base) >> 20, ps.total_pages,
+        ps.free_pages.load(core::sync::atomic::Ordering::Relaxed));
+    let (mmu_on, tcr, ttbr0, ttbr1, mair) = arch::mmu::translation_state();
+    if mmu_on {
+        vprintln!("Address translation: MMU on (SCTLR_EL1.M=1), TCR_EL1={:#018x} (VA bits TTBR0={}, TTBR1={}), TTBR0={:#x}, TTBR1={:#x}, MAIR_EL1={:#018x}.",
+            tcr, 64 - (tcr & 0x3f), 64 - ((tcr >> 16) & 0x3f), ttbr0, ttbr1, mair);
+    } else {
+        vprintln!("Address translation: MMU off (SCTLR_EL1.M=0), QEMU direct boot uses physical identity addressing; no kernel translation tables are active.");
+    }
+    if vmm::init(bi) {
+        vprintln!("Address spaces: shared VMM initialized; ARM translation remains in the firmware/QEMU regime.");
+    } else {
+        kprintln!("WARNING: arm64 address-space setup failed");
+    }
+    console::splash_progress(28);
+    if console::enable_backbuffer() {
+        vprintln!("Enabling back buffer: text and graphics are double-buffered.");
+    } else {
+        kprintln!("WARNING: ARM framebuffer back buffer unavailable.");
+    }
+    if heap::init() {
+        vprintln!("Setting up kernel heap: {} KiB at {:#x}.", heap::size() >> 10, vmm::HEAP_BASE);
+    } else {
+        kprintln!("WARNING: heap init failed");
+    }
+    if bi.flags & boot::FLAG_FB != 0 && console::is_buffered() {
+        if drm::init(bi.fb) {
+            vprintln!("Starting prismfb: {}x{} -> /dev/dri/card0.", bi.fb.width, bi.fb.height);
+        } else {
+            vprintln!("prismfb: framebuffer not drivable, no /dev/dri/card0.");
+        }
+    }
+    console::splash_progress(42);
+
+    let _ui = user::usermode::init();
+    process::init();
+    vprintln!("Starting process table: pcb + {} KiB kernel stacks; scheduler remains boot-CPU only.",
+        process::KSTACK_SIZE >> 10);
+    arch::clock::init();
+    vprintln!("Calibrating clock: ARM generic counter {} Hz.", arch::clock::freq());
+    vprintln!("Setting timers: generic timer PPI {}; scheduler tick {} Hz when GICv3 is available.", arch::boot::timer_ppi(), hw::tick::HZ);
+    vprintln!("Setting up harvesting: RNDR,RNDRRS,CNTVCT jitter");
+    random::init();
+    console::splash_progress(55);
+    arch::irq::init();
+    vprintln!("Interrupt controller: GICv{} initialized; MSI routing is unavailable.", arch::irq::gic_version());
+    // Install the default console keymap; the shared PS/2 initializer also
+    // probes PC-only ports and must not run on this ARM platform.
+    hw::kbd::set_layout("us");
+    vprintln!("Probing keyboard: USB HID boot protocol, layout {}.", hw::kbd::layout_name());
+    let npci = hw::pci::init();
+    vprintln!("Probing PCIe: {} functions found.", npci);
+    let nusb = hw::xhci::init();
+    if nusb != 0 {
+        vprintln!("Starting USB: {} xHCI controller(s).", nusb);
+        for dev in hw::xhci::list() {
+            vprintln!("USB {} port {}: {:04x}:{:04x} {}.",
+                dev.h.slot, dev.port, dev.vid, dev.pid, dev.class);
+        }
+    } else {
+        vprintln!("USB: no xHCI controller found.");
+    }
+    console::splash_progress(78);
+    // The QEMU GICv2 memory-interface model is unreliable in TCG; leave its
+    // timer masked and retain the polling console. GICv3 supports the generic
+    // timer PPI and supplies the normal scheduler tick.
+    if arch::irq::gic_version() >= 3 {
+        arch::irq::arm_timer_at(arch::clock::now_ns().saturating_add(10_000_000));
+        vprintln!("Starting ARM GICv3 timer, {} Hz.", hw::tick::HZ);
+    } else {
+        vprintln!("Starting ARM GICv2; scheduler tick disabled, serial console polling.");
+    }
+    vprintln!("Enabling interrupts (PL011 input remains polled).");
+
+    // PL011 is polled by the normal tty reader on this first ARM64 milestone;
+    // no interrupt controller is enabled until exception vectors/GIC land.
+    arch::irq::enable();
+    let ncpu = arch::smp::init();
+    vprintln!("Starting SMP: {} cpu(s) online; scheduling and IPI services remain boot-CPU only.", ncpu);
+    console::splash_progress(86);
+
+    let nnvme = hw::nvme::init();
+    vprintln!("Attaching nvme: {} namespace(s).", nnvme);
+    let nsata = hw::ahci::init();
+    match hw::ahci::controller() {
+        Some(c) => vprintln!("Attaching ahci: controller {:02x}:{:02x}.{} AHCI {}.{}, {} port(s), {} slot(s), {} disk(s).",
+            c.pci.0, c.pci.1, c.pci.2, c.version >> 16, (c.version >> 8) & 0xFF,
+            c.ports, c.slots, nsata),
+        None => vprintln!("Attaching ahci: no controller."),
+    }
+    for i in 0..nsata {
+        if let Some(d) = hw::ahci::disk(i) {
+            use hw::blk::BlockDev;
+            vprintln!("  disk {} (port {}): {} MiB, \"{}\"", i, d.port(), d.sectors() >> 11, d.model());
+        }
+    }
+    vprintln!("Attaching xhci: {} controller(s).", nusb);
+    vprintln!("Attaching usb: no legacy EHCI/OHCI/UHCI controllers.");
+    if hw::virtio_net::init() && net::init(bi.cmdline()) {
+        if let Some((_, ip, mask, gw)) = net::config() {
+            vprintln!("Attaching net: virtio-net {}.{}.{}.{}/{}.{}.{}.{} gw {}.{}.{}.{}.",
+                ip[0], ip[1], ip[2], ip[3], mask[0], mask[1], mask[2], mask[3],
+                gw[0], gw[1], gw[2], gw[3]);
+        }
+    } else {
+        kprintln!("Attaching net: no supported virtio-net transport.");
+    }
+    hw::disk::rescan();
+    vprintln!("Probing disks: {} found.", hw::disk::count());
+    for i in 0..hw::disk::count() {
+        if let Some(d) = hw::disk::get(i) {
+            use hw::blk::BlockDev;
+            vprintln!("  disk {:2}: {} {} MiB, \"{}\"", i, d.bus().name(), d.sectors() >> 11, d.model());
+        }
+    }
+
+    fsys::init();
+    crate::mem::swap::init_autodetect();
+    vprintln!("Mounting local filesystems: filesystem registry initialized.");
+    user::ident::init();
+    fs::procfs::set_boot_info(cpu.brand(), cpu.vendor(), cpu.family(), cpu.model(), cpu.stepping(), bi.cmdline());
+
+    crate::fs::fsys::mount_proc_and_tmp();
+    vprintln!("Mounting late filesystems: procfs and tmpfs initialized.");
+    console::splash_progress(100);
+    process::set_init(0);
+    tty::reset_input();
+    if splash { console::splash_end(); }
+    vprintln!();
+    vprintln!("PrismOS/arm64 (prism) (console)");
+    vprintln!();
+    shell::set_boot_info(Some(bi));
+    shell::run()
+}
+
 /// Start the userland init (phase 3.3): load the ELF, spawn it as pid 1
 /// with no watchdog and the same environment the kernel shell's `exec`
 /// gives its programs, and record the hand-over (the orphan re-parenting
@@ -607,16 +811,19 @@ pub(crate) fn halt() -> ! {
 /// uts table holds it once `apply_cmdline` has run.  Swap the call if
 /// your getter has another name (or hardcode "prism" until uts grows
 /// one).
+#[cfg(target_arch = "x86_64")]
 fn hostname() -> String {
     crate::lib::uts::nodename()
 }
 
 /// Yes/no helper for boot-time log lines.
+#[cfg(target_arch = "x86_64")]
 fn yn(b: bool) -> &'static str {
     if b { "yes" } else { "no" }
 }
 
 #[panic_handler]
+#[cfg(target_arch = "x86_64")]
 fn panic(info: &PanicInfo) -> ! {
     arch::irq::disable();
     // A panic raised while printing would otherwise deadlock on PRINT_LOCK.
@@ -627,6 +834,16 @@ fn panic(info: &PanicInfo) -> ! {
     // build-time kallsyms table (phase 1.5).
     crate::lib::kallsyms::backtrace();
     halt()
+}
+
+#[panic_handler]
+#[cfg(target_arch = "aarch64")]
+fn arm64_panic(_info: &core::panic::PanicInfo) -> ! {
+    arch::irq::disable();
+    for &b in b"\r\nPrismOS arm64: kernel panic\r\n" {
+        arch::serial::write_byte(b);
+    }
+    arch::irq::halt_forever()
 }
 
 // ---------------------------------------------------------------------------

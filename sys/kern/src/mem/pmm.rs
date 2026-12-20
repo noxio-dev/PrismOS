@@ -20,7 +20,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use crate::boot::{BootInfo, MEM_USABLE};
+use crate::boot::{BootInfo, FLAG_FB, MEM_USABLE};
 use crate::arch::irq::IrqGuard;
 
 const PAGE: u64 = 4096;
@@ -171,13 +171,31 @@ pub fn init(bi: &BootInfo) -> Stats {
         set_used(pfn);
     }
 
+    // Firmware-allocated framebuffers are live DMA memory, not pages for the
+    // physical allocator to hand to the kernel heap or user processes.
+    let mut framebuffer_pages = 0u64;
+    if bi.flags & FLAG_FB != 0 && bi.fb.addr != 0 && bi.fb.pitch != 0 && bi.fb.height != 0 {
+        let fb_start = bi.fb.addr & !(PAGE - 1);
+        let fb_bytes = bi.fb.pitch as u64 * bi.fb.height as u64;
+        let fb_end = bi.fb.addr.saturating_add(fb_bytes).saturating_add(PAGE - 1) & !(PAGE - 1);
+        for pfn in fb_start / PAGE..fb_end / PAGE {
+            if pfn < total_pages {
+                let bit = 1u64 << (pfn % 64);
+                if bm_read((pfn / 64) as usize) & bit == 0 {
+                    framebuffer_pages += 1;
+                }
+                set_used(pfn);
+            }
+        }
+    }
+
     let mut free = 0u64;
     for w in 0..words {
         free += bm_read(w).count_zeros() as u64;
     }
     // Real RAM pages: the usable pages open before the kernel and the bitmap
     // were closed, i.e. what is free now plus those two.
-    let managed = free + (kern_top - kern_base) / PAGE + bitmap_pages;
+    let managed = free + (kern_top - kern_base) / PAGE + bitmap_pages + framebuffer_pages;
 
     // SAFETY: boot context, single CPU, interrupts masked; single plain
     // write of the whole stats block.

@@ -11,6 +11,7 @@ include mk/config.mk
 all: $B/$(NAME).img
 
 include mk/kernel.mk
+include mk/arm64.mk
 include mk/boot.mk
 include mk/pkgs.mk
 include mk/ports.mk
@@ -32,6 +33,9 @@ help:
 	@echo "Build Targets:"
 	@echo "  make                         Build full bootable disk image ($(B)/$(NAME).img)"
 	@echo "  make kernel                  Build the PrismOS kernel ($(B)/kernel)"
+	@echo "  make kernel-arm64            Build the ARM64 kernel for QEMU virt / Pi 5"
+	@echo "  make pi5-image               Build a Raspberry Pi 5 FAT boot image (PI5_BOOT_FILES=...)"
+	@echo "  make pi5-qemu                Build the Pi 5 image, then test on QEMU virt / Cortex-A76"
 	@echo "  make pkgs                    Build userland packages (pkg/)"
 	@echo "  make esp / root / iso        Build ESP, ext4 root, or bootable ISO"
 	@echo "  make dev                     Build developer image with embedded sysroot"
@@ -39,6 +43,7 @@ help:
 	@echo ""
 	@echo "Run Targets:"
 	@echo "  make run / run-uefi          Boot in QEMU (BIOS / UEFI)"
+	@echo "  make run-arm64-qemu          Boot the ARM64 kernel on QEMU virt (not a Pi 5 emulator)"
 	@echo "  make run-kvm / run-uefi-kvm  Boot in QEMU with KVM"
 	@echo "  make run-iso                 Boot the ISO image in QEMU"
 	@echo ""

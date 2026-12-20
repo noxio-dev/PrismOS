@@ -12,6 +12,8 @@ pub const BOOT_VERSION: u32 = 1;
 
 pub const FW_BIOS: u32 = 1;
 pub const FW_UEFI: u32 = 2;
+pub const FW_DEVICE_TREE: u32 = 3;
+pub const FW_QEMU: u32 = 4;
 
 pub const FLAG_FB: u32 = 1 << 0;
 pub const FLAG_VGATEXT: u32 = 1 << 1;
@@ -213,6 +215,8 @@ impl BootInfo {
         match self.firmware {
             FW_BIOS => "BIOS",
             FW_UEFI => "UEFI",
+            FW_DEVICE_TREE => "Device Tree",
+            FW_QEMU => "QEMU virt",
             _ => "unknown",
         }
     }

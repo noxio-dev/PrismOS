@@ -333,7 +333,7 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
     if process::current().map_or(false, |p| p.abi == Abi::Linux) {
         return crate::linux::syscall::dispatch(frame);
     }
-    let (a0, a1, a2) = (frame.rdi, frame.rsi, frame.rdx);
+    let (a0, a1, a2) = (frame.arg(0), frame.arg(1), frame.arg(2));
     // TEMP: the ash exit(0) hunt -- every userland syscall trace.
     
     // crate::kprintln!(
@@ -347,7 +347,7 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
     
     // r10 / r8 / r9 carry arguments 4..6 (the Linux order; mmap is the
     // only six-argument call so far).
-    let ret: i64 = match frame.rax {
+    let ret: i64 = match frame.syscall_nr() {
         0 => process::exit_current(process::Outcome::Exited(a0)),
         // The process id: a thread's is its group's (phase 4.2); the
         // thread id is gettid (105).
@@ -387,7 +387,7 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
         19 => fd::sys_stat(a0, a1),
         20 => fd::sys_fstat(a0, a1),
         21 => sysc::sys_brk(a0),
-        22 => sysc::sys_mmap([a0, a1, a2, frame.r10, frame.r8, frame.r9]),
+        22 => sysc::sys_mmap([a0, a1, a2, frame.arg(3), frame.arg(4), frame.arg(5)]),
         23 => sysc::sys_munmap(a0, a1),
         24 => sysc::sys_chdir(a0),
         25 => sysc::sys_getcwd(a0, a1),
@@ -403,16 +403,16 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
         35 => sysc::sys_uname(a0),
         // ---- phase 3.2: the mlibc prerequisites ------------------------
         36 => sysc::sys_arch_prctl(a0, a1),
-        37 => futex::sys_futex([a0, a1, a2, frame.r10, frame.r8, frame.r9]),
+        37 => futex::sys_futex([a0, a1, a2, frame.arg(3), frame.arg(4), frame.arg(5)]),
         38 => signal::sys_sigaction(a0, a1, a2),
         39 => signal::sys_sigprocmask(a0, a1, a2),
         40 => sysc::sys_mprotect(a0, a1, a2),
         41 => fd::sys_poll(a0, a1, a2),
-        42 => fd::sys_select(a0, a1, a2, frame.r10, frame.r8),
+        42 => fd::sys_select(a0, a1, a2, frame.arg(3), frame.arg(4)),
         43 => sysc::sys_clock_gettime(a0, a1),
         // ---- phase 3.3: the user-space framebuffer ---------------------
         44 => sysc::sys_fb_info(a0),
-        45 => sysc::sys_fb_blit([a0, a1, a2, frame.r10, frame.r8, frame.r9]),
+        45 => sysc::sys_fb_blit([a0, a1, a2, frame.arg(3), frame.arg(4), frame.arg(5)]),
         // ---- phase 3.3: /tmp tmpfs + the usr-merge userland ------------
         46 => fd::sys_symlink(a0, a1),
         47 => fd::sys_readlink(a0, a1, a2),
@@ -424,7 +424,7 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
         52 => sysc::sys_umask(a0),
         53 => sysc::sys_gettimeofday(a0, a1),
         54 => sysc::sys_nanosleep(a0, a1),
-        55 => crate::fs::fsys::sys_mount(a0, a1, a2, frame.r10),
+        55 => crate::fs::fsys::sys_mount(a0, a1, a2, frame.arg(3)),
         56 => crate::fs::fsys::sys_umount(a0),
         57 => sysc::sys_reboot(a0),
         // ---- phase 3.3.4: sessions and process groups -------------------
@@ -437,13 +437,13 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
         63 => fd::sys_fsync(a0),
         64 => fd::sys_chmod(a0, a1),
         65 => fd::sys_fchmod(a0, a1),
-        66 => process::wait_current(a0, a1, a2, frame.r10),
+        66 => process::wait_current(a0, a1, a2, frame.arg(3)),
         67 => process::sys_getrusage(a0, a1),
-        68 => fd::sys_utimensat(a0, a1, a2, frame.r10),
+        68 => fd::sys_utimensat(a0, a1, a2, frame.arg(3)),
         69 => sysc::sys_sethostname(a0, a1),
         70 => process::sys_setitimer(a0, a1, a2),
         71 => process::sys_getitimer(a0, a1),
-        72 => signal::sys_sigtimedwait(a0, a1, a2, frame.r10),
+        72 => signal::sys_sigtimedwait(a0, a1, a2, frame.arg(3)),
         73 => fd::sys_getrandom(a0, a1, a2),
         // ---- phase 3.5.3: identities, ownership, access -----------------
         74 => ident::sys_setuid(a0),
@@ -464,75 +464,75 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
         89 => ident::sys_access(a0, a1),
         // ---- AF_UNIX stream sockets (user/fd/unix.rs) -------------------
         90 => fd::inet::sys_socket(a0, a1, a2),
-        91 => fd::unix::sys_socketpair(a0, a1, a2, frame.r10),
+        91 => fd::unix::sys_socketpair(a0, a1, a2, frame.arg(3)),
         92 => fd::inet::sys_bind(a0, a1, a2),
         93 => fd::inet::sys_listen(a0, a1),
-        94 => fd::inet::sys_accept(a0, a1, a2, frame.r10),
+        94 => fd::inet::sys_accept(a0, a1, a2, frame.arg(3)),
         95 => fd::inet::sys_connect(a0, a1, a2),
         96 => fd::inet::sys_sendmsg(a0, a1, a2),
         97 => fd::inet::sys_recvmsg(a0, a1, a2),
         98 => fd::inet::sys_shutdown(a0, a1),
         99 => fd::inet::sys_getsockname(a0, a1, a2),
         100 => fd::inet::sys_getpeername(a0, a1, a2),
-        101 => fd::inet::sys_getsockopt(a0, a1, a2, frame.r10, frame.r8),
-        102 => fd::inet::sys_setsockopt(a0, a1, a2, frame.r10, frame.r8),
+        101 => fd::inet::sys_getsockopt(a0, a1, a2, frame.arg(3), frame.arg(4)),
+        102 => fd::inet::sys_setsockopt(a0, a1, a2, frame.arg(3), frame.arg(4)),
         103 => sysc::sys_sync(),
         // ---- phase 4.2: threads (user/thread_core.rs, process.rs) -------
-        104 => process::clone_current(frame, a0, a1, a2, frame.r10, frame.r8),
+        104 => process::clone_current(frame, a0, a1, a2, frame.arg(3), frame.arg(4)),
         105 => process::getpid() as i64,
         106 => process::exit_thread_current(),
         107 => process::set_tid_address(a0),
         108 => signal::sys_tgkill(a0, a1, a2),
         // ---- epoll (user/fd/epoll.rs) -----------------------------------
         109 => fd::epoll::sys_epoll_create1(a0),
-        110 => fd::epoll::sys_epoll_ctl(a0, a1, a2, frame.r10),
-        111 => fd::epoll::sys_epoll_wait(a0, a1, a2, frame.r10),
+        110 => fd::epoll::sys_epoll_ctl(a0, a1, a2, frame.arg(3)),
+        111 => fd::epoll::sys_epoll_wait(a0, a1, a2, frame.arg(3)),
         // ---- signals, the Xorg step: the alternate stack -----------------
-        112 => signal::sys_sigaltstack(a0, a1, frame.rsp),
+        112 => signal::sys_sigaltstack(a0, a1, frame.sp()),
         // ---- shared memory, the Xorg step (phase 2.2) --------------------
         113 => fd::sys_ftruncate(a0, a1),
         114 => fd::sys_truncate(a0, a1),
-        115 => fd::sys_fallocate(a0, a1, a2, frame.r10),
+        115 => fd::sys_fallocate(a0, a1, a2, frame.arg(3)),
         116 => fd::sys_memfd_create(a0, a1),
         // ---- limits, locking, CPU affinity: the Xorg step (phase 2.4) -----
         117 => sysc::sys_getrlimit(a0, a1),
         118 => sysc::sys_setrlimit(a0, a1),
-        119 => sysc::sys_prlimit64(a0, a1, a2, frame.r10),
+        119 => sysc::sys_prlimit64(a0, a1, a2, frame.arg(3)),
         120 => sysc::sys_mlock(a0, a1),
         121 => sysc::sys_munlock(a0, a1),
         122 => sysc::sys_sched_getaffinity(a0, a1, a2),
         123 => sysc::sys_sched_setaffinity(a0, a1, a2),
         // ---- eventfd and epoll_pwait: the Xorg step (phase 2.4) -----------
         124 => fd::eventfd::sys_eventfd2(a0, a1),
-        125 => fd::epoll::sys_epoll_pwait(a0, a1, a2, frame.r10, frame.r8, frame.r9),
+        125 => fd::epoll::sys_epoll_pwait(a0, a1, a2, frame.arg(3), frame.arg(4), frame.arg(5)),
         // ---- timerfd: the Xorg step (phase 2.3) ----------------------------
         126 => fd::timerfd::sys_timerfd_create(a0, a1),
-        127 => fd::timerfd::sys_timerfd_settime(a0, a1, a2, frame.r10),
+        127 => fd::timerfd::sys_timerfd_settime(a0, a1, a2, frame.arg(3)),
         128 => fd::timerfd::sys_timerfd_gettime(a0, a1),
         // ---- signalfd: the last descriptor of phase 2.3 --------------------
-        129 => fd::signalfd::sys_signalfd4(a0, a1, a2, frame.r10),
+        129 => fd::signalfd::sys_signalfd4(a0, a1, a2, frame.arg(3)),
         // ---- the *at() family (user/fd/at.rs) ---------------------------
         130 => fd::sys_openat(a0, a1, a2),
-        131 => fd::at::sys_fstatat(a0, a1, a2, frame.r10),
+        131 => fd::at::sys_fstatat(a0, a1, a2, frame.arg(3)),
         132 => fd::at::sys_mkdirat(a0, a1, a2),
         133 => fd::at::sys_unlinkat(a0, a1, a2),
-        134 => fd::at::sys_readlinkat(a0, a1, a2, frame.r10),
-        135 => fd::at::sys_renameat(a0, a1, a2, frame.r10),
+        134 => fd::at::sys_readlinkat(a0, a1, a2, frame.arg(3)),
+        135 => fd::at::sys_renameat(a0, a1, a2, frame.arg(3)),
         136 => fd::at::sys_symlinkat(a0, a1, a2),
-        137 => fd::at::sys_linkat(a0, a1, a2, frame.r10, frame.r8),
-        138 => fd::at::sys_faccessat(a0, a1, a2, frame.r10),
-        139 => fd::at::sys_fchmodat(a0, a1, a2, frame.r10),
-        140 => fd::at::sys_fchownat(a0, a1, a2, frame.r10, frame.r8),
+        137 => fd::at::sys_linkat(a0, a1, a2, frame.arg(3), frame.arg(4)),
+        138 => fd::at::sys_faccessat(a0, a1, a2, frame.arg(3)),
+        139 => fd::at::sys_fchmodat(a0, a1, a2, frame.arg(3)),
+        140 => fd::at::sys_fchownat(a0, a1, a2, frame.arg(3), frame.arg(4)),
         // ---- System V shared memory, for MIT-SHM (user/shm.rs) -----------
         141 => crate::user::shm::sys_shmget(a0, a1, a2),
         142 => crate::user::shm::sys_shmat(a0, a1, a2),
         143 => crate::user::shm::sys_shmdt(a0),
         144 => crate::user::shm::sys_shmctl(a0, a1, a2),
         // pselect: select with the blocked mask swapped for the call (phase 4.4: readline's rl_getc)
-        145 => fd::sys_pselect(a0, a1, a2, frame.r10, frame.r8, frame.r9),
+        145 => fd::sys_pselect(a0, a1, a2, frame.arg(3), frame.arg(4), frame.arg(5)),
         _ => -ENOSYS,
     };
-    frame.rax = ret as u64;
+    frame.set_ret(ret as u64);
     // A pending signal is delivered between the syscall's return value and
     // the drop into ring 3 (phase 2.5).  After a successful execve there is
     // never anything pending (handlers were reset); after a fork the child
