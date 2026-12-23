@@ -100,6 +100,7 @@
 //    143 shmdt(addr)                144 shmctl(id, cmd, buf)
 //    145 pselect(nfds, r, w, e, tv, sigmask)
 //           (System V shared memory, user/shm.rs, rules in user/shm_core.rs)
+//    146 getsid(pid)                 session id of pid (0 = caller)
 //
 // Phase 3.4 (the BusyBox step -- the gaps the port revealed):
 //    62 fchdir(fd)                  the directory an fd is open on
@@ -530,6 +531,8 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
         144 => crate::user::shm::sys_shmctl(a0, a1, a2),
         // pselect: select with the blocked mask swapped for the call (phase 4.4: readline's rl_getc)
         145 => fd::sys_pselect(a0, a1, a2, frame.arg(3), frame.arg(4), frame.arg(5)),
+        // getsid: xterm records its session in ut_session (the pty path)
+        146 => sysc::sys_getsid(a0),
         _ => -ENOSYS,
     };
     frame.set_ret(ret as u64);

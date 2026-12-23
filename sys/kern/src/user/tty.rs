@@ -75,13 +75,19 @@ const KNOWN_LFLAG: u32 = ISIG | ICANON | ECHO | ECHOE | ECHOK | IEXTEN;
 
 // ------------------------------------------------------------ the two ttys
 
-/// Which terminal: the console one (keyboard in, text screen out) or the
-/// serial one (COM1's queue in, COM1 out) -- /dev/ttyS0's own discipline.
+/// Which terminal: the console one (keyboard in, text screen out), the
+/// serial one (COM1's queue in, COM1 out) -- /dev/ttyS0's own discipline --
+/// or one of the pseudoterminal pairs (index 0..MAX_PTYS).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Term {
     Console,
     Serial,
+    Pty(usize),
 }
+
+/// How many pseudoterminal slots exist (/dev/ptmx allocates one, its
+/// slave is /dev/pts/<n>).
+pub const MAX_PTYS: usize = 32;
 
 /// The state of one terminal.  Everything below is touched only under
 /// masked interrupts (see the header): the discipline is not re-entrant.
@@ -112,6 +118,14 @@ struct Tty {
     /// How many screen cells the character the last erase dropped occupied
     /// (1 or 2 -- the erase echo repeats the sequence that many times).
     echo_width: usize,
+    /// PTY master-side output (slave writes and input echo).
+    out: VecDeque<u8>,
+    /// PTY slot bookkeeping: allocated, locked by TIOCSPTLCK until
+    /// unlockpt, and the live-open counts on each end.
+    pty_active: bool,
+    pty_locked: bool,
+    pty_master_open: u32,
+    pty_slave_open: u32,
 }
 
 impl Tty {
@@ -139,12 +153,18 @@ impl Tty {
             reader: AtomicU64::new(0),
             echo_utf8: Vec::new(),
             echo_width: 1,
+            out: VecDeque::new(),
+            pty_active: false,
+            pty_locked: false,
+            pty_master_open: 0,
+            pty_slave_open: 0,
         }
     }
 }
 
 static mut CONSOLE_TTY: Tty = Tty::new();
 static mut SERIAL_TTY: Tty = Tty::new();
+static mut PTYS: [Tty; MAX_PTYS] = [const { Tty::new() }; MAX_PTYS];
 
 /// The tty of `which`, under the masked-interrupt contract of the
 /// discipline (the caller has the flags saved).
@@ -157,6 +177,11 @@ unsafe fn tty_of(which: Term) -> &'static mut Tty {
         match which {
             Term::Console => &mut *addr_of_mut!(CONSOLE_TTY),
             Term::Serial => &mut *addr_of_mut!(SERIAL_TTY),
+            Term::Pty(n) => {
+                debug_assert!(n < MAX_PTYS);
+                let base = addr_of_mut!(PTYS) as *mut Tty;
+                &mut *base.add(n)
+            }
         }
     }
 }
@@ -188,6 +213,7 @@ fn get_input_byte(which: Term) -> Option<u8> {
             None
         }
         Term::Serial => crate::arch::serial::pop_rx(),
+        Term::Pty(_) => None,
     }
 }
 
@@ -385,6 +411,18 @@ fn echo(which: Term, s: &str) {
                 crate::arch::serial::write_byte(b);
             }
         }
+        Term::Pty(n) => {
+            // SAFETY: called from the discipline under masked interrupts.
+            let tty = unsafe { tty_of(Term::Pty(n)) };
+            let opost = tty.oflag & OPOST != 0;
+            let onlcr = opost && tty.oflag & ONLCR != 0;
+            for &b in s.as_bytes() {
+                if b == b'\n' && onlcr {
+                    tty.out.push_back(b'\r');
+                }
+                tty.out.push_back(b);
+            }
+        }
     }
 }
 
@@ -494,6 +532,7 @@ pub fn readable(which: Term) -> bool {
                 || match which {
                     Term::Console => crate::hw::kbd::has_char(),
                     Term::Serial => crate::arch::serial::has_byte(),
+                    Term::Pty(_) => false,
                 }
         }
     };
@@ -519,6 +558,7 @@ pub fn hardware_pending(which: Term) -> usize {
     match which {
         Term::Console => crate::hw::kbd::has_char() as usize,
         Term::Serial => crate::arch::serial::has_byte() as usize,
+        Term::Pty(_) => 0,
     }
 }
 /// The read paths call this on entry and clear it (`0`) on the way out.
@@ -680,7 +720,278 @@ pub fn set_winsize(which: Term, ws: crate::user::winsize_core::Winsize) {
 /// zeros a real unix answers for ttyS0 before anything sets it.
 pub fn text_dims(which: Term) -> (usize, usize) {
     match which {
-        Term::Console => crate::console::text_dims(),
+        Term::Console | Term::Pty(_) => crate::console::text_dims(),
         Term::Serial => (0, 0),
     }
+}
+
+// ------------------------------------------------------------------- ptys
+
+/// Allocate the next free pseudoterminal for /dev/ptmx: locked until
+/// unlockpt (TIOCSPTLCK), master side held once.  None when all MAX_PTYS
+/// slots are in use.
+pub fn pty_alloc() -> Option<usize> {
+    let flags = crate::arch::irq::save_disable();
+    // SAFETY: slots are ours under masked interrupts.
+    let r = unsafe {
+        let base = addr_of_mut!(PTYS) as *mut Tty;
+        let mut found = None;
+        for i in 0..MAX_PTYS {
+            let t = &mut *base.add(i);
+            if !t.pty_active {
+                *t = Tty::new();
+                t.pty_active = true;
+                t.pty_locked = true;
+                t.pty_master_open = 1;
+                t.pty_slave_open = 0;
+                found = Some(i);
+                break;
+            }
+        }
+        found
+    };
+    // SAFETY: flags came from save_disable on this stack.
+    unsafe { crate::arch::irq::restore(flags) };
+    r
+}
+
+/// Whether slot `n` is currently allocated.
+pub fn pty_exists(n: usize) -> bool {
+    if n >= MAX_PTYS {
+        return false;
+    }
+    let flags = crate::arch::irq::save_disable();
+    // SAFETY: field read under masked interrupts.
+    let r = unsafe { tty_of(Term::Pty(n)).pty_active };
+    // SAFETY: as save_disable.
+    unsafe { crate::arch::irq::restore(flags) };
+    r
+}
+
+/// Acquire the slave side (/dev/pts/<n> or /dev/tty): allowed only while
+/// the master is open and the slot was unlocked by unlockpt.
+pub fn pty_open_slave(n: usize) -> bool {
+    if n >= MAX_PTYS {
+        return false;
+    }
+    let flags = crate::arch::irq::save_disable();
+    // SAFETY: slot state under masked interrupts.
+    let r = unsafe {
+        let t = tty_of(Term::Pty(n));
+        if t.pty_active && !t.pty_locked && t.pty_master_open > 0 {
+            t.pty_slave_open += 1;
+            true
+        } else {
+            false
+        }
+    };
+    // SAFETY: as save_disable.
+    unsafe { crate::arch::irq::restore(flags) };
+    r
+}
+
+/// Lock/unlock a pseudoterminal (TIOCSPTLCK on the master).
+pub fn pty_set_lock(n: usize, locked: bool) {
+    if n >= MAX_PTYS {
+        return;
+    }
+    let flags = crate::arch::irq::save_disable();
+    // SAFETY: slot state under masked interrupts.
+    unsafe {
+        let t = tty_of(Term::Pty(n));
+        if t.pty_active {
+            t.pty_locked = locked;
+        }
+    }
+    // SAFETY: as save_disable.
+    unsafe { crate::arch::irq::restore(flags) };
+}
+
+/// Whether the master end of slot `n` is still open.
+pub fn pty_master_alive(n: usize) -> bool {
+    if n >= MAX_PTYS {
+        return false;
+    }
+    let flags = crate::arch::irq::save_disable();
+    // SAFETY: slot state under masked interrupts.
+    let r = unsafe {
+        let t = tty_of(Term::Pty(n));
+        t.pty_active && t.pty_master_open > 0
+    };
+    // SAFETY: as save_disable.
+    unsafe { crate::arch::irq::restore(flags) };
+    r
+}
+
+/// Whether any slave description is open on slot `n`.
+pub fn pty_slave_alive(n: usize) -> bool {
+    if n >= MAX_PTYS {
+        return false;
+    }
+    let flags = crate::arch::irq::save_disable();
+    // SAFETY: slot state under masked interrupts.
+    let r = unsafe {
+        let t = tty_of(Term::Pty(n));
+        t.pty_active && t.pty_slave_open > 0
+    };
+    // SAFETY: as save_disable.
+    unsafe { crate::arch::irq::restore(flags) };
+    r
+}
+
+/// Whether the master has bytes waiting for a read.
+pub fn pty_has_output(n: usize) -> bool {
+    if n >= MAX_PTYS {
+        return false;
+    }
+    let flags = crate::arch::irq::save_disable();
+    // SAFETY: slot state under masked interrupts.
+    let r = unsafe { !tty_of(Term::Pty(n)).out.is_empty() };
+    // SAFETY: as save_disable.
+    unsafe { crate::arch::irq::restore(flags) };
+    r
+}
+
+/// Take up to `out.len()` bytes the slave side produced (or echoed) for
+/// the master.  None when nothing is queued.
+pub fn pty_master_take(n: usize, out: &mut [u8]) -> Option<usize> {
+    if n >= MAX_PTYS {
+        return None;
+    }
+    let flags = crate::arch::irq::save_disable();
+    // SAFETY: queue under masked interrupts.
+    let r = unsafe {
+        let t = tty_of(Term::Pty(n));
+        if t.out.is_empty() {
+            None
+        } else {
+            let mut k = 0;
+            while k < out.len() {
+                match t.out.pop_front() {
+                    Some(b) => out[k] = b,
+                    None => break,
+                }
+                k += 1;
+            }
+            Some(k)
+        }
+    };
+    // SAFETY: as save_disable.
+    unsafe { crate::arch::irq::restore(flags) };
+    r
+}
+
+/// Feed bytes written on the master into the slave's line discipline
+/// (echo, canonical assembly, ISIG) -- what the "input" of a pty is.
+pub fn pty_input(n: usize, data: &[u8]) {
+    if n >= MAX_PTYS {
+        return;
+    }
+    let flags = crate::arch::irq::save_disable();
+    // SAFETY: discipline under masked interrupts.
+    unsafe {
+        if tty_of(Term::Pty(n)).pty_active {
+            for &b in data {
+                feed(Term::Pty(n), b);
+            }
+        }
+    }
+    // SAFETY: as save_disable.
+    unsafe { crate::arch::irq::restore(flags) };
+    crate::user::fd::unix::notify();
+}
+
+/// Output written on the slave travels to the master's queue, with the
+/// line's OPOST / ONLCR translation.  Answers how many input bytes fit
+/// (the queue is bounded; a short count is a legal write).
+pub fn pty_slave_write(n: usize, data: &[u8]) -> usize {
+    if n >= MAX_PTYS {
+        return 0;
+    }
+    const OUT_MAX: usize = 64 * 1024;
+    let flags = crate::arch::irq::save_disable();
+    // SAFETY: queue under masked interrupts.
+    let wrote = unsafe {
+        let t = tty_of(Term::Pty(n));
+        let opost = t.oflag & OPOST != 0;
+        let onlcr = opost && t.oflag & ONLCR != 0;
+        let mut done = 0usize;
+        for &b in data {
+            let extra = if b == b'\n' && onlcr { 1 } else { 0 };
+            if t.out.len() + 1 + extra > OUT_MAX {
+                break;
+            }
+            if extra != 0 {
+                t.out.push_back(b'\r');
+            }
+            t.out.push_back(b);
+            done += 1;
+        }
+        done
+    };
+    // SAFETY: as save_disable.
+    unsafe { crate::arch::irq::restore(flags) };
+    if wrote > 0 {
+        crate::user::fd::unix::notify();
+    }
+    wrote
+}
+
+/// One master description closed.  On the last one the slave gets SIGHUP
+/// for its foreground group and reads start answering EIO; the slot is
+/// freed once the slave is gone too.
+pub fn pty_close_master(n: usize) {
+    if n >= MAX_PTYS {
+        return;
+    }
+    let flags = crate::arch::irq::save_disable();
+    // SAFETY: slot state under masked interrupts.
+    let (fg, freed) = unsafe {
+        let t = tty_of(Term::Pty(n));
+        let mut fg = 0u64;
+        let mut freed = false;
+        if t.pty_active && t.pty_master_open > 0 {
+            t.pty_master_open -= 1;
+            if t.pty_master_open == 0 {
+                fg = t.fg.load(Ordering::Relaxed);
+                t.fg.store(0, Ordering::Relaxed);
+                if t.pty_slave_open == 0 {
+                    *t = Tty::new();
+                    freed = true;
+                }
+            }
+        }
+        (fg, freed)
+    };
+    // SAFETY: as save_disable.
+    unsafe { crate::arch::irq::restore(flags) };
+    if fg != 0 {
+        signal::signal_pgrp(fg, signal::SIGHUP);
+    }
+    let _ = freed;
+    crate::user::fd::unix::notify();
+}
+
+/// One slave description closed.  The master learns about it (EIO / HUP
+/// once the count reaches zero); the slot is freed if the master is gone.
+pub fn pty_close_slave(n: usize) {
+    if n >= MAX_PTYS {
+        return;
+    }
+    let flags = crate::arch::irq::save_disable();
+    // SAFETY: slot state under masked interrupts.
+    unsafe {
+        let t = tty_of(Term::Pty(n));
+        if t.pty_active {
+            if t.pty_slave_open > 0 {
+                t.pty_slave_open -= 1;
+            }
+            if t.pty_slave_open == 0 && t.pty_master_open == 0 {
+                *t = Tty::new();
+            }
+        }
+    }
+    // SAFETY: as save_disable.
+    unsafe { crate::arch::irq::restore(flags) };
+    crate::user::fd::unix::notify();
 }

@@ -78,6 +78,7 @@ if [ "$shared" -eq 1 ] && [ "$dso_ordered" -eq 1 ]; then
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		-o)    dout=$2; shift 2 ;;
+		-Wl,-rpath,|-Wl,--rpath,) shift ;;
 		-Wl,*) oifs=$IFS; IFS=,
 		       for w in ${1#-Wl,}; do
 			       case "$w" in
@@ -99,10 +100,14 @@ if [ "$shared" -eq 1 ] && [ "$dso_ordered" -eq 1 ]; then
 	# shellcheck disable=SC2086
 	# -Bsymbolic: the welded static archives (libz.a ...) are position-
 	# dependent, built for the static PIE link; binding their global symbols
-	# inside this DSO lets ld accept their PC-relative data references
+	# inside this DSO lets ld accept their PC-relative data references.
+	# libgcc.a rides after them for the same reason as in prism-cc's DSO
+	# link: the welded archives call compiler intrinsics (__popcountdi2,
+	# __clzdi2 ...) that libc.so does not define.
+	DLIBGCC=$("$PREFIX/bin/x86_64-prismos-gcc" -print-libgcc-file-name)
 	exec "$LD" -m elf_x86_64 -shared -Bsymbolic -z max-page-size=4096 \
 		-z separate-code -z noexecstack -z norelro -o "$dout" $dord \
-		"$SYSROOT/usr/lib/libc.so"
+		"$SYSROOT/usr/lib/libc.so" "$DLIBGCC"
 fi
 
 # A -shared link goes to prism-cc, whose DSO mode resolves a bare -lNAME to a
@@ -186,6 +191,7 @@ addlib() {
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-o)    out=$2; shift 2 ;;
+	-Wl,-rpath,|-Wl,--rpath,) shift ;;
 	-Wl,*) oifs=$IFS; IFS=,
 	       for w in ${1#-Wl,}; do
 		       case "$w" in

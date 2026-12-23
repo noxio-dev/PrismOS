@@ -22,7 +22,9 @@
 #                             objects / libc.a / libgcc / crtendS / crtn
 #   link -shared              a DSO: ld -shared, no crt, no entry; -lc
 #                             resolves to libc.so so the record is
-#                             DT_NEEDED libc.so
+#                             DT_NEEDED libc.so; libgcc.a supplies the
+#                             compiler runtime intrinsics (__popcountdi2,
+#                             __clzdi2, __udivti3 ...) the objects call
 #
 # Where it looks (all overridable from the environment, build.sh exports
 # them):
@@ -69,6 +71,7 @@ link() {
 		--version|-v|-V|-qversion|-dumpversion|-dumpmachine|-print-*)
 		            exec "$CCRAW" "$@" ;;
 		-shared)    mode=dso; shift ;;
+		-Wl,-rpath,|-Wl,--rpath,) shift ;;
 		-Wl,*)      oifs=$IFS; IFS=,
 		            for w in ${1#-Wl,}; do
 				wflags="$wflags $w"
@@ -179,8 +182,10 @@ link() {
 	done
 
 	if [ "$mode" = dso ]; then
-		# ---- a DSO: no crt, no entry, no libgcc.  -z norelro: the rtld
-		# ignores PT_GNU_RELRO of a DSO; max-page-size=4096 and
+		# ---- a DSO: no crt, no entry.  libgcc.a is still needed: the
+		# objects call compiler intrinsics (__popcountdi2, __clzdi2,
+		# __udivti3 ...) that libc.so does not provide.  -z norelro: the
+		# rtld ignores PT_GNU_RELRO of a DSO; max-page-size=4096 and
 		# separate-code: one protection per page, the way ld.so maps
 		# segments with file mmap.  The soname defaults to the output's
 		# basename (the file ld.so looks for).
@@ -188,7 +193,7 @@ link() {
 		if "$LD" -m elf_x86_64 -shared -z max-page-size=4096 \
 			-z separate-code -z noexecstack -z norelro \
 			-soname "$soname" -o "$out" \
-			$objs $archives $resolved $ldflags; then
+			$objs $archives $resolved "$LIBGCC" $ldflags; then
 			rc=0
 		else
 			rc=$?

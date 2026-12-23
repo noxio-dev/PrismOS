@@ -25,7 +25,8 @@ use crate::linux::uapi::errno::{EBADF, EFAULT, EINVAL, ENOSPC};
 use crate::user::fd::{copy_in, desc_of, Kind, CHUNK};
 use crate::user::fd::{eventfd, inet, unix};
 use crate::user::fd::{
-    write_console, write_pipe, write_random, write_serial, write_sink, write_vga, write_vfs,
+    write_console, write_pipe, write_pty_master, write_pty_slave, write_random, write_serial, write_sink,
+    write_vga, write_vfs,
 };
 
 /// One write moves at most MAX_RW_COUNT bytes (include/linux/uio.h):
@@ -54,6 +55,8 @@ pub fn sys_write(fd: u64, buf: u64, count: u64) -> i64 {
         Kind::Console => write_console(buf, count),
         Kind::VgaTty | Kind::Vt(_) => write_vga(buf, count),
         Kind::Serial => write_serial(buf, count),
+        Kind::PtyMaster(n) => write_pty_master(*n, buf, count),
+        Kind::PtySlave(n) => write_pty_slave(*n, &desc, buf, count),
         // The sinks still validate the buffer (an unreadable pointer is
         // -EFAULT, like on any unix) before reporting success.
         Kind::DevNull | Kind::DevZero => write_sink(buf, count),

@@ -28,6 +28,7 @@
 // Like vfs.rs / ext4, this file knows nothing about the kernel: the only
 // outside touch is the wall clock through vfs::now (see set_clock).
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -44,6 +45,11 @@ pub const DEV_TTYS0: u32 = 7;
 /// /dev/random and /dev/urandom (random.rs).
 pub const DEV_RANDOM: u32 = 9;
 pub const DEV_URANDOM: u32 = 10;
+/// Pseudoterminal multiplexer (/dev/ptmx): every open allocates a PTY
+/// slot, whose slave appears as /dev/pts/<n> (DEV_PTS_BASE + n).
+pub const DEV_PTMX: u32 = 11;
+pub const DEV_PTS_BASE: u32 = 32;
+pub const MAX_PTYS: u32 = 32;
 /// /dev/dri/card0: the DRM device (drm/mod.rs).  Lives in the /dev/dri
 /// subdirectory, whose own inode is DRI_DIR_INO.
 pub const DEV_DRI_CARD0: u32 = 8;
@@ -59,6 +65,9 @@ const INPUT_DIR_INO: u64 = 0x101;
 /// /dev/shm: an empty directory, only the mount point of the POSIX shared
 /// memory tmpfs (fs/fsys.rs mounts it at boot, phase 2.2 for Xorg).
 const SHM_DIR_INO: u64 = 0x102;
+/// /dev/pts: the pseudoterminal slave directory (entries are dynamic,
+/// one per live /dev/ptmx slot).
+const PTS_DIR_INO: u64 = 0x103;
 const INPUT_NODES: [(&str, u32, u16); 2] = [("event0", DEV_EVENT0, 0o660), ("event1", DEV_EVENT0 + 1, 0o660)];
 const VT_NODES: [(&str, u32, u16); 6] = [
     ("tty1", DEV_TTY1, 0o620),
@@ -71,7 +80,7 @@ const VT_NODES: [(&str, u32, u16); 6] = [
 const DRI_NODES: [(&str, u32, u16); 1] = [("card0", DEV_DRI_CARD0, 0o660)];
 
 /// Name and permission bits of each device node, in readdir order.
-const NODES: [(&str, u32, u16); 9] = [
+const NODES: [(&str, u32, u16); 10] = [
     ("console", DEV_CONSOLE, 0o620), // crw--w---- like every real unix
     ("null", DEV_NULL, 0o666),
     ("zero", DEV_ZERO, 0o666),
@@ -81,6 +90,7 @@ const NODES: [(&str, u32, u16); 9] = [
     ("full", DEV_FULL, 0o666), // writes answer ENOSPC (phase 3.3)
     ("random", DEV_RANDOM, 0o666),  // blocks until the CSPRNG is seeded (phase 3.5.2)
     ("urandom", DEV_URANDOM, 0o666), // never blocks
+    ("ptmx", DEV_PTMX, 0o666),  // pseudoterminal multiplexer
 ];
 
 /// Inode of the /dev directory itself (devices start at 1).
@@ -103,9 +113,18 @@ impl DevFs {
             .map(|&(n, _, m)| (n, m))
     }
 
+    fn is_pts_node(id: u32) -> bool {
+        (DEV_PTS_BASE..DEV_PTS_BASE + MAX_PTYS).contains(&id)
+    }
+
     fn stat_of(&mut self, ino: u64) -> Stat {
         let now = vfs::now();
-        if ino == ROOT_INO || ino == DRI_DIR_INO || ino == INPUT_DIR_INO || ino == SHM_DIR_INO {
+        if ino == ROOT_INO
+            || ino == DRI_DIR_INO
+            || ino == INPUT_DIR_INO
+            || ino == SHM_DIR_INO
+            || ino == PTS_DIR_INO
+        {
             return Stat {
                 ino,
                 ftype: FileType::Dir,
@@ -121,7 +140,11 @@ impl DevFs {
             };
         }
         let ftype = FileType::Dev(ino as u32);
-        let mode = Self::node(ino as u32).map_or(0o600, |(_, m)| m);
+        let mode = if Self::is_pts_node(ino as u32) {
+            0o666
+        } else {
+            Self::node(ino as u32).map_or(0o600, |(_, m)| m)
+        };
         Stat {
             ino,
             ftype,
@@ -171,7 +194,10 @@ impl FileSystem for DevFs {
             || ino == DRI_DIR_INO
             || ino == INPUT_DIR_INO
             || ino == SHM_DIR_INO
+            || ino == PTS_DIR_INO
             || (ino < 0x100 && Self::node(ino as u32).is_some())
+            || (Self::is_pts_node(ino as u32)
+                && crate::user::tty::pty_exists((ino as u32 - DEV_PTS_BASE) as usize))
         {
             Ok(self.stat_of(ino))
         } else {
@@ -199,6 +225,16 @@ impl FileSystem for DevFs {
         if dir == SHM_DIR_INO {
             return Err(FsError::NotFound); // empty: the tmpfs mounted over it answers
         }
+        if dir == PTS_DIR_INO {
+            if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
+                if let Ok(n) = name.parse::<u32>() {
+                    if n < MAX_PTYS && crate::user::tty::pty_exists(n as usize) {
+                        return Ok((DEV_PTS_BASE + n) as u64);
+                    }
+                }
+            }
+            return Err(FsError::NotFound);
+        }
         if dir != ROOT_INO {
             return Err(FsError::NotDir);
         }
@@ -210,6 +246,9 @@ impl FileSystem for DevFs {
         }
         if name == "shm" {
             return Ok(SHM_DIR_INO);
+        }
+        if name == "pts" {
+            return Ok(PTS_DIR_INO);
         }
         for (n, id, _) in VT_NODES {
             if name == n {
@@ -249,6 +288,18 @@ impl FileSystem for DevFs {
             out.push(DirEntry { ino: ROOT_INO, ftype: FileType::Dir, name: String::from("..") });
             return Ok(out);
         }
+        if dir == PTS_DIR_INO {
+            let mut out = Vec::new();
+            out.push(DirEntry { ino: PTS_DIR_INO, ftype: FileType::Dir, name: String::from(".") });
+            out.push(DirEntry { ino: ROOT_INO, ftype: FileType::Dir, name: String::from("..") });
+            for n in 0..MAX_PTYS {
+                if crate::user::tty::pty_exists(n as usize) {
+                    let id = DEV_PTS_BASE + n;
+                    out.push(DirEntry { ino: id as u64, ftype: FileType::Dev(id), name: format!("{}", n) });
+                }
+            }
+            return Ok(out);
+        }
         if dir != ROOT_INO {
             return Err(FsError::NotDir);
         }
@@ -265,6 +316,7 @@ impl FileSystem for DevFs {
         }
         out.push(DirEntry { ino: INPUT_DIR_INO, ftype: FileType::Dir, name: String::from("input") });
         out.push(DirEntry { ino: SHM_DIR_INO, ftype: FileType::Dir, name: String::from("shm") });
+        out.push(DirEntry { ino: PTS_DIR_INO, ftype: FileType::Dir, name: String::from("pts") });
         if crate::drm::present() {
             out.push(DirEntry { ino: DRI_DIR_INO, ftype: FileType::Dir, name: String::from("dri") });
         }

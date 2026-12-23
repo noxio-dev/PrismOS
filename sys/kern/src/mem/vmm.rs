@@ -1387,7 +1387,24 @@ impl AddressSpace {
                 }
                 hit = self.translate(va);
             }
-            let Some((phys, writable)) = hit else { return false };
+            let Some((mut phys, mut writable)) = hit else { return false };
+            if !writable && !force {
+                // The page may be a copy-on-write leaf left by fork (or a
+                // lazily-filled anonymous page): resolve it here, page by
+                // page, so a buffer that crosses a page boundary does not
+                // fail on its second page after the first was already
+                // written.  A genuinely read-only mapping still fails.
+                if !self.ensure_writable(va) {
+                    return false;
+                }
+                match self.translate(va) {
+                    Some((p, true)) => {
+                        phys = p;
+                        writable = true;
+                    }
+                    _ => return false,
+                }
+            }
             if !writable && !force {
                 return false;
             }

@@ -1656,6 +1656,8 @@ unsafe fn after_death(pid: u64) {
         if let Some((_sid, ctty)) = dead_sid_ctty {
             let which = match ctty {
                 1 => crate::user::tty::Term::Console,
+                2 => crate::user::tty::Term::Serial,
+                v if v >= 3 => crate::user::tty::Term::Pty((v - 3) as usize),
                 _ => crate::user::tty::Term::Serial,
             };
             let fg = crate::user::tty::fg_pgrp(which);

@@ -196,7 +196,7 @@ link() {
     if [ "$mode" = dso ]; then
         [ -n "$soname" ] || soname=${out##*/}
         "$LD" -m elf_x86_64 -shared -z max-page-size=4096 -z separate-code -z noexecstack -z norelro \
-            -soname "$soname" -o "$out" $objs $archives $resolved $ldflags
+            -soname "$soname" -o "$out" $objs $archives $resolved "$LIBGCC" $ldflags
         rc=$?; rm -f $tmpobjs; exit $rc
     fi
     "$LD" -m elf_x86_64 -pie --no-dynamic-linker -z separate-code -z max-page-size=4096 -z noexecstack -z norelro -e _start \

@@ -77,8 +77,8 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use crate::fs::devfs::{
-    DEV_CONSOLE, DEV_DRI_CARD0, DEV_EVENT0, DEV_FULL, DEV_NULL, DEV_RANDOM, DEV_TTY, DEV_TTY0, DEV_TTY1, DEV_TTYS0,
-    DEV_URANDOM, DEV_ZERO, N_EVENT_NODES, N_VT_NODES,
+    DEV_CONSOLE, DEV_DRI_CARD0, DEV_EVENT0, DEV_FULL, DEV_NULL, DEV_PTMX, DEV_PTS_BASE, DEV_RANDOM, DEV_TTY,
+    DEV_TTY0, DEV_TTY1, DEV_TTYS0, DEV_URANDOM, DEV_ZERO, MAX_PTYS, N_EVENT_NODES, N_VT_NODES,
 };
 use crate::fs::vfs::{
     DirEntry, FsError, FileType, O_APPEND, O_CLOEXEC, O_CREATE, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_NONBLOCK,
@@ -198,6 +198,11 @@ pub(crate) enum Kind {
     /// /dev/ttyS0: the serial terminal -- COM1's own receive queue in,
     /// COM1 out (the queue of its own that 3.3.5 promised).
     Serial,
+    /// /dev/ptmx: the master end of pseudoterminal `usize`.
+    PtyMaster(usize),
+    /// /dev/pts/<n> (or /dev/tty of a session whose ctty is that pty):
+    /// the slave end of pseudoterminal `usize`.
+    PtySlave(usize),
     DevNull,
     DevZero,
     DevFull,
@@ -232,6 +237,7 @@ fn term_of(kind: &Kind) -> Option<tty::Term> {
     match kind {
         Kind::Console | Kind::VgaTty | Kind::Vt(_) => Some(tty::Term::Console),
         Kind::Serial => Some(tty::Term::Serial),
+        Kind::PtyMaster(n) | Kind::PtySlave(n) => Some(tty::Term::Pty(*n)),
         _ => None,
     }
 }
@@ -297,6 +303,8 @@ impl Drop for FileDesc {
             }
             Kind::PipeRead(p) => p.borrow_mut().readers -= 1,
             Kind::PipeWrite(p) => p.borrow_mut().writers -= 1,
+            Kind::PtyMaster(n) => tty::pty_close_master(*n),
+            Kind::PtySlave(n) => tty::pty_close_slave(*n),
             _ => {}
         }
     }
@@ -428,6 +436,8 @@ impl FdInner {
                     Kind::Console => String::from("/dev/console"),
                     Kind::VgaTty => String::from("/dev/tty0"),
                     Kind::Serial => String::from("/dev/ttyS0"),
+                    Kind::PtyMaster(_) => String::from("/dev/ptmx"),
+                    Kind::PtySlave(n) => alloc::format!("/dev/pts/{}", n),
                     Kind::DevNull => String::from("/dev/null"),
                     Kind::DevZero => String::from("/dev/zero"),
                     Kind::DevFull => String::from("/dev/full"),
@@ -534,7 +544,7 @@ pub(crate) fn copy_out(buf: u64, done: usize, data: &[u8]) -> bool {
     let Some(cur) = process::current() else { return false };
     let Some(aspace): Option<&AddressSpace> = cur.aspace.as_ref() else { return false };
     let at = buf + done as u64;
-    aspace.ensure_writable(at) && aspace.write(at, data, false)
+    aspace.write(at, data, false)
 }
 
 /// Copy `n` bytes from user memory at `buf + done` into `into` (the write()
@@ -647,6 +657,8 @@ pub fn sys_read(fd: u64, buf: u64, len: u64) -> i64 {
         Kind::Vfs(slot) => read_vfs(*slot, buf, len),
         Kind::Console | Kind::VgaTty | Kind::Vt(_) => read_tty(tty::Term::Console, &desc, buf, len),
         Kind::Serial => read_tty(tty::Term::Serial, &desc, buf, len),
+        Kind::PtySlave(n) => read_pty_slave(*n, &desc, buf, len),
+        Kind::PtyMaster(n) => read_pty_master(*n, &desc, buf, len),
         Kind::DevNull => 0, // EOF: the buffer is not even looked at
         Kind::DevZero | Kind::DevFull => read_zero(buf, len),
         Kind::DevRandom(blocking) => read_random(*blocking, desc.flags() & O_NONBLOCK != 0, buf, len),
@@ -799,6 +811,7 @@ fn read_tty(which: tty::Term, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 
     let wname = match which {
         tty::Term::Console => "console",
         tty::Term::Serial => "serial",
+        tty::Term::Pty(_) => "pty",
     };
     // crate::kprintln!(
     //     "[tty] t={} read pid={} {} fd_nonblock={} len={}",
@@ -841,6 +854,12 @@ fn read_tty(which: tty::Term, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 
             }
             return console_deliver(buf, &chunk, got); // got == 0: the ^D end of file
         }
+        if let tty::Term::Pty(n) = which {
+            if !tty::pty_master_alive(n) {
+                tty::set_reader(which, 0);
+                return -EIO;
+            }
+        }
         if signal::interrupt_pending() {
             // A deliverable signal came in: hand the wait back (the
             // dispatcher runs the handler right after this return).
@@ -859,6 +878,43 @@ fn read_tty(which: tty::Term, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 
             start = uptime_ms();
         }
         // crate::kprintln!("[rd] iters={} parking", iters); // TEMP
+        park_once();
+    }
+}
+
+/// Read from the slave end of pseudoterminal `n`: the ordinary line
+/// discipline, with EIO once the master is gone (Linux's pty hangup).
+fn read_pty_slave(n: usize, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 {
+    read_tty(tty::Term::Pty(n), desc, buf, len)
+}
+
+/// Read from the master end: bytes the slave wrote or echoed, EIO once no
+/// slave is open (and nothing is left queued).
+fn read_pty_master(n: usize, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 {
+    let nonblock = desc.flags() & O_NONBLOCK != 0;
+    let want = len.min(CHUNK);
+    let mut chunk = [0u8; CHUNK];
+    let mut start = uptime_ms();
+    loop {
+        if let Some(got) = tty::pty_master_take(n, &mut chunk[..want]) {
+            if got > 0 {
+                return console_deliver(buf, &chunk, got);
+            }
+        }
+        if !tty::pty_slave_alive(n) {
+            return -EIO;
+        }
+        if signal::interrupt_pending() {
+            return -EINTR;
+        }
+        if nonblock {
+            return -EAGAIN;
+        }
+        if uptime_ms() - start >= WAIT_MAX_MS {
+            // A blocking pty read waits until data, hangup or signal: the
+            // house cap re-arms, like read_tty's loop.
+            start = uptime_ms();
+        }
         park_once();
     }
 }
@@ -934,6 +990,8 @@ pub fn sys_write(fd: u64, buf: u64, len: u64) -> i64 {
         Kind::Console => write_console(buf, len),
         Kind::VgaTty | Kind::Vt(_) => write_vga(buf, len),
         Kind::Serial => write_serial(buf, len),
+        Kind::PtyMaster(n) => write_pty_master(*n, buf, len),
+        Kind::PtySlave(n) => write_pty_slave(*n, &desc, buf, len),
         // The sinks still validate the buffer (an unreadable pointer is
         // -EFAULT, like on any unix) before reporting success.
         Kind::DevNull | Kind::DevZero => write_sink(buf, len),
@@ -1042,6 +1100,63 @@ pub(crate) fn write_serial(buf: u64, len: usize) -> i64 {
         done += n;
     }
     done as i64
+}
+
+/// Write on the master end: the bytes are the slave's *input*, fed through
+/// the line discipline (canonical assembly, echo, ISIG).
+pub(crate) fn write_pty_master(n: usize, buf: u64, len: usize) -> i64 {
+    if !tty::pty_slave_alive(n) {
+        return -EIO;
+    }
+    let mut chunk = [0u8; CHUNK];
+    let mut done = 0usize;
+    while done < len {
+        let k = (len - done).min(CHUNK);
+        if !copy_in(buf, done, &mut chunk[..k]) {
+            return if done > 0 { done as i64 } else { -EFAULT };
+        }
+        tty::pty_input(n, &chunk[..k]);
+        done += k;
+    }
+    done as i64
+}
+
+/// Write on the slave end: the terminal's own output, translated by OPOST /
+/// ONLCR into the master's queue (a full queue parks, like a pipe).
+pub(crate) fn write_pty_slave(n: usize, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 {
+    let nonblock = desc.flags() & O_NONBLOCK != 0;
+    let start = uptime_ms();
+    let mut chunk = [0u8; CHUNK];
+    let mut done = 0usize;
+    loop {
+        if !tty::pty_master_alive(n) {
+            return if done > 0 { done as i64 } else { -EIO };
+        }
+        while done < len {
+            let k = (len - done).min(CHUNK);
+            if !copy_in(buf, done, &mut chunk[..k]) {
+                return if done > 0 { done as i64 } else { -EFAULT };
+            }
+            let put = tty::pty_slave_write(n, &chunk[..k]);
+            done += put;
+            if put < k {
+                break;
+            }
+        }
+        if done == len {
+            return done as i64;
+        }
+        if signal::interrupt_pending() {
+            return if done > 0 { done as i64 } else { -EINTR };
+        }
+        if nonblock {
+            return if done > 0 { done as i64 } else { -EAGAIN };
+        }
+        if uptime_ms() - start >= WAIT_MAX_MS {
+            return if done > 0 { done as i64 } else { -EAGAIN };
+        }
+        park_once();
+    }
 }
 
 /// /dev/null and /dev/zero: validate the whole buffer, report it written.
@@ -1167,8 +1282,29 @@ pub fn sys_openat(dirfd: u64, path_p: u64, flags: u64) -> i64 {
                 // );
                 match cur.ctty {
                     0 => return -ENXIO,
+                    1 => Kind::VgaTty,
                     2 => Kind::Serial,
-                    _ => Kind::VgaTty,
+                    v => {
+                        let n = (v - 3) as usize;
+                        if n < MAX_PTYS as usize && tty::pty_open_slave(n) {
+                            Kind::PtySlave(n)
+                        } else {
+                            return -ENXIO;
+                        }
+                    }
+                }
+            }
+            // /dev/ptmx: allocate a pseudoterminal master.
+            DEV_PTMX => match tty::pty_alloc() {
+                Some(n) => Kind::PtyMaster(n),
+                None => return -ENXIO,
+            },
+            n if (DEV_PTS_BASE..DEV_PTS_BASE + MAX_PTYS).contains(&n) => {
+                let pty = (n - DEV_PTS_BASE) as usize;
+                if tty::pty_open_slave(pty) {
+                    Kind::PtySlave(pty)
+                } else {
+                    return -ENXIO;
                 }
             }
             // /dev/tty0: the console terminal itself (the serial line
@@ -1445,6 +1581,10 @@ fn rdev_of_id(id: u32) -> u64 {
         (1 << 8) | 9 // Linux: 1:9
     } else if (DEV_EVENT0..DEV_EVENT0 + N_EVENT_NODES).contains(&id) {
         (13 << 8) | (64 + id - DEV_EVENT0) as u64
+    } else if id == DEV_PTMX {
+        (5 << 8) | 2 // Linux: 5:2
+    } else if (DEV_PTS_BASE..DEV_PTS_BASE + MAX_PTYS).contains(&id) {
+        (136 << 8) | (id - DEV_PTS_BASE) as u64 // Linux: 136:n
     } else {
         (1 << 8) | id as u64
     }
@@ -1474,6 +1614,8 @@ pub fn sys_fstat(fd: u64, buf: u64) -> i64 {
         Kind::Console => put_dev_stat(buf, DEV_CONSOLE, 0o620),
         Kind::VgaTty => put_dev_stat(buf, DEV_TTY0, 0o620),
         Kind::Serial => put_dev_stat(buf, DEV_TTYS0, 0o620),
+        Kind::PtyMaster(_) => put_dev_stat(buf, DEV_PTMX, 0o666),
+        Kind::PtySlave(n) => put_dev_stat(buf, DEV_PTS_BASE + *n as u32, 0o666),
         Kind::DevNull => put_dev_stat(buf, DEV_NULL, 0o666),
         Kind::DevZero => put_dev_stat(buf, DEV_ZERO, 0o666),
         Kind::DevFull => put_dev_stat(buf, DEV_FULL, 0o666),
@@ -1727,7 +1869,29 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> i64 {
     const TIOCSPGRP: u64 = 0x5410;
     const TIOCGWINSZ: u64 = 0x5413;
     const TIOCSWINSZ: u64 = 0x5414;
-    // A socket answers FIONREAD / FIONBIO (user/fd/unix.rs).
+    const TIOCGPTN: u64 = 0x80045430;
+    const TIOCSPTLCK: u64 = 0x40045431;
+    const FIONBIO: u64 = 0x5421;
+    // FIONBIO is the ioctl spelling of O_NONBLOCK on the description:
+    // xterm sets it on the pty master before its select loop, and every
+    // descriptor type shares the flag fcntl(F_SETFL) edits.
+    if req == FIONBIO {
+        let Some(desc) = process::current().and_then(|c| c.fds.get(fd as usize)) else {
+            return -EBADF;
+        };
+        let mut b = [0u8; 4];
+        if !copy_in(arg, 0, &mut b) {
+            return -EFAULT;
+        }
+        let f = desc.flags();
+        desc.flags.set(if u32::from_le_bytes(b) != 0 {
+            f | O_NONBLOCK
+        } else {
+            f & !O_NONBLOCK
+        });
+        return 0;
+    }
+    // A socket answers FIONREAD (and FIONBIO, already handled above).
     if let Some(d) = process::current().and_then(|c| c.fds.get(fd as usize)) {
         if let Kind::Unix(s) = &d.kind {
             return unix::ioctl(s, &d, req, arg).unwrap_or(-ENOTTY);
@@ -1744,21 +1908,24 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> i64 {
     if let Some(f) = evdev_file_of(fd as usize) {
         return crate::input::ioctl(&f, req as u32, arg);
     }
-    let (which, term_id, vtn) = {
+    let (which, term_id, vtn, pty_master) = {
         let Some(cur) = process::current() else { return -EFAULT };
         let Some(d) = cur.fds.get(fd as usize) else { return -EBADF };
         let Some(w) = term_of(&d.kind) else { return -ENOTTY };
         // The terminal's device number for the ctty bookkeeping: 1 the
-        // console tty, 2 the serial one (the Pcb's spelling).
-        let id = match w {
-            tty::Term::Console => 1u8,
-            tty::Term::Serial => 2u8,
+        // console tty, 2 the serial one, 3+n a pseudoterminal slave.
+        let (id, pty_master) = match &d.kind {
+            Kind::Console | Kind::VgaTty | Kind::Vt(_) => (1u8, false),
+            Kind::Serial => (2u8, false),
+            Kind::PtySlave(n) => (3u8.saturating_add(*n as u8), false),
+            Kind::PtyMaster(_) => (0u8, true),
+            _ => (0u8, false),
         };
         let vtn = match &d.kind {
             Kind::Vt(h) => h.num(),
             _ => 0, // /dev/tty0, /dev/console: the active VT
         };
-        (w, id, vtn)
+        (w, id, vtn, pty_master)
     };
     match req {
         TCGETS => {
@@ -1779,6 +1946,9 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> i64 {
             0
         }
         TIOCSCTTY => {
+            if pty_master {
+                return -ENOTTY;
+            }
             let Some(cur) = process::current() else { return -EFAULT };
             if cur.sid != cur.pid {
                 return -EPERM;
@@ -1844,6 +2014,36 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> i64 {
                 return -EPERM;
             }
             tty::set_fg(which, pgrp);
+            0
+        }
+        TIOCGPTN => {
+            // Get Pty Number: a u32 on the master's fd (mlibc's ptsname).
+            if !pty_master {
+                return -ENOTTY;
+            }
+            let n = match which {
+                tty::Term::Pty(n) => n as u32,
+                _ => return -ENOTTY,
+            };
+            if arg == 0 || copy_out(arg, 0, &n.to_le_bytes()) {
+                0
+            } else {
+                -EFAULT
+            }
+        }
+        TIOCSPTLCK => {
+            // Lock / unlock the slave: int 0 unlocks, non-zero locks.
+            if !pty_master {
+                return -ENOTTY;
+            }
+            let mut b = [0u8; 4];
+            if arg == 0 || !copy_in(arg, 0, &mut b) {
+                return -EFAULT;
+            }
+            let lock = i32::from_le_bytes(b) != 0;
+            if let tty::Term::Pty(n) = which {
+                tty::pty_set_lock(n, lock);
+            }
             0
         }
         TIOCGWINSZ => {
@@ -2487,6 +2687,24 @@ fn desc_ready(desc: &Rc<FileDesc>) -> Ready {
         Kind::Serial => {
             tty::pump_term(tty::Term::Serial);
             Ready { read: tty::readable(tty::Term::Serial), write: f & O_WRITE != 0, err: false, hup: false }
+        }
+        Kind::PtyMaster(n) => {
+            let alive = tty::pty_slave_alive(*n);
+            Ready {
+                read: tty::pty_has_output(*n) || !alive,
+                write: f & O_WRITE != 0,
+                err: false,
+                hup: !alive,
+            }
+        }
+        Kind::PtySlave(n) => {
+            let alive = tty::pty_master_alive(*n);
+            Ready {
+                read: tty::readable(tty::Term::Pty(*n)) || !alive,
+                write: f & O_WRITE != 0,
+                err: false,
+                hup: !alive,
+            }
         }
         Kind::DevNull | Kind::DevZero | Kind::DevFull => {
             Ready { read: f & O_READ != 0, write: f & O_WRITE != 0, err: false, hup: false }
