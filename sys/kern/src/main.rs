@@ -478,7 +478,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
 
     console::splash_progress(94);
     // --- VFS / ext4 (phase 1.4) ---------------------------------------------
-    fsys::init();
+    fsys::init(Some(bi));
     // --- swap (phase 6) ------------------------------------------------------
     // One "PrismOS swap" GPT partition (mkimage builds it into the boot
     // disk) becomes secondary memory: reclaim evicts anonymous pages to it
@@ -744,7 +744,7 @@ pub extern "C" fn arm64_main() -> ! {
         }
     }
 
-    fsys::init();
+    fsys::init(Some(bi));
     crate::mem::swap::init_autodetect();
     vprintln!("Mounting local filesystems: filesystem registry initialized.");
     user::ident::init();
