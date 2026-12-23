@@ -41,16 +41,18 @@ pub fn restart() -> ! {
     triple_fault()
 }
 
-/// The `reboot(2)` route: the words the emulators watch, then CF9.  Parks
-/// with interrupts off if nothing answered.
+/// The `reboot(2)` route: the CF9 reset register, then the 8042 reset line
+/// and a triple fault fallback.  (The 0x604 word is a power-off, not a
+/// reset: writing it here made `reboot` shut QEMU down instead of restarting
+/// it.)
 pub fn restart_chipset() -> ! {
-    // SAFETY: raw port writes, the last thing this kernel does.
-    unsafe {
-        outw(0x604, 0x2000); // QEMU (the newer PIIX4 datum)
-        outw(0xB004, 0x2000); // Bochs / older QEMU
-        outb(0xCF9, 0x0E); // the CF9 reset register
+    // SAFETY: raw port writes, the last thing this kernel does.  SYS_RST
+    // with RST_CPU makes the chipset reset the machine (QEMU / real ICH).
+    unsafe { outb(0xCF9, 0x06) };
+    for _ in 0..1_000_000 {
+        core::hint::spin_loop();
     }
-    super::irq::park()
+    restart()
 }
 
 /// The power-off attempt list, the same every hobby kernel walks: the

@@ -9,8 +9,9 @@
 // The boot-time log lines are rc(8)-flavoured ("Mounting /: ...",
 // "WARNING:" for the failures), matching main.rs.
 
+use crate::boot::BootInfo;
+use crate::hw::blk::{BlkError, read_gpt, BlockDev, GptEntry, Partition};
 use crate::hw::disk::{self, Disk};
-use crate::hw::blk::{read_gpt, BlockDev, GptEntry, Partition};
 use crate::fs::devfs::DevFs;
 use crate::fs::ext4::Ext4;
 use crate::fs::procfs::ProcFs;
@@ -103,6 +104,96 @@ impl core::fmt::Display for Stamp {
         let (y, m, d) = civil_from_days(t.div_euclid(86400));
         let s = t.rem_euclid(86400);
         write!(f, "{:04}-{:02}-{:02} {:02}:{:02}", y, m, d, s / 3600, (s % 3600) / 60)
+    }
+}
+
+// ------------------------------------------------------------- memory root
+
+/// The live ISO's root filesystem: an ext4 image the loader loaded into RAM
+/// as a module (`rootfs_load="YES"` in the ISO's loader.conf).  The module
+/// sits in identity-mapped memory below 4 GiB; writes land in RAM.
+struct MemDev {
+    phys: u64,
+    sectors: u64,
+}
+
+impl MemDev {
+    fn at(&self, lba: u64, len: usize) -> Result<*mut u8, BlkError> {
+        let end = lba.checked_add((len / 512) as u64).ok_or(BlkError::OutOfRange)?;
+        if end > self.sectors {
+            return Err(BlkError::OutOfRange);
+        }
+        let p = crate::mem::vmm::phys_access(self.phys + lba * 512).ok_or(BlkError::Io)?;
+        Ok(p as *mut u8)
+    }
+}
+
+impl BlockDev for MemDev {
+    fn sectors(&self) -> u64 {
+        self.sectors
+    }
+
+    fn read(&self, lba: u64, buf: &mut [u8]) -> Result<(), BlkError> {
+        let p = self.at(lba, buf.len())?;
+        // SAFETY: bounds checked, both ranges are in mapped RAM.
+        unsafe { core::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), buf.len()) };
+        Ok(())
+    }
+
+    fn write(&self, lba: u64, buf: &[u8]) -> Result<(), BlkError> {
+        let p = self.at(lba, buf.len())?;
+        // SAFETY: as above.
+        unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), p, buf.len()) };
+        Ok(())
+    }
+
+    fn flush(&self) -> Result<(), BlkError> {
+        Ok(())
+    }
+}
+
+fn module_field_is(field: &[u8], want: &[u8]) -> bool {
+    let n = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    &field[..n] == want
+}
+
+/// Mount the rootfs module when the loader provided one; returns true on
+/// success.
+fn try_mem_root(bi: Option<&BootInfo>) -> bool {
+    let Some(bi) = bi else { return false };
+    let Some(m) = bi
+        .modules()
+        .iter()
+        .find(|m| module_field_is(&m.kind, b"rootfs") || module_field_is(&m.name, b"rootfs"))
+    else {
+        return false;
+    };
+    let sectors = m.size / 512;
+    if sectors == 0 {
+        crate::kprintln!("WARNING: rootfs module is empty");
+        return false;
+    }
+    match Ext4::mount(Box::new(MemDev { phys: m.phys, sectors })) {
+        Ok(fs) => match vfs().mount("/", Box::new(fs)) {
+            Ok(()) => {
+                let st = vfs().statfs("/").unwrap_or_default();
+                crate::kprintln!(
+                    "Mounting /: rootfs module (ext4 in RAM, {} MiB, {} MiB free, read-write).",
+                    (st.blocks * st.block_size as u64) >> 20,
+                    (st.free_blocks * st.block_size as u64) >> 20
+                );
+                crate::fs::procfs::set_root_source("rootfs (memory)");
+                true
+            }
+            Err(e) => {
+                crate::kprintln!("WARNING: cannot mount rootfs module on /: {}", e.as_str());
+                false
+            }
+        },
+        Err(e) => {
+            crate::kprintln!("WARNING: rootfs module is not a mountable ext4 image: {}", e.as_str());
+            false
+        }
     }
 }
 
@@ -226,41 +317,44 @@ const SHM_FILES: u64 = 1024;
 
 /// Boot-time setup: install the clock, mount the first ext volume on "/"
 /// and the device directory on /dev (phase 2.6).
-pub fn init() {
+pub fn init(bi: Option<&BootInfo>) {
     vfs::set_clock(unix_now);
     // tmpfs file data lives in PMM frames (phase 2.2 for Xorg): that is what
     // lets a file page be mapped MAP_SHARED.  The file owns its frames
     // through the same refcount table fork and DRM use, so a frame a mapping
     // still holds outlives the file.
     vfs::set_page_ops(vfs::PageOps { alloc: tmp_page_alloc, free: tmp_page_free, ptr: tmp_page_ptr });
-    let found = scan();
-    let Some(f) = pick_root(&found) else {
-        crate::kprintln!("WARNING: no ext2/3/4 volume found, nothing mounted");
-        return;
-    };
-    let f = &f;
-    let name = |f: &Found| -> String {
-        match f.part {
-            None => alloc::format!("disk {}", f.disk),
-            Some(p) => alloc::format!("disk {} partition {}", f.disk, p),
+    let mem_root = try_mem_root(bi);
+    if !mem_root {
+        let found = scan();
+        let Some(f) = pick_root(&found) else {
+            crate::kprintln!("WARNING: no ext2/3/4 volume found, nothing mounted");
+            return;
+        };
+        let f = &f;
+        let name = |f: &Found| -> String {
+            match f.part {
+                None => alloc::format!("disk {}", f.disk),
+                Some(p) => alloc::format!("disk {} partition {}", f.disk, p),
+            }
+        };
+        match mount(f, "/", false) {
+            Ok(()) => {
+                let m = vfs().mounts();
+                let st = vfs().statfs("/").unwrap_or_default();
+                crate::kprintln!(
+                    "Mounting /: {} ({}, {} MiB, {} MiB free, {}).",
+                    name(f),
+                    m.first().map_or("?", |m| m.fs_name),
+                    (st.blocks * st.block_size as u64) >> 20,
+                    (st.free_blocks * st.block_size as u64) >> 20,
+                    if m.first().map_or(true, |m| m.read_only) { "read-only" } else { "read-write" }
+                );
+                // What /proc/mounts calls the root (the volume's boot-time name).
+                crate::fs::procfs::set_root_source(&name(f));
+            }
+            Err(e) => crate::kprintln!("WARNING: {} is not mountable: {}", name(f), e.as_str()),
         }
-    };
-    match mount(f, "/", false) {
-        Ok(()) => {
-            let m = vfs().mounts();
-            let st = vfs().statfs("/").unwrap_or_default();
-            crate::kprintln!(
-                "Mounting /: {} ({}, {} MiB, {} MiB free, {}).",
-                name(f),
-                m.first().map_or("?", |m| m.fs_name),
-                (st.blocks * st.block_size as u64) >> 20,
-                (st.free_blocks * st.block_size as u64) >> 20,
-                if m.first().map_or(true, |m| m.read_only) { "read-only" } else { "read-write" }
-            );
-            // What /proc/mounts calls the root (the volume's boot-time name).
-            crate::fs::procfs::set_root_source(&name(f));
-        }
-        Err(e) => crate::kprintln!("WARNING: {} is not mountable: {}", name(f), e.as_str()),
     }
     // /dev holds the device nodes (console, tty, null, zero, full) served
     // by the descriptor layer (user/fd.rs).  It needs an existing /dev
