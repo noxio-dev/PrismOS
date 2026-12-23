@@ -41,7 +41,7 @@ $B/root.openssh: FORCE
 FORCE:
 
 $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf/*) \
-	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp $B/cxx.stamp $B/userland.stamp $B/bash.stamp $B/gcc-native.stamp $B/cpython.stamp \
+	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp $B/htop.stamp $B/btop.stamp $B/cxx.stamp $B/userland.stamp $B/bash.stamp $B/gcc-native.stamp $B/cpython.stamp \
 	$(DOOM_WAD) $B/root.wad $(ROOTFS_FILES)
 	rm -rf $B/root
 	mkdir -p $B/root/boot/lua $B/root/boot/defaults $B/root/boot/kernel \
@@ -115,6 +115,10 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 	cp $B/nano-out/libncursesw.so.6 $B/root/usr/lib/libncursesw.so.6
 	mkdir -p $B/root/usr/share/terminfo/p
 	cp $B/nano-out/terminfo/p/prism $B/root/usr/share/terminfo/p/prism
+	# Upstream process viewers: htop 3.5.3 and btop 1.4.8 as dynamic PIEs
+	# on the same libncursesw.so.6 / libstdc++.so.6 already in /usr/lib.
+	cp $B/htop-out/htop $B/root/usr/bin/htop
+	cp $B/btop-out/btop $B/root/usr/bin/btop
 	# The bash port: the real shell in /usr/bin/bash (the login shell
 	# stays ash, /usr/bin/sh), and the termcap database its bundled
 	# readline / termcap link reads for the prism console.
@@ -314,47 +318,25 @@ $(DATA_IMG):
 	mke2fs -q -F -t ext4 -L PRISMDATA -d $(@D)/datatree $@
 
 # ---- ISO --------------------------------------------------------------------
+#
+# One live ISO for every VM: the kernel needs no CD driver because the root
+# filesystem rides in a module (an ext4 image in RAM, mounted rw as /).  The
+# ISO stores a single FAT32 boot image (boot.img) referenced by both El Torito
+# entries: UEFI boots its BOOTX64.EFI from it, BIOS boots the FAT VBR (boot0vbr
+# patched with the LBA of the boot1+loader tail appended after the FAT), and
+# both loaders read /boot/kernel, the Lua scripts, loader.conf and
+# /boot/rootfs.img from the same FAT volume.  No multi-gigabyte raw disk
+# partitions, no sudo losetup, no data copy: the ISO is the size of the rootfs.
+ISO_ROOTFS_SIZE ?= auto
 
-iso: build/prismos.iso
-
-build/isoesp.stamp: build/loader.efi build/kernel
-	rm -rf build/iso-esp
-	mkdir -p build/iso-esp/EFI/BOOT \
-		build/iso-esp/boot/lua \
-		build/iso-esp/boot/defaults \
-		build/iso-esp/boot/kernel
-
-	cp build/loader.efi build/iso-esp/EFI/BOOT/BOOTX64.EFI
-	cp sys/boot/lua/*.lua build/iso-esp/boot/lua/
-	cp sys/boot/conf/defaults-loader.conf build/iso-esp/boot/defaults/
-	cp sys/boot/conf/loader.conf build/iso-esp/boot/
-	cp build/kernel build/iso-esp/boot/kernel/
-
-	touch $@
-
-build/esp.img: build/isoesp.stamp
-	rm -f $@
-	truncate -s $(ESPIMG_SIZE) $@
-	$(MKFS_FAT) -n PRISMESP $@
-	$(MCOPY) -s -i $@ build/iso-esp/* ::/
-
-build/prismos.iso: build/esp.img build/root.img build/data.img
-	rm -rf build/iso
-	mkdir -p build/iso
-
-	cp build/esp.img build/iso/esp.img
-	cp build/root.img build/iso/root.img
-	cp build/data.img build/iso/data.img
-
-	$(XORRISO) -as mkisofs -quiet \
-		-iso-level 3 \
-		-V PRISMOS \
-		-J -joliet-long -rational-rock \
-		-e esp.img -no-emul-boot -isohybrid-gpt-basdat \
-		-o $@ build/iso
-
-build/root.img: build/prismos.img
-	mkdir -p build
-	@LOOP=$$(sudo losetup --find --show --partscan $<); \
-	sudo dd if=$${LOOP}p3 of=$@ bs=4M status=progress; \
-	sudo losetup -d $$LOOP
+iso: $B/$(NAME).iso
+$B/$(NAME).iso: $B/boot0vbr.bin $B/boot1.bin $B/loader.bin $B/loader.efi \
+                $B/kernel $B/root.stamp tools/mkiso.py \
+                $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf/*)
+	$(PYTHON) tools/mkiso.py --work $B/iso \
+	        --root-dir $B/root --rootfs-size $(ISO_ROOTFS_SIZE) \
+	        --boot0vbr $B/boot0vbr.bin --boot1 $B/boot1.bin \
+	        --loader $B/loader.bin --loader-efi $B/loader.efi \
+	        --kernel $B/kernel --lua-dir sys/boot/lua \
+	        --defaults sys/boot/conf/defaults-loader.conf \
+	        --loader-conf sys/boot/conf/loader.conf -o $@
