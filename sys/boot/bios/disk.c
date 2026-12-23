@@ -26,8 +26,52 @@ struct dap {
     uint64_t lba;
 } __attribute__((packed));
 
+static int chs_mode;                    /* EDD failed: CHS reads only (cdemu) */
+static uint32_t chs_heads, chs_spt;
+
+static int chs_init(void)
+{
+    struct bios_regs r = { 0 };
+    r.intno = 0x13; r.eax = 0x0800; r.edx = bios_drive;
+    bios_call(&r);
+    if (r.eflags & FLAG_CF) return -1;
+    chs_spt = r.ecx & 0x3F;
+    chs_heads = ((r.edx >> 8) & 0xFF) + 1;
+    return (chs_spt && chs_heads) ? 0 : -1;
+}
+
+/* Old-style int13 AH=02 read (El Torito hard-disk emulation has no EDD):
+ * split at track ends and advance the bounce buffer between calls. */
+static int chs_read_chunk(uint64_t lba, uint32_t count)
+{
+    if (lba >> 32) return -1;
+    uint32_t off = 0;
+    while (count) {
+        uint32_t spt_idx = (uint32_t)lba % chs_spt;
+        uint32_t n = chs_spt - spt_idx;
+        if (n > count) n = count;
+        uint32_t tmp = (uint32_t)lba / chs_spt;
+        uint32_t head = tmp % chs_heads;
+        uint32_t cyl = tmp / chs_heads;
+        struct bios_regs r = { 0 };
+        r.intno = 0x13;
+        r.eax = 0x0200 | n;
+        r.ebx = off + (BOUNCE_ADDR & 0xF);
+        r.es = BOUNCE_ADDR >> 4;
+        r.ecx = ((cyl & 0xFF) << 8) | (((cyl >> 8) & 3) << 6) | ((spt_idx + 1) & 0x3F);
+        r.edx = (head << 8) | (bios_drive & 0xFF);
+        bios_call(&r);
+        if (r.eflags & FLAG_CF) return -1;
+        lba += n;
+        count -= n;
+        off += n * 512;
+    }
+    return 0;
+}
+
 static int read_chunk(uint64_t lba, uint32_t count)
 {
+    if (chs_mode) return chs_read_chunk(lba, count);
     for (int tries = 0; tries < 3; tries++) {
         struct dap *d = (struct dap *)BIOS_SCRATCH;
         struct bios_regs r = { 0 };
@@ -39,7 +83,10 @@ static int read_chunk(uint64_t lba, uint32_t count)
         r.eax = 0; r.edx = bios_drive; r.intno = 0x13;       /* reset and retry */
         bios_call(&r);
     }
-    return -1;
+    /* No EDD (El Torito hard-disk emulation): CHS reads from now on. */
+    if (chs_init() < 0) return -1;
+    chs_mode = 1;
+    return chs_read_chunk(lba, count);
 }
 
 int blk_read(uint64_t lba, uint32_t count, void *buf)

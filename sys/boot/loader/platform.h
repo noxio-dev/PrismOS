@@ -106,6 +106,7 @@ void plat_shutdown(void) __attribute__((noreturn));
 
 #define PLAT_ALLOC_KERNEL   1        /* kernel image and modules */
 #define PLAT_ALLOC_BOOTDATA 2        /* boot info, tables, stack (< 4 GiB) */
+#define PLAT_ALLOC_MODULE   3        /* loaded modules (may be large: ISO rootfs) */
 int plat_alloc(int kind, uint64_t size, uint64_t align, uint64_t *phys);
 
 /* typed copy of the firmware memory map, raw (not yet carved) */
