@@ -13,6 +13,8 @@
 //   /proc/version   the kernel, its version, its machine
 //   /proc/uptime    seconds since boot (two columns, the Linux shape)
 //   /proc/meminfo   the PMM's pages, MemTotal / MemFree style
+//   /proc/stat      aggregate CPU ticks (user / nice / system / idle)
+//   /proc/loadavg   runnable / total process counts (the load columns)
 //   /proc/cpuinfo   the CPU the boot probe found
 //   /proc/cmdline   the command line the loader handed the kernel
 //   /proc/mounts    the mount table (what `df` and `mount` read)
@@ -49,6 +51,8 @@ const SELF: u64 = 8;
 const PCI: u64 = 9;
 const ROUTE: u64 = 10;
 const RESOLV: u64 = 11;
+const STAT: u64 = 12;
+const LOADAVG: u64 = 13;
 
 /// First inode of a pid's block: `pid_base(pid) + n`, n = 0 the directory,
 /// 1 cmdline, 2 stat, 3 status, 4 exe, 5 cwd, 6 the fd directory,
@@ -58,14 +62,17 @@ fn pid_base(pid: u64) -> u64 {
     0x1000 + pid * 0x100
 }
 
-/// The per-pid files, in readdir order.
-const PID_FILES: [(&str, u64, FileType); 6] = [
+/// The per-pid files, in readdir order.  Offsets 7..70 are the fd/N
+/// symlinks inside the fd directory, so the other files live above that.
+const PID_FILES: [(&str, u64, FileType); 8] = [
     ("cmdline", 1, FileType::Regular),
     ("stat", 2, FileType::Regular),
     ("status", 3, FileType::Regular),
     ("exe", 4, FileType::Symlink),
     ("cwd", 5, FileType::Symlink),
     ("fd", 6, FileType::Dir),
+    ("statm", 71, FileType::Regular),
+    ("comm", 72, FileType::Regular),
 ];
 
 /// The largest fd number a block has symlinks for (MAX_FDS, fd.rs).
@@ -222,12 +229,59 @@ fn vfs_mounts() -> Vec<vfs::MountInfo> {
     crate::fs::fsys::vfs().mounts()
 }
 
+/// The aggregate CPU line of /proc/stat, in USER_HZ ticks (100 Hz): user,
+/// nice, system, idle and the rest (iowait..guest_nice) zero.  Single CPU:
+/// the per-cpu `cpu0` line repeats the aggregate (top's SMP toggle sees one).
+fn stat_str() -> String {
+    let procs = process::snapshot_table();
+    let mut user = 0u64;
+    let mut sys = 0u64;
+    let mut running = 0u64;
+    for p in &procs {
+        user = user.saturating_add(p.user_used);
+        sys = sys.saturating_add(p.sys_used);
+        if p.state == process::State::Running {
+            running += 1;
+        }
+    }
+    let total = crate::hw::tick::ticks();
+    let idle = total.saturating_sub(user.saturating_add(sys));
+    let cpu = format!("{} 0 {} {} 0 0 0 0 0 0\n", user, sys, idle);
+    let mut out = format!("cpu {}", cpu);
+    out += &format!("cpu0 {}", cpu);
+    out += &format!(
+        "intr 0\nctxt 0\nbtime 0\nprocesses {}\nprocs_running {} 1\nprocs_blocked 0\n",
+        procs.len(),
+        running.max(1)
+    );
+    out
+}
+
+/// /proc/loadavg: the three load columns (the instantaneous runnable count
+/// repeated -- this kernel keeps no exponential history), the runnable /
+/// total pair and the highest pid.
+fn loadavg_str() -> String {
+    let procs = process::snapshot_table();
+    let running = procs
+        .iter()
+        .filter(|p| p.state == process::State::Running)
+        .count()
+        .max(1);
+    let last_pid = procs.iter().map(|p| p.pid).max().unwrap_or(0);
+    format!(
+        "{}.{:02} {}.{:02} {}.{:02} {}/{} {}\n",
+        running, 0, running, 0, running, 0, running, procs.len(), last_pid
+    )
+}
+
 /// The content of one inode, generated on demand.
 fn content(ino: u64) -> Option<String> {
     Some(match ino {
         VERSION => crate::lib::uts::proc_version(),
         UPTIME => uptime_str(),
         MEMINFO => meminfo_str(),
+        STAT => stat_str(),
+        LOADAVG => loadavg_str(),
         CPUINFO => {
             let b = boot()?;
             format!(
@@ -265,12 +319,15 @@ fn pid_content(ino: u64) -> Option<String> {
             s
         }
         2 => {
-            // The classic line, filled the way `ps` reads it (fields 10-13
-            // are the fault counters, 22/23 the virtual / resident sizes --
-            // phase 6 fills them with the memory accounting).
+            // The classic line, in the Linux field order `ps` / `top` parse:
+            // 10-13 the fault counters, 14/15 utime/stime, 18/19 priority /
+            // nice, 20 threads, 22 starttime, 23/24 vsize (bytes) / rss
+            // (pages).  phase 6 fills the memory fields.
             let state = state_char(p.state);
+            // 16 more fields (25..38) and 39 = processor, then the rest
+            // through field 52, the full Linux layout htop parses.
             format!(
-                "{} ({}) {} {} {} {} 0 0 0 {} 0 {} 0 0 0 0 0 0 0 0 0 {} {} 0\n",
+                "{} ({}) {} {} {} {} 0 0 0 {} 0 {} 0 {} {} 0 0 {} {} 1 0 {} {} {} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
                 p.pid,
                 p.name,
                 state,
@@ -279,6 +336,11 @@ fn pid_content(ino: u64) -> Option<String> {
                 p.sid,
                 p.fault_min,
                 p.fault_maj,
+                p.user_used,
+                p.sys_used,
+                p.prio,
+                p.prio,
+                p.start_tick,
                 p.vm_pages * 4096,
                 p.rss_pages
             )
@@ -300,6 +362,11 @@ fn pid_content(ino: u64) -> Option<String> {
                 p.fault_maj
             )
         }
+        71 => {
+            // statm: size resident shared text lib data dt, in pages.
+            format!("{} {} 0 0 0 {} 0\n", p.vm_pages, p.rss_pages, p.rss_pages)
+        }
+        72 => format!("{}\n", p.name),
         _ => return None,
     })
 }
@@ -395,15 +462,14 @@ impl FileSystem for ProcFs {
     fn stat(&mut self, ino: u64) -> FsResult<Stat> {
         match ino {
             ROOT => Ok(stat_of(ROOT, FileType::Dir)),
-            VERSION | UPTIME | MEMINFO | CPUINFO | CMDLINE | MOUNTS | PCI | ROUTE | RESOLV => {
-                Ok(stat_of(ino, FileType::Regular))
-            }
+            VERSION | UPTIME | MEMINFO | CPUINFO | CMDLINE | MOUNTS | PCI | ROUTE | RESOLV
+            | STAT | LOADAVG => Ok(stat_of(ino, FileType::Regular)),
             SELF => Ok(stat_of(SELF, FileType::Symlink)),
             _ => {
                 let pid = Self::pid_of(ino).ok_or(FsError::NotFound)?;
                 match (ino - pid_base(pid)) % 0x100 {
                     0 | 6 => Ok(stat_of(ino, FileType::Dir)),
-                    1 | 2 | 3 => Ok(stat_of(ino, FileType::Regular)),
+                    1 | 2 | 3 | 71 | 72 => Ok(stat_of(ino, FileType::Regular)),
                     4 | 5 => Ok(stat_of(ino, FileType::Symlink)),
                     n if (7..7 + MAX_FD_ENTRIES).contains(&n) => {
                         Ok(stat_of(ino, FileType::Symlink))
@@ -421,6 +487,8 @@ impl FileSystem for ProcFs {
                 "uptime" => Ok(UPTIME),
                 "meminfo" => Ok(MEMINFO),
                 "cpuinfo" => Ok(CPUINFO),
+                "stat" => Ok(STAT),
+                "loadavg" => Ok(LOADAVG),
                 "pci" => Ok(PCI),
                 "route" => Ok(ROUTE),
                 "resolv.conf" => Ok(RESOLV),
@@ -475,6 +543,8 @@ impl FileSystem for ProcFs {
                 ("uptime", UPTIME, FileType::Regular),
                 ("meminfo", MEMINFO, FileType::Regular),
                 ("cpuinfo", CPUINFO, FileType::Regular),
+                ("stat", STAT, FileType::Regular),
+                ("loadavg", LOADAVG, FileType::Regular),
                 ("pci", PCI, FileType::Regular),
                 ("route", ROUTE, FileType::Regular),
                 ("resolv.conf", RESOLV, FileType::Regular),
