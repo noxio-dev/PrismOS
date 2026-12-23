@@ -633,13 +633,16 @@ pub fn sys_kill(pid: u64, sig: u64) -> i64 {
     // names the process group |pid|, -1 everybody the caller may signal.
     // The bit pattern arrives unsigned -- the syscall ABI's i64 in a u64.
     if pid > i64::MAX as u64 {
-        let target = (pid as i64).unsigned_abs();
-        if target == 0 {
+        let signed = pid as i64;
+        if signed == -1 {
             // kill(-1): every live process but the caller and pid 1.
+            // Checked before unsigned_abs(): |-1| is 1, which would name
+            // process group 1 (init) instead of the broadcast.
             let me = process::tgid();
             let n = broadcast_but_self(me, sig);
             return if n > 0 { 0 } else { -ESRCH };
         }
+        let target = signed.unsigned_abs();
         let n = signal_pgrp(target, sig);
         return if n > 0 { 0 } else { -ESRCH };
     }

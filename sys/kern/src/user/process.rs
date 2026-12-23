@@ -249,6 +249,8 @@ pub struct Process {
     pub prio: u8,
     /// Ticks left in the current time slice.
     slice_left: u32,
+    /// Tick at which the process was born (field 22 of /proc/<pid>/stat).
+    pub start_tick: u64,
     /// CPU ticks charged so far (only while running).
     pub used: u64,
     /// The user half of those ticks (phase 3.4): the ones the timer took
@@ -433,6 +435,11 @@ pub struct ProcInfo {
     pub state: State,
     pub prio: u8,
     pub used: u64,
+    /// The user / system halves of `used` (ticks, field 14/15 of stat).
+    pub user_used: u64,
+    pub sys_used: u64,
+    /// Tick at which the process started (field 22 of stat).
+    pub start_tick: u64,
     pub switches: u64,
     pub name: String,
     pub argv: Vec<u8>,
@@ -471,6 +478,9 @@ pub fn snapshot_table() -> Vec<ProcInfo> {
                 state: p.state,
                 prio: p.prio,
                 used: p.used,
+                user_used: p.user_used,
+                sys_used: p.sys_used,
+                start_tick: p.start_tick,
                 switches: p.switches,
                 name: p.name.clone(),
                 argv: p.argv.clone(),
@@ -678,6 +688,7 @@ fn spawn_common(
         wait_pid: 0,
         prio,
         slice_left: SLICE_TICKS,
+        start_tick: crate::hw::tick::ticks(),
         used: 0,
         user_used: 0,
         sys_used: 0,
