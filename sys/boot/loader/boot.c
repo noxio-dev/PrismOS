@@ -112,7 +112,7 @@ int module_load(const char *path, const char *type, const char *name, const char
     if (r < 0) { snprintf(msg, sizeof msg, "cannot open %s: %s", path, strerror(-r)); *err = msg; return -1; }
     if (nmods >= MAX_MODULES) { fs_close(f); *err = "too many modules"; return -1; }
     uint64_t size = fs_size(f), phys;
-    if (plat_alloc(PLAT_ALLOC_KERNEL, align_up(size ? size : 1, PAGE), PAGE, &phys) < 0) {
+    if (plat_alloc(PLAT_ALLOC_MODULE, align_up(size ? size : 1, PAGE), PAGE, &phys) < 0) {
         fs_close(f); *err = "out of memory for the module"; return -1;
     }
     if (fs_read(f, (void *)phys, size) != (long)size) { fs_close(f); *err = "short read"; return -1; }

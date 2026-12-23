@@ -55,11 +55,7 @@ boot1_entry:
     jbe     3f
     movl    $CHUNK_SECTORS, %ecx
 3:  movl    %ecx, chunk
-    movw    %cx, dap_count
-    movb    boot_drive, %dl
-    movw    $dap, %si
-    movb    $0x42, %ah
-    int     $0x13
+    call    read_chunk
     jc      disk_fail
 
     movl    chunk, %ecx
@@ -120,6 +116,136 @@ putc:
     int     $0x10
     popw    %bx
     ret
+
+/*
+ * Read `chunk` sectors at dap_lba_lo..hi into BOUNCE_ADDR.
+ *
+ * EDD (int13 AH=42) is used when available.  El Torito hard-disk emulation
+ * (SeaBIOS and other BIOSes) only implements the old CHS commands on the
+ * emulated drive, so on the first EDD failure fall back to int13 AH=02
+ * using the geometry reported by AH=08, splitting reads at track ends.
+ */
+read_chunk:
+    cmpb    $0, use_chs
+    jne     chs_read_chunk
+
+    movw    $dap, %si
+    movw    chunk, %cx
+    movw    %cx, dap_count
+    movb    boot_drive, %dl
+    movb    $0x42, %ah
+    int     $0x13
+    jnc     read_chunk_ok
+
+    call    chs_init
+    jc      read_chunk_fail
+    movb    $1, use_chs
+
+chs_read_chunk:
+    movl    dap_lba_hi, %eax
+    testl   %eax, %eax
+    jnz     read_chunk_fail
+    movl    chunk, %eax
+    movl    %eax, chs_left
+    movl    dap_lba_lo, %eax
+    movl    %eax, chs_lba
+    movl    $0, chs_off
+1:  movl    chs_left, %eax
+    testl   %eax, %eax
+    jz      read_chunk_ok
+
+    /* sector = lba % spt + 1; tmp = lba / spt; head = tmp % heads; cyl = tmp / heads */
+    movl    chs_lba, %eax
+    xorl    %edx, %edx
+    divl    chs_spt
+    incl    %edx
+    movl    %edx, chs_sec
+    xorl    %edx, %edx
+    divl    chs_heads
+    movl    %eax, chs_cyl
+    movl    %edx, chs_head
+
+    /* n = min(chs_left, spt - (sec - 1)): never cross a track boundary */
+    movl    chs_spt, %edi
+    subl    chs_sec, %edi
+    incl    %edi
+    cmpl    chs_left, %edi
+    jbe     2f
+    movl    chs_left, %edi
+2:  movl    %edi, chs_n
+
+    pushw   %es
+    movl    chs_cyl, %eax
+    movb    %al, %ch
+    shrl    $8, %eax
+    shlb    $6, %al
+    orb     chs_sec, %al
+    movb    %al, %cl
+    movl    chs_head, %edx
+    movb    %dl, %dh
+    movb    boot_drive, %dl
+    movw    $BOUNCE_ADDR >> 4, %ax
+    movw    %ax, %es
+    movw    chs_off, %bx
+    movl    chs_n, %eax
+    movb    %al, %al
+    movb    $0x02, %ah
+    int     $0x13
+    popw    %es
+    jc      read_chunk_fail
+
+    xorw    %ax, %ax
+    movw    %ax, %ds
+    movl    chs_n, %eax
+    addl    %eax, chs_lba
+    subl    %eax, chs_left
+    shll    $9, %eax
+    addl    %eax, chs_off
+    jmp     1b
+
+read_chunk_ok:
+    clc
+    ret
+read_chunk_fail:
+    xorw    %ax, %ax
+    movw    %ax, %ds
+    stc
+    ret
+
+/* Geometry from int13 AH=08; CF set if the drive has none. */
+chs_init:
+    movb    boot_drive, %dl
+    movb    $0x08, %ah
+    int     $0x13
+    jc      1f
+    xorw    %ax, %ax
+    movw    %ax, %ds
+    movzbl  %dh, %eax
+    incl    %eax
+    movl    %eax, chs_heads
+    movb    %cl, %al
+    andl    $0x3F, %eax
+    movl    %eax, chs_spt
+    testl   %eax, %eax
+    jz      1f
+    clc
+    ret
+1:  stc
+    ret
+
+    .data
+use_chs:    .byte 0
+chs_spt:    .long 0
+chs_heads:  .long 0
+chs_lba:    .long 0
+chs_left:   .long 0
+chs_off:    .long 0
+chs_sec:    .long 0
+chs_cyl:    .long 0
+chs_head:   .long 0
+chs_n:      .long 0
+
+    .text
 
 /*
  * Copy ECX bytes (multiple of 4) from ESI to EDI anywhere in the 4 GiB

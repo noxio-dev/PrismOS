@@ -218,8 +218,46 @@ int plat_memmap(struct prism_mmap_entry *buf, int max) { return e820_read(buf, m
 
 static uint64_t kern_next = KERNEL_LOAD_BASE, bd_next = BOOTDATA_BASE;
 
+#define MODULE_MIN_ADDR 0x04000000ULL       /* 64 MiB: above the loader and boot data */
+
+/* Modules (the ISO's live rootfs image) can be hundreds of MiB, far more
+ * than the 14 MiB between the kernel and the loader: place them top-down in
+ * the highest E820-usable RAM below 4 GiB (the loader's identity map). */
+static uint64_t mod_top = 1ULL << 32;
+
+static int plat_alloc_module(uint64_t size, uint64_t align, uint64_t *phys)
+{
+    struct prism_mmap_entry m[64];
+    int n = e820_read(m, 64);
+    uint64_t below = mod_top;
+
+    for (;;) {
+        uint64_t best_end = 0, best_lo = 0;
+        for (int i = 0; i < n; i++) {
+            if (m[i].type != PRISM_MEM_USABLE || !m[i].length) continue;
+            uint64_t lo = m[i].base < MODULE_MIN_ADDR ? MODULE_MIN_ADDR : m[i].base;
+            uint64_t hi = m[i].base + m[i].length;
+            if (hi > (1ULL << 32)) hi = 1ULL << 32;
+            if (hi > below) hi = below;
+            if (lo < hi && hi > best_end) { best_end = hi; best_lo = lo; }
+        }
+        if (!best_end) return -1;
+        if (best_end >= size) {
+            uint64_t start = (best_end - size) & ~(align - 1);
+            if (start >= best_lo) {
+                mod_top = start;
+                *phys = start;
+                return 0;
+            }
+        }
+        if (best_lo <= MODULE_MIN_ADDR) return -1;
+        below = best_lo - 1;
+    }
+}
+
 int plat_alloc(int kind, uint64_t size, uint64_t align, uint64_t *phys)
 {
+    if (kind == PLAT_ALLOC_MODULE) return plat_alloc_module(size, align, phys);
     uint64_t *next = kind == PLAT_ALLOC_KERNEL ? &kern_next : &bd_next;
     uint64_t limit = kind == PLAT_ALLOC_KERNEL ? KERNEL_LOAD_LIMIT : BOOTDATA_BASE + BOOTDATA_SIZE;
     uint64_t a = (*next + align - 1) & ~(align - 1);
