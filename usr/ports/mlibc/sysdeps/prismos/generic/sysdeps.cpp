@@ -369,13 +369,19 @@ int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
 // ---------------------------------------------------- futex, tcb, thread id
 
 int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const struct timespec *time) {
-        /* The kernel's futex timeouts run against the uptime clock; a NULL
-         * timespec parks the bounded way (10 s ceiling) and answers
-         * ETIMEDOUT -- a library treats that as a spurious wakeup, retries. */
-        auto ret = sys(PRISM_SYS_FUTEX, pointer, PRISM_FUTEX_WAIT, expected, time, 0, 0);
-        if(int e = sc_error(ret); e)
-                return e;
-        return 0;
+        /* The kernel parks with a 10 s ceiling and answers ETIMEDOUT; for an
+         * untimed wait (NULL) that is a spurious wakeup, but mlibc's
+         * thread_cond_timedwait __ensure(abstime)s on ETIMEDOUT -- retry
+         * here so a plain wait() never leaks the bounded park's timeout. */
+        for(;;) {
+                auto ret = sys(PRISM_SYS_FUTEX, pointer, PRISM_FUTEX_WAIT, expected, time, 0, 0);
+                if(int e = sc_error(ret); e) {
+                        if(!time && e == ETIMEDOUT)
+                                continue;
+                        return e;
+                }
+                return 0;
+        }
 }
 
 int Sysdeps<FutexWake>::operator()(int *pointer, bool all) {
@@ -592,6 +598,33 @@ int Sysdeps<Unlockpt>::operator()(int fd) {
 int Sysdeps<Tcflush>::operator()(int fd, int queue) {
         if(queue < 0 || queue > 2)
                 return EINVAL;
+        struct termios attrs;
+        if(auto r = sys(PRISM_SYS_IOCTL, fd, TCGETS, &attrs); sc_error(r))
+                return ENOTTY;
+        return 0;
+}
+
+/* tcflow() / tcdrain() / tcsendbreak(): the kernel has no TCXONC / TCSBRK /
+ * TCSBRK-break; like tcflush(), validate that fd is a terminal and succeed
+ * (the output queue never runs deep enough to need draining). */
+int Sysdeps<Tcflow>::operator()(int fd, int action) {
+        if(action < 0 || action > 3)
+                return EINVAL;
+        struct termios attrs;
+        if(auto r = sys(PRISM_SYS_IOCTL, fd, TCGETS, &attrs); sc_error(r))
+                return ENOTTY;
+        return 0;
+}
+
+int Sysdeps<Tcdrain>::operator()(int fd) {
+        struct termios attrs;
+        if(auto r = sys(PRISM_SYS_IOCTL, fd, TCGETS, &attrs); sc_error(r))
+                return ENOTTY;
+        return 0;
+}
+
+int Sysdeps<Tcsendbreak>::operator()(int fd, int dur) {
+        (void)dur;
         struct termios attrs;
         if(auto r = sys(PRISM_SYS_IOCTL, fd, TCGETS, &attrs); sc_error(r))
                 return ENOTTY;
@@ -1494,6 +1527,58 @@ int Sysdeps<Sysinfo>::operator()(struct sysinfo *info) {
         info->freehigh = 0;
         info->mem_unit = 1024;
         return 0;
+}
+
+/* getloadavg(): /proc/loadavg holds the three averages as decimals
+ * ("0.00 0.00 0.00 ...").  Parsed by hand -- this file is linked into
+ * ld.so too (no libc strtod). */
+static double parse_load(const char *&p) {
+        double v = 0.0;
+        while(*p == ' ' || *p == '\t')
+                p++;
+        while(*p >= '0' && *p <= '9') {
+                v = v * 10.0 + (*p - '0');
+                p++;
+        }
+        if(*p == '.') {
+                double scale = 0.1;
+                p++;
+                while(*p >= '0' && *p <= '9') {
+                        v += (*p - '0') * scale;
+                        scale *= 0.1;
+                        p++;
+                }
+        }
+        return v;
+}
+
+int Sysdeps<GetLoadavg>::operator()(double *samples) {
+        char buf[128];
+        auto fd = sys(PRISM_SYS_OPEN, "/proc/loadavg", O_RDONLY);
+        if(int e = sc_error(fd); e)
+                return e;
+        auto n = sys(PRISM_SYS_READ, static_cast<int>(fd), buf, sizeof(buf) - 1);
+        sys(PRISM_SYS_CLOSE, static_cast<int>(fd));
+        if(int e = sc_error(n); e)
+                return e;
+        if(n <= 0)
+                return EIO;
+        buf[n] = 0;
+        const char *p = buf;
+        for(int i = 0; i < 3; i++)
+                samples[i] = parse_load(p);
+        return 0;
+}
+
+/* getifaddrs(): PrismOS has no network stack, so the interface list is
+ * empty rather than a missing sysdep. */
+int Sysdeps<Getifaddrs>::operator()(struct ifaddrs **out) {
+        *out = nullptr;
+        return 0;
+}
+
+void Sysdeps<Freeifaddrs>::operator()(struct ifaddrs *ifa) {
+        (void)ifa;
 }
 
 int Sysdeps<MemfdCreate>::operator()(const char *name, int flags, int *fd) {
