@@ -99,6 +99,11 @@ $B/boot1.bin: sys/boot/boot1/boot1.S sys/boot/boot1/boot1.ld sys/include/prism.i
 	$(AS) -c -x assembler-with-cpp -I sys/include -o $B/boot1.o $<
 	$(LD) -m elf_x86_64 -nostdlib -static --no-dynamic-linker -z noexecstack --build-id=none -T sys/boot/boot1/boot1.ld -o $@ $B/boot1.o
 
+$B/boot0vbr.bin: sys/boot/boot0/boot0vbr.S sys/boot/boot0/boot0vbr.ld sys/include/prism.inc
+	@mkdir -p $(@D)
+	$(AS) -c -x assembler-with-cpp -I sys/include -o $B/boot0vbr.o $<
+	$(LD) -m elf_x86_64 -nostdlib -static --no-dynamic-linker -z noexecstack --build-id=none -T sys/boot/boot0/boot0vbr.ld -o $@ $B/boot0vbr.o
+
 $B/loader.bin: $(BIOS_OBJS) sys/boot/bios/loader.ld
 	$(LD) -m elf_x86_64 -nostdlib -static --no-dynamic-linker -z noexecstack --build-id=none -T sys/boot/bios/loader.ld -o $@ $(BIOS_OBJS)
 
