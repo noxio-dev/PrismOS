@@ -114,6 +114,29 @@ struct ksigaction {
 inline uint64_t mask_to_kernel(uint64_t m) { return m << 1; }
 inline uint64_t mask_from_kernel(uint64_t m) { return m >> 1; }
 
+/* "/dev/pts/<index>" into `out`; answers the length (without the NUL), or
+ * -1 when it does not fit.  Hand-formatted: the sysdep layer avoids stdio. */
+int format_pts_name(char *out, size_t cap, int index) {
+        static const char prefix[] = "/dev/pts/";
+        char digits[16];
+        int nd = 0;
+        unsigned v = index < 0 ? 0u : static_cast<unsigned>(index);
+        do {
+                digits[nd++] = static_cast<char>('0' + v % 10);
+                v /= 10;
+        } while(v);
+        size_t need = sizeof(prefix) - 1 + static_cast<size_t>(nd);
+        if(need + 1 > cap)
+                return -1;
+        size_t p = 0;
+        for(size_t i = 0; i + 1 < sizeof(prefix); i++)
+                out[p++] = prefix[i];
+        while(nd > 0)
+                out[p++] = digits[--nd];
+        out[p] = '\0';
+        return static_cast<int>(p);
+}
+
 /* The kernel's sigprocmask exchanges the low 8 bytes of the sigset_t. */
 int prism_sigmask(int how, const sigset_t *__restrict set,
                 sigset_t *__restrict retrieve) {
@@ -444,7 +467,8 @@ int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *arg, int *re
         auto ret = sys(PRISM_SYS_IOCTL, fd, request, arg);
         if(int e = sc_error(ret); e)
                 return e;
-        *result = static_cast<int>(ret);
+        if(result)
+                *result = static_cast<int>(ret);
         return 0;
 }
 
@@ -516,6 +540,15 @@ int Sysdeps<Ttyname>::operator()(int fd, char *buf, size_t size) {
                 "/dev/tty0", "/dev/ttyS0", "/dev/tty1", "/dev/tty2", "/dev/tty3",
                 "/dev/tty4", "/dev/tty5", "/dev/tty6", "/dev/console"
         };
+        /* Pseudoterminal slaves: Linux major 136, our minor is the slot. */
+        if(((me.st_rdev >> 8) & 0xfff) == 136) {
+                char tmp[32];
+                int len = format_pts_name(tmp, sizeof(tmp), static_cast<int>(me.st_rdev & 0xff));
+                if(len < 0 || static_cast<size_t>(len) + 1 > size)
+                        return ERANGE;
+                memcpy(buf, tmp, static_cast<size_t>(len) + 1);
+                return 0;
+        }
         for(const char *n : names) {
                 struct stat st;
                 if(sysdep<Stat>(fsfd_target::path, -1, n, 0, &st))
@@ -532,6 +565,25 @@ int Sysdeps<Ttyname>::operator()(int fd, char *buf, size_t size) {
                 return 0;
         }
         return ENODEV;
+}
+
+/* ptsname_r(): TIOCGPTN on the master answers the slot number, then the
+ * well-known path (/dev/pts/<n>).  unlockpt(): TIOCSPTLCK with 0. */
+int Sysdeps<Ptsname>::operator()(int fd, char *buffer, size_t length) {
+        int index = 0, scratch = 0;
+        if(int e = sysdep<Ioctl>(fd, TIOCGPTN, &index, &scratch); e)
+                return e;
+        char tmp[32];
+        int len = format_pts_name(tmp, sizeof(tmp), index);
+        if(len < 0 || static_cast<size_t>(len) + 1 > length)
+                return ERANGE;
+        memcpy(buffer, tmp, static_cast<size_t>(len) + 1);
+        return 0;
+}
+
+int Sysdeps<Unlockpt>::operator()(int fd) {
+        int unlock = 0, scratch = 0;
+        return sysdep<Ioctl>(fd, TIOCSPTLCK, &unlock, &scratch);
 }
 
 /* tcflush(): the kernel has no TCFLSH; the call is validated (it must be a
@@ -609,6 +661,15 @@ int Sysdeps<GetPgid>::operator()(pid_t pid, pid_t *pgid) {
         if(int e = sc_error(ret); e)
                 return e;
         *pgid = static_cast<pid_t>(ret);
+        return 0;
+}
+
+int Sysdeps<GetSid>::operator()(pid_t pid, pid_t *sid) {
+        /* pid 0 is the caller -- xterm calls getsid(getpid()). */
+        auto ret = sys(PRISM_SYS_GETSID, pid);
+        if(int e = sc_error(ret); e)
+                return e;
+        *sid = static_cast<pid_t>(ret);
         return 0;
 }
 

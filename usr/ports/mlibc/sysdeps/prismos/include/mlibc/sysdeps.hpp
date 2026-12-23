@@ -87,6 +87,8 @@ struct PrismOSSysdepTags :
         Tcgetwinsize,
         Tcsetwinsize,
         Ttyname,
+        Ptsname,
+        Unlockpt,
         SetUid,
         SetEuid,
         SetGid,
@@ -116,6 +118,7 @@ struct PrismOSSysdepTags :
         SetSid,
         SetPgid,
         GetPgid,
+        GetSid,
 
         GetGroups,
 

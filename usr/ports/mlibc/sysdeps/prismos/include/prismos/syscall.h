@@ -175,6 +175,7 @@ enum {
         PRISM_SYS_SHMDT = 143,       /* shmdt(addr) */
         PRISM_SYS_SHMCTL = 144,      /* shmctl(id, cmd, buf) */
         PRISM_SYS_PSELECT = 145,     /* pselect(nfds, r, w, e, &timeval, &sigmask) -- 4th..6th in r10, r8, r9; NULL mask = select */
+        PRISM_SYS_GETSID = 146,      /* getsid(pid) -- 0 = the caller */
 };
 
 /* arch_prctl() codes -- the Linux x86-64 values the kernel expects. */

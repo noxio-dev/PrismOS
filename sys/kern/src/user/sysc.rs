@@ -1553,3 +1553,13 @@ pub fn sys_getpgid(pid: u64) -> i64 {
     let target = if pid == 0 { me } else { pid };
     process::with_pid_mut(target, |p| p.pgid).map_or(-ESRCH, |g| g as i64)
 }
+
+/// `getsid(pid)` (syscall 146): the session of `pid` (0 = the caller) --
+/// what xterm records in ut_session, and a getty / daemon query.  -ESRCH
+/// when there is no such live process.
+pub fn sys_getsid(pid: u64) -> i64 {
+    const ESRCH: i64 = 3;
+    let me = process::tgid();
+    let target = if pid == 0 { me } else { pid };
+    process::with_pid_mut(target, |p| p.sid).map_or(-ESRCH, |s| s as i64)
+}

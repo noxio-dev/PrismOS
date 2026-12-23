@@ -118,6 +118,7 @@ io_patch = """#if defined(__osf__)
 #define USE_POSIX_TERMIOS
 #define HAVE_POSIX_OPENPT 1
 #define HAVE_PTSNAME 1
+#define HAVE_GRANTPT_PTY_ISATTY 1
 #endif"""
 
 if "#if defined(__prismos__)" not in io_src:
@@ -125,6 +126,21 @@ if "#if defined(__prismos__)" not in io_src:
         raise SystemExit("xterm_io.h: expected __osf__ block not found")
     io_src = io_src.replace(io_marker, io_patch, 1)
     io_path.write_text(io_src)
+elif "HAVE_GRANTPT_PTY_ISATTY" not in io_src:
+    prismos_marker = """#if defined(__prismos__)
+#define USE_POSIX_TERMIOS
+#define HAVE_POSIX_OPENPT 1
+#define HAVE_PTSNAME 1
+#endif"""
+    prismos_patch = """#if defined(__prismos__)
+#define USE_POSIX_TERMIOS
+#define HAVE_POSIX_OPENPT 1
+#define HAVE_PTSNAME 1
+#define HAVE_GRANTPT_PTY_ISATTY 1
+#endif"""
+    if prismos_marker in io_src:
+        io_src = io_src.replace(prismos_marker, prismos_patch, 1)
+        io_path.write_text(io_src)
 
 main_path = Path(sys.argv[2])
 main_src = main_path.read_text()
@@ -163,8 +179,46 @@ pty_patch = """#if defined(__prismos__)
 if "extern int grantpt(int);" not in main_src and pty_marker in main_src:
     main_src = main_src.replace(pty_marker, pty_patch, 1)
 
+# posix_openpt / ptsname are X/Open 6 declarations mlibc hides unless a
+# feature macro asks for them; xterm's configure does not set one.
+pty_decl_marker = "#include <xterm_io.h>\n"
+pty_decl_patch = pty_decl_marker + """
+#if defined(__prismos__)
+extern int posix_openpt(int);
+extern char *ptsname(int);
+extern int grantpt(int);
+extern int unlockpt(int);
+#endif
+"""
+if "extern int posix_openpt(int);" not in main_src and pty_decl_marker in main_src:
+    main_src = main_src.replace(pty_decl_marker, pty_decl_patch, 1)
+
+# devfs is read-only and /dev/pts/<n> is owned by the kernel: chown/chmod
+# on the slave node would only print "Cannot chown" (or fail EPERM).
+owner_marker = """static void
+set_owner(char *device, unsigned uid, unsigned gid, unsigned mode)
+{
+"""
+owner_patch = owner_marker + """#if defined(__prismos__)
+    (void) device;
+    (void) uid;
+    (void) gid;
+    (void) mode;
+    return;
+#endif
+"""
+if "(void) device;\n    (void) uid;" not in main_src and owner_marker in main_src:
+    main_src = main_src.replace(owner_marker, owner_patch, 1)
+
 main_src = main_src.replace("setpgrp(0, 0);", "setpgid(0, 0);")
 main_src = main_src.replace("setpgrp(0, pgrp);", "setpgid(0, pgrp);")
+
+# After setsid() the child opens its slave without a controlling terminal;
+# TCSETCTTY / TIOCSCTTY makes /dev/tty and job control work in the shell.
+ctty_old = "#if ((defined(__GLIBC__) && defined(__FreeBSD_kernel__)) || defined(__GNU__)) && defined(TIOCSCTTY)"
+ctty_new = "#if ((defined(__GLIBC__) && defined(__FreeBSD_kernel__)) || defined(__GNU__) || defined(__prismos__)) && defined(TIOCSCTTY)"
+if ctty_new not in main_src and ctty_old in main_src:
+    main_src = main_src.replace(ctty_old, ctty_new, 1)
 
 main_path.write_text(main_src)
 
