@@ -680,10 +680,17 @@ index c7db3e0..feed1cd 100644
  
  int clone(int (*)(void *), void *, int, void *, ...) {
 diff --git a/options/posix/generic/unistd.cpp b/options/posix/generic/unistd.cpp
-index 1810415d..7f69cd9c 100644
+index 1810415d..460ac83f 100644
 --- a/options/posix/generic/unistd.cpp
 +++ b/options/posix/generic/unistd.cpp
-@@ -987,14 +987,20 @@ long sysconf(int number) {
+@@ -981,23 +981,28 @@ long sysconf(int number) {
+ 			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_AVPHYS_PAGES) returns fallback value 1024\e[39m" << frg::endlog;
+ 			return 1024;
+ 		case _SC_NPROCESSORS_ONLN:
+-			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_NPROCESSORS_ONLN) returns fallback value 1\e[39m" << frg::endlog;
++			// PrismOS is single-CPU: quietly answer 1 (no red fallback notice).
+ 			return 1;
+ 		case _SC_GETPW_R_SIZE_MAX:
  			return NSS_BUFLEN_PASSWD;
  		case _SC_GETGR_R_SIZE_MAX:
  			return 1024;
@@ -706,8 +713,12 @@ index 1810415d..7f69cd9c 100644
 +			// PrismOS: the PIT ticks at 100 Hz (sys/kern/src/hw/pit.rs).
 +			return 100;
  		case _SC_NPROCESSORS_CONF:
- 			// TODO: actually return a proper value for _SC_NPROCESSORS_CONF
- 			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_NPROCESSORS_CONF) unconditionally returns fallback value 1\e[39m" << frg::endlog;
+-			// TODO: actually return a proper value for _SC_NPROCESSORS_CONF
+-			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_NPROCESSORS_CONF) unconditionally returns fallback value 1\e[39m" << frg::endlog;
++			// PrismOS is single-CPU: quietly answer 1 (no red fallback notice).
+ 			return 1;
+ 		case _SC_SYMLOOP_MAX:
+ 			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_SYMLOOP_MAX) unconditionally returns fallback value 8\e[39m" << frg::endlog;
 diff --git a/options/internal/generic/getopt.cpp b/options/internal/generic/getopt.cpp
 index bf8126ba..9867a1aa 100644
 --- a/options/internal/generic/getopt.cpp

@@ -95,6 +95,9 @@ struct PrismOSSysdepTags :
         SetEgid,
         SetGroups,
         Tcflush,
+        Tcflow,
+        Tcdrain,
+        Tcsendbreak,
 
         /* the phase 3.3 step: the tty's write side, the identity pair and
          * the creation mask -- what an init and a shell lean on.  (The
@@ -127,6 +130,12 @@ struct PrismOSSysdepTags :
          * answers the current break -- found by relinking binutils
          * against the phase 3.4 library. */
         Brk,
+        /* /proc/loadavg for getloadavg(): btop's load columns */
+        GetLoadavg,
+        /* getifaddrs(): no network stack -- an empty list, never a missing
+         * sysdep warning from btop's Net collector */
+        Getifaddrs,
+        Freeifaddrs,
 
         /* the phase 3.4 step (the busybox port): the syscall gaps the
          * shell and its applets found -- fchdir for cd, fsync for a cp
