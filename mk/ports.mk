@@ -458,6 +458,18 @@ $B/xterm.stamp: usr/ports/xterm/build.sh \
 	sh usr/ports/xterm/build.sh
 	touch $@
 
+# ---- xdpyinfo: display information client -----------------------------------
+# usr/ports/xdpyinfo builds libXtst 1.2.5 into the shared Xorg sysroot (its
+# xtst.pc dependency) and stages build/xdpyinfo-out/usr/bin/xdpyinfo.
+XDPYINFO_PORT_FILES := $(shell find usr/ports/xdpyinfo -type f | sort) usr/ports/xserver/prism-dyncc
+
+.PHONY: xdpyinfo
+xdpyinfo: $B/xdpyinfo.stamp
+$B/xdpyinfo.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $B/xeyes.stamp $(XDPYINFO_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xdpyinfo/build.sh
+	@touch $@
+
 # The applets the image carries as /usr/bin symlinks to busybox: the
 # roadmap's own list (3.4.1's ash ls cat echo mkdir rm cp mv + 3.4.4's ps
 # mount df grep sed awk tar vi) plus the small utilities a session leans

@@ -79,18 +79,24 @@ Suggested build order:
         17 `xfont2_*` exports) and `/usr/bin`-style `xfonttest` prints `9/9 checks passed` under PrismOS
 5. [x] `libxcvt` -- port `ports/xkbcvtfile` (stage `xcvt`), built static.  Its meson.build declares the library with
         `shared_library()`, so `-Ddefault_library=static` was not enough: the port rewrites it to `library()`
-6. [ ] client-side core, `ports/xcore` (`make xcore`): `libpthread-stubs`, `libXau`, `xcb-proto` (host python,
-        data), `libxcb`, `libX11` (host-built `makekeys`, `--with-keysymdefdir` on the sysroot), `xcoretest`.
-        Written, tested on the host; **to run**.  Needed by `libxkbfile` (its configure stops with
-        "Package x11 was not found" -- confirmed), `xkbcomp` and `xinit`
+6. [x] client-side core, `ports/xcore` (`make xcore`):
+        `libpthread-stubs`, `libXau`, `xcb-proto`, `libxcb`, `libX11`.
+        Built and validated under PrismOS through working X11 clients
+        (`xterm`, `xeyes`) and `xdpyinfo`.
 6b. [ ] `libxkbfile` (`ports/xkbcvtfile`, stage `xkbfile`) -- **after step 6**, a hard `xorg-server` dependency
 7. [ ] `xkbcomp` + `xkeyboard-config` (the server execs `xkbcomp` at start-up to compile keymaps) -- port `ports/xkbcomp`
         (`make xkbcomp`).  Written; xkb data stage run on the host, `xkbcomp` itself **not run** (see its README)
-8. [x] `xorg-server` (see 3.1) -- port `ports/xserver` (`make xserver`; needs `LIBDRM_LIBRARY=both make libdrm`).  21.1.12,
-        `prismos` patch, `Xorg` as a dynamic PIE.  **Built and booted**: `Xorg :0 -retro` runs under PrismOS,
-        creates the listening socket `/tmp/.X11-unix/X0` (M4).  No client has connected yet (M5 open);
-        keymap compilation, input and MIT-SHM still to validate on this boot
-9. [ ] input driver: `xf86-input-evdev` (+ `libevdev`, `mtdev`) -- see 3.3
+8. [x] `xorg-server` -- port `ports/xserver`:
+        21.1.12, `prismos` patch, dynamic PIE.
+        Built and booted under PrismOS. Xorg creates
+        `/tmp/.X11-unix/X0` (M4).
+        Client connections validated with `xterm`, `xeyes`
+        and `xdpyinfo` (M5).
+        Keyboard and mouse input validated (M6).
+        X11 windows displayed successfully (M7).
+        MIT-SHM advertised by the server (M8).
+9. [x] input driver: `xf86-input-evdev`
+        Keyboard and mouse validated under PrismOS.
 10. [ ] `xinit` (`xinit` + `startx`), `xauth`, and a test client (see 3.3)
 11. [ ] build tooling: cross `meson` / `ninja`, `pkg-config` (the existing
         `cross.txt` in `ports/toolchain` is the starting point; the xorg ports each write their own
