@@ -41,6 +41,9 @@ pub enum VmaKind {
     /// Anonymous memory: absent pages demand-fill as zero pages with the
     /// VMA's permissions; resident pages are reclaim candidates.
     Anon,
+    /// The pages of a file mapping that lie wholly past end of file: never
+    /// backed, any access raises SIGBUS.
+    Bus,
 }
 
 /// One reserved region: `[start, end)`, page-aligned, exclusive end.
@@ -131,23 +134,30 @@ impl VmaList {
         self.vmas.sort_unstable_by_key(|v| v.start);
     }
 
-    /// Re-protect every reservation covering `[start, end)`.  A `PROT_NONE`
-    /// region (kind None) becomes anonymous when any access is allowed: its
-    /// pages start faulting in.  True when the whole range is covered.
-    pub fn set_prot(&mut self, start: u64, end: u64, w: bool, x: bool) -> bool {
-        if !self.covered(start, end) {
-            return false;
-        }
-        for v in self.vmas.iter_mut() {
-            if v.overlaps(start, end) {
-                v.w = w;
-                v.x = x;
-                if v.kind == VmaKind::None {
-                    v.kind = VmaKind::Anon;
-                }
+    /// Re-protect the reserved parts of `[start, end)`, splitting the
+    /// regions at the edges so that a guard page inside a large reservation
+    /// changes that page only.  `none` = PROT_NONE.  A `Bus` region keeps its
+    /// kind.  Holes are left alone (the caller checks coverage).
+    pub fn set_prot(&mut self, start: u64, end: u64, w: bool, x: bool, none: bool) {
+        let mut out = Vec::with_capacity(self.vmas.len() + 2);
+        for v in self.vmas.drain(..) {
+            if !v.overlaps(start, end) {
+                out.push(v);
+                continue;
+            }
+            if v.start < start {
+                out.push(Vma { end: start, ..v });
+            }
+            let mut mid = Vma { start: v.start.max(start), end: v.end.min(end), w, x, ..v };
+            if mid.kind != VmaKind::Bus {
+                mid.kind = if none { VmaKind::None } else { VmaKind::Anon };
+            }
+            out.push(mid);
+            if end < v.end {
+                out.push(Vma { start: end, ..v });
             }
         }
-        true
+        self.vmas = out;
     }
 
     /// `mlock` / `munlock`: mark the covered regions reclaim-immune.

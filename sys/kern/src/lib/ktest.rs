@@ -332,7 +332,7 @@ fn t_vma_list() -> Result<(), String> {
     check_eq!(l.find(16 * PG).map(|v| v.kind), Some(VmaKind::None));
     check_eq!(l.find(18 * PG).map(|v| v.start / PG), Some(17));
     // Re-protecting the None reservation makes it anonymous, writable.
-    check!(l.set_prot(15 * PG, 17 * PG, true, false));
+    l.set_prot(15 * PG, 17 * PG, true, false, false);
     check_eq!(l.find(16 * PG).map(|v| v.kind), Some(VmaKind::Anon));
     check!(l.find(16 * PG).map(|v| v.w).unwrap_or(false));
     // Locking / unlocking.

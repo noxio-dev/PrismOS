@@ -61,9 +61,9 @@
 //
 // Not here: stop/continue (SIGSTOP / SIGCONT), SA_RESTART (a wait or sleep
 // interrupted by a delivery is not restarted), real-time queued signals,
-// sigpending, and fault-signal delivery (a #PF still kills the program even
-// when a SIGSEGV handler exists: resuming the faulting instruction would
-// just fault again).  siginfo carries signo / code / pid / uid for the
+// sigpending.  CPU faults are delivered synchronously (`deliver_fault`): the
+// handler fixes the cause or edits the saved rip, otherwise the instruction
+// faults again.  siginfo carries si_addr for those, and signo / code / pid / uid for the
 // kill family and SI_KERNEL for everything the kernel raises on its own
 // (timers, the tty, SIGCHLD -- use wait4 for a child's status); the FP
 // state is the 512-byte FXSAVE image, no AVX (CR4.OSXSAVE is clear).
@@ -85,6 +85,8 @@ pub const NSIG: usize = 32;
 pub const SIGHUP: u64 = 1;
 pub const SIGINT: u64 = 2;
 pub const SIGILL: u64 = 4;
+pub const SIGTRAP: u64 = 5;
+pub const SIGBUS: u64 = 7;
 pub const SIGFPE: u64 = 8;
 pub const SIGKILL: u64 = 9;
 pub const SIGUSR1: u64 = 10;
@@ -156,6 +158,8 @@ pub struct SigSetup<'a> {
     pub st_flags: i32,
     /// Push the frame on the alternate stack rather than below the sp.
     pub use_alt: bool,
+    /// The faulting address (`gregs[REG_CR2]`); 0 outside a page fault.
+    pub cr2: u64,
 }
 
 /// The frame the port laid out: `buf` goes to user memory at `sp`.
@@ -212,17 +216,19 @@ pub struct SigInfoRec {
     pub code: i32,
     pub pid: u32,
     pub uid: u32,
+    /// `si_addr` of a fault signal (0 otherwise).
+    pub addr: u64,
 }
 
 impl SigInfoRec {
     /// Raised by the kernel itself: timers, the tty, the exit path.
-    pub const KERNEL: SigInfoRec = SigInfoRec { code: SI_KERNEL, pid: 0, uid: 0 };
+    pub const KERNEL: SigInfoRec = SigInfoRec { code: SI_KERNEL, pid: 0, uid: 0, addr: 0 };
 
     /// `kill()`-family from the running process: its thread-group id and
     /// real uid (what Linux reports in si_pid / si_uid).
     pub fn from_current(code: i32) -> SigInfoRec {
         match process::current() {
-            Some(p) => SigInfoRec { code, pid: p.tgid as u32, uid: p.cred.uid },
+            Some(p) => SigInfoRec { code, pid: p.tgid as u32, uid: p.cred.uid, addr: 0 },
             None => SigInfoRec::KERNEL,
         }
     }
@@ -897,6 +903,12 @@ pub fn sys_sigreturn(frame: &mut TrapFrame) {
     };
     with_current(|s| s.blocked = saved_mask & !(1 << SIGKILL));
     *frame = saved;
+    drop(raw); // nothing below returns
+    deliver(frame);
+    // The interrupted context may be any instruction (a fault handler's
+    // return), so rcx and r11 matter: leave by `iretq`, not `sysretq`.
+    // SAFETY: a sanitized ring 3 frame, interrupts masked, kernel GS live.
+    unsafe { crate::arch::usermode::iretq_to_user(frame) }
 }
 
 fn bad_sigreturn(frame: &mut TrapFrame) -> ! {
@@ -999,14 +1011,57 @@ pub fn deliver(frame: &mut TrapFrame) {
         return;
     };
     let Some(cur) = process::current() else { return };
-    let Some(aspace) = cur.aspace.as_ref() else { return };
+    let rec = cur.signals.info[sig as usize];
+    match push_handler(frame, sig, action, rec, 0) {
+        Push::Entered => with_current(|s| {
+            s.pending &= !bit;
+            s.info[sig as usize] = SigInfoRec::KERNEL;
+        })
+        .unwrap_or(()),
+        Push::NoRoom => {} // stays pending
+        Push::BadStack(sp) => process::exit_current(process::Outcome::Fault {
+            vector: 14,
+            err: 0x6, // user-mode write, not present
+            rip: frame.pc(),
+            cr2: sp,
+        }),
+    }
+}
+
+/// A CPU fault in ring 3: run the handler of `sig` on the faulting context.
+/// False when the process must die instead: no handler, SIG_IGN, the signal
+/// blocked (a fault inside its own handler), or no stack to push the frame on.
+/// `addr` is `si_addr`, `cr2` the page-fault address (0 for other faults).
+pub fn deliver_fault(frame: &mut TrapFrame, sig: u64, code: i32, addr: u64, cr2: u64) -> bool {
+    let Some((action, blocked)) =
+        with_current(|s| (s.actions[sig as usize], s.blocked & (1u32 << sig) != 0))
+    else {
+        return false;
+    };
+    if action.handler == 0 || action.handler == SIG_IGN || blocked {
+        return false;
+    }
+    let rec = SigInfoRec { code, pid: 0, uid: 0, addr };
+    matches!(push_handler(frame, sig, action, rec, cr2), Push::Entered)
+}
+
+enum Push {
+    Entered,
+    NoRoom,
+    BadStack(u64),
+}
+
+/// Push the signal frame for `action` and point `frame` at the handler.
+fn push_handler(frame: &mut TrapFrame, sig: u64, action: SigAction, rec: SigInfoRec, cr2: u64) -> Push {
+    let bit = 1u32 << sig;
+    let Some(cur) = process::current() else { return Push::NoRoom };
+    let Some(aspace) = cur.aspace.as_ref() else { return Push::NoRoom };
     // The mask the handler starts from (the temporary one, for epoll_pwait)...
     let interrupted_mask = cur.signals.blocked;
     // ...and the one saved in the ucontext, restored by sigreturn: the
     // caller's own mask when a mask-swapping call was interrupted.
     let saved_mask = cur.signals.saved_mask.unwrap_or(interrupted_mask);
     let alt = cur.signals.altstack;
-    let rec = cur.signals.info[sig as usize];
 
     // Where the handler returns into: the libc restorer (SA_RESTORER) or
     // the kernel trampoline page.
@@ -1035,12 +1090,12 @@ pub fn deliver(frame: &mut TrapFrame) {
         alt_size: alt.size,
         st_flags,
         use_alt,
+        cr2,
     };
 
     // The port lays the frame out (return address / lr, siginfo, ucontext
-    // with the saved registers and FP state).  No room: the signal stays
-    // pending.
-    let Some(built) = crate::arch::signal::build_frame(frame, &setup) else { return };
+    // with the saved registers and FP state).
+    let Some(built) = crate::arch::signal::build_frame(frame, &setup) else { return Push::NoRoom };
     let (sp, end) = (built.sp, built.sp + built.buf.len() as u64);
 
     // The pages we touch may be copy-on-write after a fork: resolve EVERY
@@ -1056,21 +1111,14 @@ pub fn deliver(frame: &mut TrapFrame) {
     }
     ok &= aspace.write(sp, &built.buf, false);
     if !ok {
-        process::exit_current(process::Outcome::Fault {
-            vector: 14,
-            err: 0x6, // user-mode write, not present
-            rip: frame.pc(),
-            cr2: sp,
-        });
+        return Push::BadStack(sp);
     }
 
-    // Consume the pending bit, run the POSIX mask rules: the interrupted
+    // Run the POSIX mask rules: the interrupted
     // mask | sa_mask | the signal itself (unless SA_NODEFER), SIGKILL
     // never blocked.  SA_RESETHAND puts the default disposition back.
     with_current(|s| {
-        s.pending &= !bit;
         s.saved_mask = None;
-        s.info[sig as usize] = SigInfoRec::KERNEL;
         if action.flags & SA_RESETHAND != 0 {
             s.actions[sig as usize] = SigAction::new();
         }
@@ -1084,6 +1132,7 @@ pub fn deliver(frame: &mut TrapFrame) {
 
     // Finally enter the handler (the port also gives it a pristine FPU).
     crate::arch::signal::enter_handler(frame, &setup, &built);
+    Push::Entered
 }
 
 /// The 128-byte `siginfo_t` of signal `sig`: signo, errno 0, the code, and
@@ -1094,7 +1143,11 @@ fn build_siginfo(sig: u64, rec: SigInfoRec) -> [u8; SI_SIZE] {
     si[0..4].copy_from_slice(&(sig as i32).to_le_bytes());
     // si_errno (4..8) stays 0.
     si[8..12].copy_from_slice(&rec.code.to_le_bytes());
-    si[16..20].copy_from_slice(&rec.pid.to_le_bytes());
-    si[20..24].copy_from_slice(&rec.uid.to_le_bytes());
+    if rec.addr != 0 {
+        si[16..24].copy_from_slice(&rec.addr.to_le_bytes()); // si_addr
+    } else {
+        si[16..20].copy_from_slice(&rec.pid.to_le_bytes());
+        si[20..24].copy_from_slice(&rec.uid.to_le_bytes());
+    }
     si
 }

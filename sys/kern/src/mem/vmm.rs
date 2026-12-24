@@ -849,8 +849,8 @@ impl AddressSpace {
     /// Re-protect the reserved regions of `[start, end)`; a `PROT_NONE`
     /// reservation becomes anonymous (its pages start faulting in).
     /// False when the range is not fully covered.
-    pub fn vm_set_prot(&self, start: u64, end: u64, w: bool, x: bool) -> bool {
-        self.vm.borrow_mut().set_prot(start, end, w, x)
+    pub fn vm_set_prot(&self, start: u64, end: u64, w: bool, x: bool, none: bool) {
+        self.vm.borrow_mut().set_prot(start, end, w, x, none)
     }
 
     /// `mlock` / `munlock`: reclaim-immunity of the covered regions.
@@ -1234,7 +1234,11 @@ impl AddressSpace {
             crate::mem::pmm::free_page(phys);
             return false;
         }
-        let (w, x) = self.vm_find(virt).map_or((true, false), |v| (v.w, v.x));
+        let v = self.vm_find(virt);
+        if v.map_or(false, |v| v.kind == crate::mem::vma::VmaKind::None) {
+            return false; // PROT_NONE: the kernel may not touch it either
+        }
+        let (w, x) = v.map_or((true, false), |v| (v.w, v.x));
         let mut f = P | US;
         if w {
             f |= RW;
@@ -1560,6 +1564,11 @@ impl AddressSpace {
         if pte & P == 0 || pte & COW == 0 {
             return false; // not ours: a real protection fault
         }
+        // A page `mprotect`ed read-only or PROT_NONE since the fork keeps its
+        // COW bit: the write is then a genuine fault, not a copy.
+        if self.vm_find(cr2).map_or(false, |v| !v.w || v.kind == crate::mem::vma::VmaKind::None) {
+            return false;
+        }
         let phys = pte & PHYS_MASK;
         let va = cr2 & !(PAGE - 1);
         if crate::mem::cow::refcount(phys) <= 1 {
@@ -1703,7 +1712,7 @@ impl AddressSpace {
     /// Must run in the owning process's context (its CR3 live, interrupts
     /// masked): `invlpg` targets the live translation context and the COW
     /// resolution resolves through it.
-    pub unsafe fn mprotect(&mut self, virt: u64, len: u64, w: bool, x: bool, skip_absent: bool) -> bool {
+    pub unsafe fn mprotect(&mut self, virt: u64, len: u64, w: bool, x: bool, none: bool, skip_absent: bool) -> bool {
         let start = virt & !(PAGE - 1);
         let Some(end) = virt.checked_add(len).and_then(|e| e.checked_add(PAGE - 1)) else {
             return false;
@@ -1781,7 +1790,11 @@ impl AddressSpace {
             // The plain rewrite: keep the frame and the COW bit (a COW page
             // staying read-only keeps its copy-on-write contract), set /
             // clear RW and NX per the asked protection.
-            let mut npte = (pte & PHYS_MASK) | P | US | (pte & SHARED);
+            // PROT_NONE keeps the frame (and its data) but drops U/S.
+            let mut npte = (pte & PHYS_MASK) | P | (pte & SHARED);
+            if !none {
+                npte |= US;
+            }
             if w {
                 npte |= RW;
             }
