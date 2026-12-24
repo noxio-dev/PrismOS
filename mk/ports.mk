@@ -500,6 +500,15 @@ $B/xsetroot.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xc
 	sh usr/ports/xsetroot/build.sh
 	@touch $@
 
+# ---- libpng ----------------------------------------------------------------------------------
+LIBPNG_PORT_FILES := $(shell find usr/ports/libpng -type f | sort) usr/ports/xserver/prism-dyncc
+
+libpng: $B/libpng.stamp
+$B/libpng.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $(LIBPNG_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/libpng/build.sh
+	@touch $@
+	
 TWM_PORT_FILES := usr/ports/twm/build.sh
 
 twm: $B/twm.stamp
