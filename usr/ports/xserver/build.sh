@@ -24,7 +24,7 @@
 #       DSOs that bind against the server).
 #
 # Needs, in build/xorg-native/sysroot (build the ports in this order):
-#   make xorg xfont xkbcvtfile xcore pixman, and
+#   make xorg xfont xkbcvtfile xcore pixman mesa (GLX: gl.pc, dri.pc), and
 #   LIBDRM_LIBRARY=both make libdrm    (modesetting_drv.so links libdrm.so.2)
 # plus `make openssl` (libcrypto.a, for -Dsha1=libcrypto; the `deps` stage
 # copies libcrypto.a, libcrypto.pc and openssl/*.h into the same sysroot).
@@ -133,7 +133,8 @@ do_fetch() {
 	if grep -q __prismos__ "$D/hw/xfree86/os-support/xf86_OSlib.h"; then
 		if ! grep -q 'define ms_pci_probe NULL' \
 				"$D/hw/xfree86/drivers/modesetting/driver.c" \
-		   || ! grep -q 'PrismOS: no PCI bus' "$D/hw/xfree86/common/xf86Bus.c"; then
+		   || ! grep -q 'PrismOS: no PCI bus' "$D/hw/xfree86/common/xf86Bus.c" \
+		   || ! grep -q glx_gl_dep "$D/hw/xfree86/dixmods/meson.build"; then
 			# the patch touches several files: a partial reset would make
 			# `patch` fail on the hunks already applied, so start over from
 			# the tarball (the tree has no local changes: it is generated)
@@ -169,7 +170,7 @@ do_deps() {
 		cp -r "$o/include/openssl" "$SYSROOT/usr/include/"
 	fi
 	need_toolchain
-	for m in xproto xextproto randrproto kbproto inputproto xtrans pixman-1 xfont2 xkbfile libdrm; do
+	for m in xproto xextproto randrproto kbproto inputproto xtrans pixman-1 xfont2 xkbfile libdrm glproto gl dri; do
 		pkg-config --exists "$m" || die "pkg-config cannot find '$m' in $SYSROOT (see the header of this script for the order of the ports)"
 	done
 	[ -f "$SYSROOT/usr/lib/libdrm.so" ] || [ -f "$SYSROOT/usr/lib/libdrm.so.2" ] \
@@ -209,7 +210,7 @@ do_setup() {
 	# options the version does not know are skipped, not handed to meson
 	opts=
 	for kv in udev=false udev_kms=false glamor=false dri1=false dri2=false dri3=false \
-		  glx=false secure-rpc=false systemd_logind=false xorg=true xephyr=false \
+		  glx=true secure-rpc=false systemd_logind=false xorg=true xephyr=false \
 		  xnest=false xvfb=false xwayland=false xdmcp=false xdm-auth-1=false \
 		  pciaccess=false int10=false vgahw=false agp=false dpms=true \
 		  suid_wrapper=false docs=false devel-docs=false sha1=$XSERVER_SHA1 \
@@ -282,7 +283,7 @@ do_verify() {
 	need "Xorg needs libc.so" sh -c "echo \"\$1\" | grep -q 'NEEDED.*libc.so'" _ "$dyn"
 	need "Xorg is position independent" sh -c "$re -hW \"$X\" | grep -q 'DYN'"
 	need "Xorg exports xf86LoadSubModule (--export-dynamic)" sh -c "$re --dyn-syms -W \"$X\" | grep -q ' xf86LoadSubModule\$'"
-	for m in drivers/modesetting_drv.so libshadow.so; do
+	for m in drivers/modesetting_drv.so libshadow.so extensions/libglx.so; do
 		need "$m is installed" test -f "$M/$m"
 		if [ -f "$M/$m" ]; then
 			need "$m has no text relocations" sh -c "! $re -dW \"$M/$m\" | grep -q TEXTREL"
@@ -290,11 +291,12 @@ do_verify() {
 		fi
 	done
 	need "Xorg exports fbScreenInit (fb is built in, there is no libfb.so)" sh -c "$re --dyn-syms -W \"$X\" | grep -q ' fbScreenInit\$'"
+	need "libglx.so needs libGL.so.1" sh -c "$re -dW \"$M/extensions/libglx.so\" | grep -q 'NEEDED.*libGL.so.1'"
 	need "modesetting_drv.so needs libdrm.so.2" sh -c "$re -dW \"$M/drivers/modesetting_drv.so\" | grep -q 'NEEDED.*libdrm.so.2'"
 	need "libdrm.so.2 is in the tree" sh -c "ls \"$ROOT\"/usr/lib/libdrm.so.2* >/dev/null"
 	need "xorg.conf is in the tree" test -f "$ROOT/etc/X11/xorg.conf"
 	[ "$fail" -eq 0 ] || die "verify failed"
-	say verify "Xorg, modesetting_drv.so, libshadow.so and xorg.conf are in $ROOT"
+	say verify "Xorg, modesetting_drv.so, libshadow.so, libglx.so and xorg.conf are in $ROOT"
 }
 
 case "$STAGE" in

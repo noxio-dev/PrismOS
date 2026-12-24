@@ -10,7 +10,10 @@
 # (direct + indirect GLX), libgallium-24.3.4.so (the DRI swrast/KMS
 # driver) and libglapi.so.0.  Installed into the shared Xorg sysroot
 # build/xorg-native/sysroot, with headers and gl.pc/dri.pc for later
-# builds.
+# builds.  Also installs usr/lib/dri/swrast_dri.so, the "dril" stub the X
+# server dlopen()s to initialize GLX: it only lists framebuffer configs.
+# Rendering is done client-side by libGL + libgallium; indirect contexts
+# (Xorg +iglx) are not supported by this stub.
 #
 # Two small libraries Mesa's GLX needs are built first into the same
 # sysroot, the way ports/xdpyinfo builds libXtst:
@@ -153,6 +156,15 @@ do_fetch() {
 	fi
 	patch=$PORT/patches/$D-prismos.patch
 	[ -f "$patch" ] || die "no $patch"
+	# a tree patched before the swrast_dri.so hunks: start over
+	if [ -f "$D/.prismos-patched" ] \
+		&& ! grep -q __prismos__ "$D/src/gallium/targets/dril/dril_target.c"; then
+		say fetch "$D: stale patch revision -- re-extracting"
+		[ -f "$D.tar.xz" ] || [ -f "$D.tar.gz" ] \
+			|| die "stale $SRC/$D and no tarball: remove it and run stage fetch"
+		rm -rf "$D"
+		tar xf "$D".tar.[xg]z
+	fi
 	if [ -f "$D/.prismos-patched" ]; then
 		say fetch "$D: prismos patch already in place"
 	else
@@ -294,6 +306,8 @@ do_build() {
 	[ -f "$WORK/build/src/glx/libGL.so.1.2.0" ] || die "no libGL.so after build"
 	[ -f "$WORK/build/src/gallium/targets/dri/libgallium-$MESA_VER.so" ] \
 		|| die "no libgallium-$MESA_VER.so after build"
+	[ -f "$WORK/build/src/gallium/targets/dril/libdril_dri.so" ] \
+		|| die "no libdril_dri.so (swrast_dri.so) after build"
 }
 
 # ---- stage: install -----------------------------------------------------------
@@ -331,7 +345,11 @@ do_verify() {
 	readelf -d "$SYSROOT/usr/lib/libgallium-$MESA_VER.so" 2>/dev/null \
 		| grep -q 'libglapi.so.0' \
 		|| die "verify: libgallium does not link libglapi.so.0"
-	say verify "libGL.so.1 + libgallium-$MESA_VER.so + libglapi.so.0, gl.pc $v"
+	[ -f "$SYSROOT/usr/lib/dri/swrast_dri.so" ] || die "verify: missing lib/dri/swrast_dri.so"
+	"$nm" -D --defined-only "$SYSROOT/usr/lib/dri/swrast_dri.so" 2>/dev/null \
+		| grep -q ' __driDriverGetExtensions_swrast$' \
+		|| die "verify: swrast_dri.so exports no __driDriverGetExtensions_swrast"
+	say verify "swrast_dri.so, libGL.so.1 + libgallium-$MESA_VER.so + libglapi.so.0, gl.pc $v"
 }
 
 case "$STAGE" in

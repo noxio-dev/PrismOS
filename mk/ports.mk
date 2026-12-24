@@ -383,7 +383,7 @@ $B/xkbcomp.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xcore.stamp $B/xk
 XSERVER_PORT_FILES := $(shell find usr/ports/xserver -type f | sort) usr/ports/libdrm/prism-cc
 
 xserver: $B/xserver.stamp
-$B/xserver.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/libdrm.stamp $B/pixman.stamp $B/xfont.stamp $B/xcore.stamp $B/xkbcvtfile.stamp $B/openssl.stamp $(XSERVER_PORT_FILES)
+$B/xserver.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/libdrm.stamp $B/pixman.stamp $B/xfont.stamp $B/xcore.stamp $B/xkbcvtfile.stamp $B/openssl.stamp $B/mesa.stamp $(XSERVER_PORT_FILES)
 	@mkdir -p $(@D)
 	sh usr/ports/xserver/build.sh
 	@touch $@
