@@ -362,6 +362,11 @@ do_build() {
         cp "$sd/XTerm.ad" "$OUT/etc/X11/app-defaults/XTerm"
     fi
 
+    # Start the account's configured shell as a login shell.  PrismOS users
+    # have /usr/bin/bash in /etc/passwd, so xterm reads /etc/profile and the
+    # user's login profile instead of falling back to /bin/sh (BusyBox ash).
+    printf '\n*loginShell: true\n' >> "$OUT/etc/X11/app-defaults/XTerm"
+
     chmod 755 "$OUT/usr/bin/xterm"
 
     say done "staged $OUT/usr/bin/xterm ($(wc -c < "$OUT/usr/bin/xterm") bytes)"

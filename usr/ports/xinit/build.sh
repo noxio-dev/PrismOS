@@ -100,6 +100,11 @@ build() {
 	[ -x "$OUT/usr/bin/xinit" ] || die "xinit binary missing"
 	[ -x "$OUT/usr/bin/startx" ] || die "startx script missing"
 	[ -f "$OUT/etc/X11/xinit/xinitrc" ] || die "xinitrc missing"
+	# xterm prefers an inherited SHELL over the account's passwd entry.
+	# Keep the entire X session on PrismOS users' configured Bash shell.
+	awk 'NR == 1 { print; print "SHELL=/usr/bin/bash"; print "export SHELL"; next } { print }' \
+		"$OUT/etc/X11/xinit/xinitrc" > "$WORK/xinitrc"
+	mv "$WORK/xinitrc" "$OUT/etc/X11/xinit/xinitrc"
 	chmod 755 "$OUT/usr/bin/xinit" "$OUT/usr/bin/startx"
 	say done "staged xinit ($(wc -c < "$OUT/usr/bin/xinit") bytes), startx and xinitrc"
 }
