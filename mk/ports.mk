@@ -415,6 +415,23 @@ $B/xf86-input-evdev.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xserver.
 	sh usr/ports/xf86-input-evdev/build.sh
 	@touch $@
 
+# ---- Xorg, step 10: Mesa (software OpenGL / GLX) --------------------------------
+# usr/ports/mesa cross-builds Mesa 24.3.4 (x11 platform, softpipe gallium,
+# glx=dri with direct rendering), plus libxshmfence 1.3.3 and libXxf86vm
+# 1.1.6, through usr/ports/mesa/prism-cc.  Installs libGL.so.1,
+# libglapi.so.0, libgallium-24.3.4.so, GL headers and gl.pc/dri.pc into
+# build/xorg-native/sysroot; `make root` ships the DSOs.
+#
+#   make mesa         fetch + patch, deps, meson setup / build / install, verify
+
+MESA_PORT_FILES := $(shell find usr/ports/mesa -type f | sort) usr/ports/xserver/prism-dyncc
+
+mesa: $B/mesa.stamp
+$B/mesa.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/cxx.stamp $B/xorg.stamp $B/libdrm.stamp $B/pixman.stamp $B/xcore.stamp $(MESA_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/mesa/build.sh
+	@touch $@
+
 .PHONY: libxpm
 libxpm: $(B)/libxpm.stamp
 
@@ -468,6 +485,27 @@ xdpyinfo: $B/xdpyinfo.stamp
 $B/xdpyinfo.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $B/xeyes.stamp $(XDPYINFO_PORT_FILES)
 	@mkdir -p $(@D)
 	sh usr/ports/xdpyinfo/build.sh
+	@touch $@
+
+# ---- xauth / xinit: X authority tool and the X session launcher -------------
+# usr/ports/xauth stages build/xauth-out/usr/bin/xauth; usr/ports/xinit
+# stages xinit, startx and /etc/X11/xinit/xinitrc.
+XAUTH_PORT_FILES := $(shell find usr/ports/xauth -type f | sort)
+
+.PHONY: xauth
+xauth: $B/xauth.stamp
+$B/xauth.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $B/xeyes.stamp $(XAUTH_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xauth/build.sh
+	@touch $@
+
+XINIT_PORT_FILES := $(shell find usr/ports/xinit -type f | sort)
+
+.PHONY: xinit
+xinit: $B/xinit.stamp
+$B/xinit.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $(XINIT_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xinit/build.sh
 	@touch $@
 
 # The applets the image carries as /usr/bin symlinks to busybox: the
