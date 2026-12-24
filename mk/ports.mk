@@ -472,7 +472,34 @@ $B/xcalc.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore
 	@mkdir -p $(@D)
 	sh usr/ports/xcalc/build.sh
 	@touch $@
-	
+
+# ---- xbitmaps --------------------------------------------------------------------------------
+XBITMAPS_PORT_FILES := $(shell find usr/ports/xbitmaps -type f | sort)
+
+xbitmaps: $B/xbitmaps.stamp
+$B/xbitmaps.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $(XBITMAPS_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xbitmaps/build.sh
+	@touch $@
+
+# ---- libxcursor ------------------------------------------------------------------------------
+LIBXCURSOR_PORT_FILES := $(shell find usr/ports/libxcursor -type f | sort) usr/ports/xserver/prism-dyncc
+
+libxcursor: $B/libxcursor.stamp
+$B/libxcursor.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $(LIBXCURSOR_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/libxcursor/build.sh
+	@touch $@
+
+# ---- xsetroot --------------------------------------------------------------------------------
+XSETROOT_PORT_FILES := $(shell find usr/ports/xsetroot -type f | sort) usr/ports/xserver/prism-dyncc
+
+xsetroot: $B/xsetroot.stamp
+$B/xsetroot.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $B/xbitmaps.stamp $B/libxcursor.stamp $(XSETROOT_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xsetroot/build.sh
+	@touch $@
+
 TWM_PORT_FILES := usr/ports/twm/build.sh
 
 twm: $B/twm.stamp
