@@ -1,0 +1,8 @@
+[Unit]
+Description=Start X11 graphical session
+After=basic.target
+Wants=basic.target
+
+[Service]
+ExecStart=/usr/bin/startx
+Restart=on-failure
