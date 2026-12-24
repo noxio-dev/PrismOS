@@ -867,6 +867,11 @@ impl AddressSpace {
         self.vm.borrow().is_empty()
     }
 
+    /// Snapshot the VMA reservations (procfs /proc/<pid>/maps).
+    pub fn vm_snapshot(&self) -> alloc::vec::Vec<crate::mem::vma::Vma> {
+        self.vm.borrow().iter().copied().collect()
+    }
+
 
     /// True when these are the live page tables (the running CR3): only
     /// then does a rewritten leaf PTE need an `invlpg`.

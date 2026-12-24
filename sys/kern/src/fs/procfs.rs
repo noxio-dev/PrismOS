@@ -23,6 +23,7 @@
 //     cmdline        argv, NUL separated, exactly as execve received it
 //     stat           the classic pseudo-numeric line (ps parses it)
 //     status         the human-readable one
+//     maps           the memory map in the Linux format
 //     exe            -> the binary path (a symlink)
 //
 // Pids appear and vanish with the process table; readdir snapshots it,
@@ -64,7 +65,7 @@ fn pid_base(pid: u64) -> u64 {
 
 /// The per-pid files, in readdir order.  Offsets 7..70 are the fd/N
 /// symlinks inside the fd directory, so the other files live above that.
-const PID_FILES: [(&str, u64, FileType); 8] = [
+const PID_FILES: [(&str, u64, FileType); 9] = [
     ("cmdline", 1, FileType::Regular),
     ("stat", 2, FileType::Regular),
     ("status", 3, FileType::Regular),
@@ -73,6 +74,7 @@ const PID_FILES: [(&str, u64, FileType); 8] = [
     ("fd", 6, FileType::Dir),
     ("statm", 71, FileType::Regular),
     ("comm", 72, FileType::Regular),
+    ("maps", 73, FileType::Regular),
 ];
 
 /// The largest fd number a block has symlinks for (MAX_FDS, fd.rs).
@@ -367,8 +369,31 @@ fn pid_content(ino: u64) -> Option<String> {
             format!("{} {} 0 0 0 {} 0\n", p.vm_pages, p.rss_pages, p.rss_pages)
         }
         72 => format!("{}\n", p.name),
+        73 => maps_str(p.pid)?,
         _ => return None,
     })
+}
+
+/// /proc/<pid>/maps: one Linux-format line per mapping
+/// (`start-end perms offset dev inode [path]`).
+fn maps_str(pid: u64) -> Option<String> {
+    let maps = crate::user::process::maps_of(pid)?;
+    let mut out = String::new();
+    for m in maps {
+        let r = if m.read { 'r' } else { '-' };
+        let w = if m.write { 'w' } else { '-' };
+        let x = if m.exec { 'x' } else { '-' };
+        let s = if m.shared { 's' } else { 'p' };
+        out += &format!(
+            "{:x}-{:x} {}{}{}{} 00000000 00:00 0",
+            m.start, m.end, r, w, x, s
+        );
+        if !m.label.is_empty() {
+            out += &format!("    {}", m.label);
+        }
+        out.push('\n');
+    }
+    Some(out)
 }
 
 fn state_char(s: process::State) -> char {
@@ -469,7 +494,7 @@ impl FileSystem for ProcFs {
                 let pid = Self::pid_of(ino).ok_or(FsError::NotFound)?;
                 match (ino - pid_base(pid)) % 0x100 {
                     0 | 6 => Ok(stat_of(ino, FileType::Dir)),
-                    1 | 2 | 3 | 71 | 72 => Ok(stat_of(ino, FileType::Regular)),
+                    1 | 2 | 3 | 71 | 72 | 73 => Ok(stat_of(ino, FileType::Regular)),
                     4 | 5 => Ok(stat_of(ino, FileType::Symlink)),
                     n if (7..7 + MAX_FD_ENTRIES).contains(&n) => {
                         Ok(stat_of(ino, FileType::Symlink))

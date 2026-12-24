@@ -222,7 +222,9 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		cp -a $B/xorg-native/sysroot/usr/lib/xorg/modules/input/evdev_drv.so $B/root/usr/lib/xorg/modules/input/; \
 		cp -a $B/xorg-native/sysroot/usr/share/X11/xorg.conf.d/10-evdev.conf $B/root/usr/share/X11/xorg.conf.d/; \
 		cp -a $B/xorg-native/sysroot/usr/lib/*.so* $B/root/usr/lib/; \
-		cp -a $B/openssl-out/sysroot/usr/lib/*.so* $B/root/usr/lib/; \
+		for f in $B/openssl-out/sysroot/usr/lib/*.so*; do \
+			[ -e "$$f" ] && cp -a "$$f" $B/root/usr/lib/; \
+		done; \
 		mkdir -p $B/root/usr/lib/dri; \
 		cp -L $B/xorg-native/sysroot/usr/lib/dri/swrast_dri.so $B/root/usr/lib/dri/ || exit 1; \
 		cp $B/xeyes-out/usr/bin/xeyes $B/root/usr/bin/; \

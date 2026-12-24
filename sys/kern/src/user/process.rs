@@ -501,6 +501,118 @@ pub fn snapshot_table() -> Vec<ProcInfo> {
     out
 }
 
+/// One region of /proc/<pid>/maps: a range, its permissions and an
+/// optional label ([stack], [heap], the executable path).
+pub struct MapRegion {
+    pub start: u64,
+    pub end: u64,
+    pub read: bool,
+    pub write: bool,
+    pub exec: bool,
+    pub shared: bool,
+    pub label: String,
+}
+
+/// The memory map of `pid`, in ascending address order: the lazy VMA
+/// reservations plus every present user leaf of its page tables, merged
+/// into contiguous runs of the same permissions.  None when no such
+/// process exists.
+pub fn maps_of(pid: u64) -> Option<Vec<MapRegion>> {
+    use crate::mem::vma::{Vma, VmaKind};
+    use crate::mem::vmm::pte_flags;
+
+    let flags = crate::arch::irq::save_disable();
+    // SAFETY: read-only walk of the table and page tables with interrupts
+    // masked (no spawn / reap / munmap can interleave on this CPU).
+    let out = unsafe {
+        let table = &*addr_of_mut!(TABLE);
+        table.iter().find(|p| p.pid == pid && p.tgid == p.pid).map(|p| {
+            let mut regions: Vec<MapRegion> = Vec::new();
+            let Some(a) = p.aspace.as_ref() else { return regions };
+            let vmas = a.vm_snapshot();
+            let stack_bottom = crate::mem::vmm::USER_STACK_TOP - crate::user::elf::ELF_STACK_SIZE;
+            let heap_end = (p.brk + crate::mem::vmm::PAGE - 1) / crate::mem::vmm::PAGE
+                * crate::mem::vmm::PAGE;
+            let label_of = |start: u64, end: u64| -> String {
+                if start == stack_bottom && end == crate::mem::vmm::USER_STACK_TOP {
+                    String::from("[stack]")
+                } else if p.brk >= p.brk_base
+                    && start >= p.brk_base
+                    && end <= heap_end.max(p.brk_base)
+                    && start < heap_end
+                {
+                    String::from("[heap]")
+                } else if !p.exe.is_empty()
+                    && p.brk_base > crate::mem::vmm::USER_CODE_BASE
+                    && start >= crate::mem::vmm::USER_CODE_BASE
+                    && end <= p.brk_base
+                {
+                    p.exe.clone()
+                } else {
+                    String::new()
+                }
+            };
+
+            // Lazy reservations: the VMA knows the permissions even when
+            // no page was ever touched.
+            for v in &vmas {
+                let (read, write, exec) = match v.kind {
+                    VmaKind::None => (false, false, false),
+                    VmaKind::Anon => (true, v.w, v.x),
+                };
+                regions.push(MapRegion {
+                    start: v.start,
+                    end: v.end,
+                    read,
+                    write,
+                    exec,
+                    shared: false,
+                    label: label_of(v.start, v.end),
+                });
+            }
+
+            // Present (and swapped) leaves outside any VMA: the eager
+            // mappings (program image, file maps, trampoline, ...).
+            let covered = |addr: u64| vmas.iter().any(|v: &Vma| addr >= v.start && addr < v.end);
+            a.scan_user_leaves(|va, pte, _slot| {
+                if pte & pte_flags::P != 0 && !covered(va) {
+                    let write = pte & (pte_flags::RW | pte_flags::COW) != 0;
+                    let exec = pte & pte_flags::NX == 0;
+                    let shared = pte & pte_flags::SHARED != 0;
+                    let end = va + crate::mem::vmm::PAGE;
+                    let label = label_of(va, end);
+                    if let Some(last) = regions.last_mut() {
+                        if last.end == va
+                            && last.write == write
+                            && last.exec == exec
+                            && last.shared == shared
+                            && last.label == label
+                        {
+                            last.end = end;
+                            return true;
+                        }
+                    }
+                    regions.push(MapRegion {
+                        start: va,
+                        end,
+                        read: true,
+                        write,
+                        exec,
+                        shared,
+                        label,
+                    });
+                }
+                true
+            });
+            regions.sort_unstable_by_key(|r| r.start);
+            regions
+        })
+    };
+    // SAFETY: flags came from save_disable on this stack.
+    unsafe { crate::arch::irq::restore(flags) };
+    out
+}
+
 /// Number of live group leaders (the sweeper's scan estimate).
 pub fn count_leaders() -> u64 {
     let flags = crate::arch::irq::save_disable();

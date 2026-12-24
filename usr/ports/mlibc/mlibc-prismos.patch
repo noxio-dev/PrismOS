@@ -845,3 +845,16 @@ index 975f294..4eb20e9 100644
  }
  
  } // namespace
+
+diff --git a/options/posix/generic/pthread.cpp b/options/posix/generic/pthread.cpp
+index 7e586f2f..94bf5ddd 100644
+--- a/options/posix/generic/pthread.cpp
++++ b/options/posix/generic/pthread.cpp
+@@ -363,7 +363,6 @@ int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr) {
+ 
+ 	a->__guardsize = tcb->guardSize;
+ 	a->__detachstate = tcb->isJoinable ? PTHREAD_CREATE_JOINABLE : PTHREAD_CREATE_DETACHED;
+-	mlibc::infoLogger() << "pthread_getattr_np(): Implementation is incomplete!" << frg::endlog;
+ 	return 0;
+ }
+ 

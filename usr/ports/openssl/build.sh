@@ -271,7 +271,7 @@ EOF
 # -ffunction-sections / -fdata-sections let OpenSSH's --gc-sections link
 # drop what it does not call (the 4 MiB loader cap is real: a static sshd is
 # about 3 MiB with this set and more than 5 MiB without the trimming).
-OPENSSL_OPTS="shared no-asm no-threads no-dso no-async no-afalgeng no-ktls
+OPENSSL_OPTS="no-shared no-asm no-threads no-dso no-async no-afalgeng no-ktls
  no-secure-memory no-engine no-comp no-legacy no-module no-docs no-tests
  no-apps no-fips no-autoload-config
  no-dsa no-rc2 no-rc4 no-rc5 no-idea no-seed no-cast no-bf no-camellia no-aria

@@ -191,12 +191,15 @@ struct PrismOSSysdepTags :
          * generic/thread.cpp (libc only: ld.so has no use for them);
          * pthread_create, pthread_join and friends are mlibc's own over
          * them, on top of FutexWait / FutexWake, which were already here.
-         * Tgkill is pthread_kill's; cancellation (SIGCANCEL) stays
-         * unsupported: its signal number (32) is past the 31 the kernel
-         * tracks (SA_SIGINFO itself is served since the Xorg step). */
+         * GetCurrentStackInfo lets pthread_getattr_np find the main
+         * thread's stack from /proc/self/maps.  Tgkill is pthread_kill's;
+         * cancellation (SIGCANCEL) stays unsupported: its signal number
+         * (32) is past the 31 the kernel tracks (SA_SIGINFO itself is
+         * served since the Xorg step). */
         Clone,
         PrepareStack,
         ThreadExit,
+        GetCurrentStackInfo,
         Tgkill,
         /* epoll (kernel user/fd/epoll.rs, syscalls 109..111).  mlibc's
          * epoll_create / epoll_wait are built on these three. */
