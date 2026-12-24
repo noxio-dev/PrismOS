@@ -161,6 +161,12 @@ do_build() {
 	[ -x "$OUT/usr/bin/twm" ] \
 		|| die "twm binary missing"
 
+	# Keep the system menu useful on the PrismOS desktop.  TWM loads this
+	# system.twmrc when the user has no personal ~/.twmrc.
+	mkdir -p "$OUT/etc/X11/app-defaults"
+	cp "$REPO/usr/ports/twm/system.twmrc" \
+		"$OUT/etc/X11/app-defaults/system.twmrc"
+
 	say "$p" "staged $OUT/usr/bin/twm ($(wc -c < "$OUT/usr/bin/twm") bytes)"
 
 	if [ -d "$OUT/etc/X11/app-defaults" ]; then

@@ -1,0 +1,46 @@
+# PrismOS desktop menu.  Button 1 on the root window opens this menu.
+NoGrabServer
+RestartPreviousState
+DecorateTransients
+MoveDelta 3
+
+Color
+{
+    BorderColor "slategrey"
+    DefaultBackground "rgb:2/a/9"
+    DefaultForeground "gray85"
+    TitleBackground "rgb:2/a/9"
+    TitleForeground "gray85"
+    MenuBackground "rgb:2/a/9"
+    MenuForeground "gray85"
+    MenuBorderColor "slategrey"
+    MenuTitleBackground "gray70"
+    MenuTitleForeground "rgb:2/a/9"
+}
+
+Button1 = : root : f.menu "prismos"
+Button1 = m : window|icon : f.move
+Button2 = m : window|icon : f.iconify
+Button3 = m : window|icon : f.raiselower
+Button1 = : title : f.move
+Button2 = : title : f.raiselower
+
+menu "prismos"
+{
+    "PrismOS"       f.title
+    "xterm (Bash)"  f.exec "exec xterm -e /usr/bin/bash --login &"
+    "xclock"        f.exec "exec xclock &"
+    "xeyes"         f.exec "exec xeyes &"
+    "glxgears"      f.exec "exec glxgears &"
+    ""              f.nop
+    "Iconify"       f.iconify
+    "Move"          f.move
+    "Resize"        f.resize
+    "Raise"         f.raise
+    "Lower"         f.lower
+    ""              f.nop
+    "Delete"        f.delete
+    "Kill"          f.destroy
+    "Restart TWM"   f.restart
+    "Exit TWM"      f.quit
+}

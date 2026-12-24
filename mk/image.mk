@@ -230,6 +230,8 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		cp $B/xeyes-out/usr/bin/xeyes $B/root/usr/bin/; \
 		cp $B/xclock-out/usr/bin/xclock $B/root/usr/bin/; \
 		cp $B/twm-out/usr/bin/twm $B/root/usr/bin/; \
+		mkdir -p $B/root/etc/X11/app-defaults; \
+		cp $B/twm-out/etc/X11/app-defaults/system.twmrc $B/root/etc/X11/app-defaults/system.twmrc; \
 		cp $B/xterm-out/usr/bin/xterm $B/root/usr/bin/; \
 		cp $B/xdpyinfo-out/usr/bin/xdpyinfo $B/root/usr/bin/; \
 		cp $B/xauth-out/usr/bin/xauth $B/root/usr/bin/; \
