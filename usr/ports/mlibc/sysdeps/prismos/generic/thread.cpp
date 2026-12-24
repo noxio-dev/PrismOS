@@ -19,6 +19,7 @@
  */
 
 #include <abi-bits/clone-flags.h>
+#include <abi-bits/fcntl.h>
 #include <abi-bits/vm-flags.h>
 #include <bits/ensure.h>
 #include <errno.h>
@@ -104,6 +105,91 @@ int Sysdeps<Clone>::operator()(void *tcb, pid_t *pid_out, void *stack) {
 	// thread goes (the kernel's thread_exit, syscall 106).
 	__do_syscall0(PRISM_SYS_THREAD_EXIT);
 	__builtin_trap();
+}
+
+namespace {
+
+// Parse the `start-end ...` prefix of one /proc/self/maps line and see
+// whether `sp` falls in it.
+bool parse_map_line(const char *line, size_t len, uintptr_t sp,
+		uintptr_t *out_lo, uintptr_t *out_hi) {
+	size_t i = 0;
+	auto hex = [&](uintptr_t *value) -> bool {
+		uintptr_t v = 0;
+		size_t start = i;
+		while(i < len) {
+			char c = line[i];
+			unsigned d;
+			if(c >= '0' && c <= '9')
+				d = static_cast<unsigned>(c - '0');
+			else if(c >= 'a' && c <= 'f')
+				d = static_cast<unsigned>(c - 'a' + 10);
+			else if(c >= 'A' && c <= 'F')
+				d = static_cast<unsigned>(c - 'A' + 10);
+			else
+				break;
+			v = (v << 4) | d;
+			i++;
+		}
+		if(i == start)
+			return false;
+		*value = v;
+		return true;
+	};
+
+	uintptr_t lo, hi;
+	if(!hex(&lo) || i >= len || line[i++] != '-' || !hex(&hi))
+		return false;
+	if(sp < lo || sp >= hi)
+		return false;
+	*out_lo = lo;
+	*out_hi = hi;
+	return true;
+}
+
+} // namespace
+
+int Sysdeps<GetCurrentStackInfo>::operator()(void **stack_base, size_t *stack_size) {
+	auto sp = mlibc::get_sp();
+	int fd;
+	if(int e = sysdep<Open>("/proc/self/maps", O_RDONLY, 0, &fd))
+		return e;
+
+	char line[512];
+	size_t line_len = 0;
+	uintptr_t lo = 0, hi = 0;
+	bool found = false;
+	while(!found) {
+		char chunk[512];
+		ssize_t got = 0;
+		if(int e = sysdep<Read>(fd, chunk, sizeof(chunk), &got)) {
+			sysdep<Close>(fd);
+			return e;
+		}
+		if(got <= 0) {
+			if(line_len && parse_map_line(line, line_len, sp, &lo, &hi))
+				found = true;
+			break;
+		}
+		for(ssize_t i = 0; i < got; i++) {
+			char c = chunk[i];
+			if(c == '\n') {
+				if(parse_map_line(line, line_len, sp, &lo, &hi)) {
+					found = true;
+					break;
+				}
+				line_len = 0;
+			} else if(line_len < sizeof(line)) {
+				line[line_len++] = c;
+			}
+		}
+	}
+	sysdep<Close>(fd);
+	if(!found)
+		return ESRCH;
+	*stack_base = reinterpret_cast<void *>(lo);
+	*stack_size = static_cast<size_t>(hi - lo);
+	return 0;
 }
 
 } // namespace mlibc

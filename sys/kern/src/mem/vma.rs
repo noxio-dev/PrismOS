@@ -169,9 +169,7 @@ impl VmaList {
         self.vmas.is_empty()
     }
 
-    /// The reservations, in start order (the sweeper's own walk goes through
-    /// `AddressSpace::scan_user_leaves` + `vm_find`; this is for debug).
-    #[allow(dead_code)]
+    /// The reservations, in start order.
     pub fn iter(&self) -> impl Iterator<Item = &Vma> {
         self.vmas.iter()
     }
