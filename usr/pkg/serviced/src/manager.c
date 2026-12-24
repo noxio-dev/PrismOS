@@ -890,6 +890,10 @@ void manager_request_shutdown(manager_t *m, shutdown_action_t a)
         m->action = a;
         m->shutting_down = true;
         m->shutdown_deadline = now_ms() + m->shutdown_timeout_ms;
+        /* An interactive shell ignores SIGTERM; give services a short grace
+         * to stop cleanly, then force the rest down so a shutdown never
+         * waits for the user to type exit. */
+        m->shutdown_kill_at = now_ms() + 1000;
         log_msg(PD_NOTICE, "shutting down (%s)", a == ACT_REBOOT ? "reboot" : a == ACT_POWEROFF ? "power off" : a == ACT_HALT ? "halt" : "exit");
         con_status(m, "  OK  ", C_LGREEN, "Stopping all services...");
 
@@ -948,6 +952,21 @@ static void shutdown_check(manager_t *m)
                 return;
         uint64_t now = now_ms();
         if (manager_n_jobs(m) == 0) {
+                shutdown_finalize(m);
+                return;
+        }
+        if (m->shutdown_kill_at && now >= m->shutdown_kill_at) {
+                m->shutdown_kill_at = 0;
+                log_msg(PD_WARN, "shutdown grace expired with %u jobs left, killing", manager_n_jobs(m));
+                for (size_t i = 0; i < m->n_units; i++) {
+                        unit_t *u = m->units[i];
+                        if (u->svc && u->svc->rt.pgid > 1)
+                                kill(-u->svc->rt.pgid, SIGKILL);
+                        if (u->svc && u->svc->rt.main_pid > 1)
+                                kill(u->svc->rt.main_pid, SIGKILL);
+                        if (u->job)
+                                job_finish(m, u->job, JR_DONE);
+                }
                 shutdown_finalize(m);
                 return;
         }
@@ -1248,6 +1267,8 @@ int manager_run(manager_t *m)
                 }
                 if (m->shutting_down && m->shutdown_deadline < wake)
                         wake = m->shutdown_deadline;
+                if (m->shutting_down && m->shutdown_kill_at && m->shutdown_kill_at < wake)
+                        wake = m->shutdown_kill_at;
                 int timeout = 5000;
                 if (m->queue_dirty)
                         timeout = 0;

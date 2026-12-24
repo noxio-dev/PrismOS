@@ -1,0 +1,121 @@
+--- a/src/btop_config.cpp
++++ b/src/btop_config.cpp
+@@ -56,7 +56,7 @@
+ #endif
+ };
+ const vector<string> Config::temp_scales = { "celsius", "fahrenheit", "kelvin", "rankine" };
+-#ifdef __linux__
++#if defined(__linux__) || defined(__prismos__)
+ const vector<string> Config::freq_modes = { "first", "range", "lowest", "highest", "average" };
+ #endif
+ #ifdef GPU_SUPPORT
+@@ -188,7 +188,7 @@
+ 		{"base_10_sizes",		"#* Use base 10 for bits/bytes sizes, KB = 1000 instead of KiB = 1024."},
+ 
+ 		{"show_cpu_freq", 		"#* Show CPU frequency."},
+-	#ifdef __linux__
++	#if defined(__linux__) || defined(__prismos__)
+ 		{"freq_mode",				"#* How to calculate CPU frequency, available values: \"first\", \"range\", \"lowest\", \"highest\" and \"average\"."},
+ 	#endif
+ 		{"clock_format", 		"#* Draw a clock at top of screen, formatting according to strftime, empty string to disable.\n"
+@@ -288,7 +288,7 @@
+ 		{"selected_battery", "Auto"},
+ 		{"cpu_core_map", ""},
+ 		{"temp_scale", "celsius"},
+-	#ifdef __linux__
++	#if defined(__linux__) || defined(__prismos__)
+ 		{"freq_mode", "first"},
+ 	#endif
+ 		{"clock_format", "%X"},
+--- a/src/btop_config.hpp
++++ b/src/btop_config.hpp
+@@ -46,7 +46,7 @@
+ 	extern const vector<string> valid_boxes;
+ 
+ 	extern const vector<string> temp_scales;
+-#ifdef __linux__
++#if defined(__linux__) || defined(__prismos__)
+ 	extern const vector<string> freq_modes;
+ #endif
+ #ifdef GPU_SUPPORT
+--- a/src/btop.cpp
++++ b/src/btop.cpp
+@@ -213,16 +213,10 @@
+ 	Global::quitting = true;
+ 	Runner::stop();
+ 	if (Global::_runner_started) {
+-	#if defined __APPLE__ || defined __OpenBSD__ || defined __NetBSD__
+-		if (pthread_join(Runner::runner_id, nullptr) != 0) {
+-			Logger::warning("Failed to join _runner thread on exit!");
+-		}
+-	#else
+-		constexpr struct timespec ts { .tv_sec = 5, .tv_nsec = 0 };
+-		if (pthread_timedjoin_np(Runner::runner_id, nullptr, &ts) != 0) {
+-			Logger::warning("Failed to join _runner thread on exit!");
+-		}
+-	#endif
++	/* PrismOS mlibc has no pthread_timedjoin_np: plain join, like Apple/BSD. */
++	if (pthread_join(Runner::runner_id, nullptr) != 0) {
++		Logger::warning("Failed to join _runner thread on exit!");
++	}
+ 	}
+ 
+ #ifdef GPU_SUPPORT
+@@ -885,7 +879,7 @@
+ 	}
+ 
+ 	//? Try to find global btop theme path relative to binary path
+-#ifdef __linux__
++#if defined(__linux__) || defined(__prismos__)
+ 	{ 	std::error_code ec;
+ 		Global::self_path = fs::read_symlink("/proc/self/exe", ec).remove_filename();
+ 	}
+--- a/src/btop_draw.cpp
++++ b/src/btop_draw.cpp
+@@ -860,7 +860,7 @@
+ 					+ Theme::c("graph_text") + "up" + Mv::r(1) + upstr;
+ 			}
+ 
+-		#ifdef __linux__
++		#if defined(__linux__) || defined(__prismos__)
+ 			const bool freq_range = Config::getS("freq_mode") == "range";
+ 		#else
+ 			const bool freq_range = false;
+@@ -2364,7 +2364,7 @@
+ 
+ 			auto& custom = Config::getS("custom_cpu_name");
+ 			static const bool hasCpuHz = not Cpu::get_cpuHz().empty();
+-		#ifdef __linux__
++		#if defined(__linux__) || defined(__prismos__)
+ 			static const bool freq_range = Config::getS("freq_mode") == "range";
+ 		#else
+ 			static const bool freq_range = false;
+--- a/src/btop_menu.cpp
++++ b/src/btop_menu.cpp
+@@ -63,7 +63,7 @@
+ 
+    const array<string, 32> P_Signals = {
+ 	   "0",
+-#ifdef __linux__
++#if defined(__linux__) || defined(__prismos__)
+ #if defined(__hppa__)
+ 		"SIGHUP", "SIGINT", "SIGQUIT", "SIGILL",
+ 		"SIGTRAP", "SIGABRT", "SIGSTKFLT", "SIGFPE",
+@@ -539,7 +539,7 @@
+ 				"",
+ 				"Can cause slowdowns on systems with many",
+ 				"cores and certain kernel versions."},
+-		#ifdef __linux__
++		#if defined(__linux__) || defined(__prismos__)
+ 			{"freq_mode",
+ 				"How the CPU frequency will be displayed.",
+ 				"",
+@@ -1316,7 +1316,7 @@
+ 			{"color_theme", std::cref(Theme::themes)},
+ 			{"log_level", std::cref(Logger::log_levels)},
+ 			{"temp_scale", std::cref(Config::temp_scales)},
+-		#ifdef __linux__
++		#if defined(__linux__) || defined(__prismos__)
+ 			{"freq_mode", std::cref(Config::freq_modes)},
+ 		#endif
+ 			{"proc_sorting", std::cref(Proc::sort_vector)},

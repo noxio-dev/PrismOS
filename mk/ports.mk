@@ -157,6 +157,43 @@ $B/nano.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/ncurses.stamp $(NANO
 	sh usr/ports/nano/build.sh
 	@touch $@
 
+# ---- htop: upstream htop 3.5.3 on the ncurses port ---------------------------
+# usr/ports/htop cross-builds upstream htop 3.5.3 as a dynamic PIE against
+# libncursesw.so.6 and libc.so, using the ncurses port's headers/archive
+# and a small prism-cc wrapper.  The prismos patch only removes the
+# <syscall.h>/SYS_capget use mlibc cannot provide and falls back to
+# /proc/<pid>/stat when task/ does not exist.
+#
+#   make htop        build/htop-out/htop, verified
+#   make root        installs it into /usr/bin/htop
+
+HTOP_PORT_FILES := $(shell find usr/ports/htop -type f | sort)
+
+.PHONY: htop
+htop: $B/htop.stamp
+$B/htop.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/ncurses.stamp $(HTOP_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/htop/build.sh
+	@touch $@
+
+# ---- btop: upstream btop 1.4.8 on the C++ runtime port -------------------------
+# usr/ports/btop cross-builds upstream btop 1.4.8 as a dynamic PIE against
+# libstdc++.so.6, libm.so, libgcc_s.so.1 and libc.so.  The prismos patch
+# replaces pthread_timedjoin_np with pthread_join and extends the __linux__
+# guards to __prismos__ so Config::freq_mode exists.
+#
+#   make btop        build/btop-out/btop, verified
+#   make root        installs it into /usr/bin/btop
+
+BTOP_PORT_FILES := $(shell find usr/ports/btop -type f | sort)
+
+.PHONY: btop
+btop: $B/btop.stamp
+$B/btop.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/cxx.stamp $(BTOP_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/btop/build.sh
+	@touch $@
+
 # doom's data: the shareware IWAD is not redistributable, so the build
 # does not fetch it -- the user drops one in the tree and the root
 # target copies it into the image at the directory doom's d_iwad.c
@@ -432,7 +469,7 @@ $B/xterm.stamp: usr/ports/xterm/build.sh \
 # that need no syscall or device PrismOS lacks) -- keep the two in step.
 BUSYBOX_APPLETS := sh ash ls cat echo printf test [ mkdir rmdir rm cp mv ln \
                    touch chmod readlink pwd true false env sleep uname wc \
-                   head tail id whoami basename dirname time ps mount \
+                   head tail id whoami basename dirname time ps top mount \
                    umount df grep sed awk tar vi loadkmap dumpkmap kbd_mode showkey hostname \
                    clear setsid cttyhack find chown chgrp login su adduser addgroup sync \
                    date which reboot poweroff kill tree \
