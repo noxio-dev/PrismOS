@@ -508,7 +508,16 @@ $B/libpng.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcor
 	@mkdir -p $(@D)
 	sh usr/ports/libpng/build.sh
 	@touch $@
-	
+
+# ---- libjpeg ---------------------------------------------------------------------------------
+LIBJPEG_PORT_FILES := $(shell find usr/ports/libjpeg -type f | sort) usr/ports/xserver/prism-dyncc
+
+libjpeg: $B/libjpeg.stamp
+$B/libjpeg.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $(LIBJPEG_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/libjpeg/build.sh
+	@touch $@
+
 TWM_PORT_FILES := usr/ports/twm/build.sh
 
 twm: $B/twm.stamp
