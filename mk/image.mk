@@ -286,7 +286,7 @@ endif
 WITH_XORG ?= 1
 $B/root.xorg: FORCE
 	@echo 'WITH_XORG=$(WITH_XORG)' > $@.new; cmp -s $@.new $@ || mv $@.new $@; rm -f $@.new
-$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xserver.stamp $B/xkbcomp.stamp $B/mesa.stamp $B/xeyes.stamp $B/xclock.stamp $B/xcalc.stamp $B/xsetroot.stamp $B/twm.stamp $B/xterm.stamp $B/xdpyinfo.stamp $B/xauth.stamp $B/xinit.stamp $B/glxgears.stamp)
+$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xserver.stamp $B/xkbcomp.stamp $B/mesa.stamp $B/libpng.stamp $B/xeyes.stamp $B/xclock.stamp $B/xcalc.stamp $B/xsetroot.stamp $B/twm.stamp $B/xterm.stamp $B/xdpyinfo.stamp $B/xauth.stamp $B/xinit.stamp $B/glxgears.stamp)
 ifeq ($(origin WITH_XORG),command line)
 $B/root.stamp: $B/root.xorg
 endif
