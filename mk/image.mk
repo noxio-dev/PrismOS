@@ -42,7 +42,7 @@ FORCE:
 
 $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf/*) \
 	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp $B/htop.stamp $B/btop.stamp $B/cxx.stamp $B/userland.stamp $B/bash.stamp $B/gcc-native.stamp $B/cpython.stamp \
-	$(DOOM_WAD) $B/root.wad $(ROOTFS_FILES)
+	$(DOOM_WAD) $B/root.wad $(ROOTFS_FILES) $B/linux-rootfs.stamp
 	rm -rf $B/root
 	mkdir -p $B/root/boot/lua $B/root/boot/defaults $B/root/boot/kernel \
                  $B/root/dev $B/root/etc $B/root/proc $B/root/sys $B/root/tmp \
@@ -245,6 +245,12 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		mkdir -p $B/root/var/lib/xkb $B/root/var/log; \
 		echo "  xorg   Xorg + modesetting + evdev + xkbcomp + xkb data + xterm in /usr, xorg.conf in /etc/X11"; \
 	fi
+	
+	# Linux compatibility environment: Alpine rootfs generated with Docker.
+	# Kept isolated from the native PrismOS userspace under /usr/linux.
+	mkdir -p $B/root/usr/linux
+	cp -a $B/linux-rootfs/. $B/root/usr/linux/
+
 	chmod 755 $B/root/usr/bin/* $B/root/usr/lib/libncursesw.so.6
 	$(TOOLCHAIN)/bin/x86_64-prismos-strip --strip-all \
 		-o $B/root/usr/lib/ld.so $(SYSROOT)/usr/lib/ld.so
@@ -296,7 +302,7 @@ $B/$(NAME).img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root.sta
 #   make dev       build/prismos-dev.img, boot it with `make run-dev`
 #   make devtest   QEMU: the embedded sysroot is there and complete
 
-DEV_ROOT_SIZE ?= 512
+DEV_ROOT_SIZE ?= 1024
 DEVROOT_SCRIPT := usr/ports/toolchain/devroot.sh
 
 devroot: $B/root-dev.stamp
@@ -356,3 +362,127 @@ $B/$(NAME).iso: $B/boot0vbr.bin $B/boot1.bin $B/loader.bin $B/loader.efi \
 	        --kernel $B/kernel --lua-dir sys/boot/lua \
 	        --defaults sys/boot/conf/defaults-loader.conf \
 	        --loader-conf sys/boot/conf/loader.conf -o $@
+
+# Alpine Linux compatibility rootfs
+LINUX_DISTRO ?= alpine
+LINUX_TAG ?= latest
+LINUX_ROOTFS := $B/linux-rootfs
+
+LINUX_PACKAGES ?= \
+    alpine-baselayout \
+    alpine-keys \
+    apk-tools \
+    busybox \
+    musl \
+    musl-utils \
+    libc-utils \
+    ca-certificates \
+    ca-certificates-bundle \
+    openssl \
+    libcrypto3 \
+    libssl3 \
+    curl \
+    wget \
+    c-ares \
+    libcurl \
+    nghttp2-libs \
+    libidn2 \
+    libunistring \
+    zlib \
+    brotli-libs \
+    libpsl \
+    libssh2 \
+    expat \
+    zstd-libs \
+    libarchive \
+    libxml2 \
+    libcap \
+    libattr \
+    acl-libs \
+    libgcc \
+    libstdc++ \
+    bash \
+    coreutils \
+    findutils \
+    grep \
+    sed \
+    gawk \
+    tar \
+    xz \
+    gzip \
+    bzip2 \
+    zip \
+    unzip \
+    file \
+    less \
+    nano \
+    vim \
+    procps \
+    util-linux \
+    shadow \
+    sudo \
+    iproute2 \
+    iputils \
+    iptables \
+    ip6tables \
+    ethtool \
+    net-tools \
+    bind-tools \
+    busybox-extras \
+    tcpdump \
+    socat \
+    netcat-openbsd \
+    traceroute \
+    mtr \
+    openssh-client \
+    openssh-server \
+    rsync \
+    git \
+    make \
+    cmake \
+    pkgconf \
+    gcc \
+    g++ \
+    musl-dev \
+    linux-headers \
+    python3 \
+    py3-pip \
+    py3-requests \
+    py3-setuptools \
+    perl \
+    ruby \
+    jq \
+    yq \
+    htop \
+    btop \
+    fastfetch
+
+.PHONY: linux-rootfs
+
+linux-rootfs: $B/linux-rootfs.stamp
+
+$B/linux-rootfs.stamp:
+	@command -v docker >/dev/null || { echo "Docker is required"; exit 1; }
+	rm -rf $(LINUX_ROOTFS)
+	mkdir -p $(LINUX_ROOTFS)
+
+	docker pull --platform linux/amd64 $(LINUX_DISTRO):$(LINUX_TAG)
+
+	@set -e; \
+	cid=$$(docker create --platform linux/amd64 \
+		$(LINUX_DISTRO):$(LINUX_TAG) \
+		sh -c ' \
+			set -e; \
+			apk update; \
+			apk add --no-cache $(LINUX_PACKAGES); \
+			update-ca-certificates \
+		'); \
+	trap 'docker rm -f $$cid >/dev/null 2>&1 || true' EXIT; \
+	docker start -a $$cid; \
+	docker export $$cid -o $B/linux-rootfs.tar; \
+	tar -xf $B/linux-rootfs.tar -C $(LINUX_ROOTFS); \
+	docker rm $$cid >/dev/null; \
+	trap - EXIT
+
+	rm -f $B/linux-rootfs.tar
+	touch $@

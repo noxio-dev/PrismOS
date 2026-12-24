@@ -1,71 +1,199 @@
+
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 noxio-dev
 //
-// The Linux system call dispatcher (Linux: arch/x86/entry/common.c, cut
-// down to what the layer implements).  One half of the kernel's syscall
-// front -- the other is user/syscall.rs, for PrismOS's own ABI.  The
-// hardware entry is shared (the `syscall` stub of user/usermode.rs);
-// which world serves the call is not: the ABI of the running process
-// picks the dispatcher (user/abi.rs, user/syscall.rs), and this one
-// speaks only Linux.
+// Linux x86-64 syscall dispatcher.
 //
-// The ABI is Linux's own, as every program built against the x86-64
-// psABI expects:
+// This dispatcher speaks Linux ABI only.
+// It never dispatches through the PrismOS syscall-number table.
 //
-//   * the number in rax, the arguments where the System V call convention
-//     put them: rdi, rsi, rdx, r10, r8, r9 (rcx and r11 are clobbered by
-//     the `syscall` instruction itself);
-//   * the answer back in rax: the value, or a small negative errno
-//     (uapi/errno.rs) on failure -- never a PrismOS error shape;
-//   * each number is served by the Linux layer's own implementation,
-//     called directly: nothing converts, wraps or cascades into PrismOS's
-//     system calls.  What the two worlds share are the kernel's base
-//     primitives (the VFS, the memory manager, the process table), never
-//     another ABI's syscall layer.
+// Linux x86-64 arguments:
+//   arg0 = rdi
+//   arg1 = rsi
+//   arg2 = rdx
+//   arg3 = r10
+//   arg4 = r8
+//   arg5 = r9
 //
-// Table (include/uapi/asm-generic/unistd.h): the plan's first batch is
-// under way -- write (1), and the two exits a libc ends a program with.
-// read (0) is the next number.
+// Return:
+//   rax = result or negative Linux errno.
 //
-// An unknown number announces itself ("Syscall introuvable") and ends the
-// program that made it: the layer never answers -ENOSYS and lets the
-// caller carry on guessing.
+// Unsupported calls return -ENOSYS.
 
 use crate::arch::TrapFrame;
 use crate::linux::user::fd;
-use crate::user::process;
+use crate::user::fd::sys_open as prism_open;
+use crate::linux::uapi::errno::ENOSYS;
+use crate::user::{process, sysc};
 
-/// write(fd, buf, count).
+const SYS_READ: u64 = 0;
 const SYS_WRITE: u64 = 1;
-/// exit(status): end the calling thread -- here the whole process, the
-/// Linux side has no threads yet.
+const SYS_WRITEV: u64 = 20;
+const SYS_OPEN: u64 = 2;
+const SYS_MMAP: u64 = 9;
+const SYS_MPROTECT: u64 = 10;
+const SYS_MUNMAP: u64 = 11;
+const SYS_BRK: u64 = 12;
+const SYS_SCHED_YIELD: u64 = 24;
+const SYS_NANOSLEEP: u64 = 35;
+const SYS_GETPID: u64 = 39;
+const SYS_GETTID: u64 = 186;
+const SYS_CLOCK_GETTIME: u64 = 228;
+const SYS_GETTIMEOFDAY: u64 = 96;
+const SYS_UNAME: u64 = 63;
+const SYS_GETCWD: u64 = 79;
+const SYS_CHDIR: u64 = 80;
+const SYS_GETPPID: u64 = 110;
+const SYS_GETUID: u64 = 102;
+const SYS_GETGID: u64 = 104;
+const SYS_GETEUID: u64 = 107;
+const SYS_GETEGID: u64 = 108;
+const SYS_UMASK: u64 = 95;
+const SYS_SETSID: u64 = 112;
+const SYS_SETPGID: u64 = 109;
+const SYS_GETPGID: u64 = 121;
+const SYS_GETSID: u64 = 124;
+const SYS_GETRLIMIT: u64 = 97;
+const SYS_SETRLIMIT: u64 = 160;
+const SYS_PRLIMIT64: u64 = 302;
+const SYS_MLOCK: u64 = 149;
+const SYS_MUNLOCK: u64 = 150;
+const SYS_SCHED_GETAFFINITY: u64 = 204;
+const SYS_SCHED_SETAFFINITY: u64 = 203;
+const SYS_SETHOSTNAME: u64 = 170;
+const SYS_SYNC: u64 = 162;
+const SYS_ARCH_PRCTL: u64 = 158;
+const SYS_SET_TID_ADDRESS: u64 = 218;
 const SYS_EXIT: u64 = 60;
-/// exit_group(status): end the whole thread group -- what a libc's exit()
-/// actually issues.  One process-death primitive serves both numbers.
 const SYS_EXIT_GROUP: u64 = 231;
 
-/// The dispatcher: called from `crate::user::syscall::dispatch` (the ABI
-/// fork) with the trap frame on the current process's kernel stack.  The
-/// exits never return.
+/// Linux x86-64 syscall dispatcher.
 pub extern "C" fn dispatch(frame: &mut TrapFrame) {
-    let ret: i64 = match frame.syscall_nr() {
-        SYS_WRITE => fd::sys_write(frame.arg(0), frame.arg(1), frame.arg(2)),
-        SYS_EXIT | SYS_EXIT_GROUP => {
-            process::exit_current(process::Outcome::Exited(frame.arg(0)))
+    let nr = frame.syscall_nr();
+
+    let a0 = frame.arg(0);
+    let a1 = frame.arg(1);
+    let a2 = frame.arg(2);
+    let a3 = frame.arg(3);
+    let a4 = frame.arg(4);
+    let a5 = frame.arg(5);
+
+    let ret: i64 = match nr {
+        SYS_READ => -(ENOSYS as i64),
+        SYS_WRITE => fd::sys_write(a0, a1, a2),
+        SYS_WRITEV => fd::sys_writev(a0, a1, a2),
+        SYS_OPEN => prism_open(a0, a1),
+        SYS_MMAP => sysc::sys_mmap([
+            a0, a1, a2, a3, a4, a5,
+        ]),
+        SYS_MPROTECT => sysc::sys_mprotect(
+            a0,
+            a1,
+            a2,
+        ),
+        SYS_MUNMAP => sysc::sys_munmap(
+            a0,
+            a1,
+        ),
+        SYS_BRK => sysc::sys_brk(a0),
+        SYS_GETPID => process::tgid() as i64,
+        SYS_GETTID => process::getpid() as i64,
+        SYS_GETPPID => sysc::sys_getppid(),
+        SYS_GETUID => sysc::sys_getuid(),
+        SYS_GETGID => sysc::sys_getgid(),
+        SYS_GETEUID => crate::user::ident::sys_geteuid(),
+        SYS_GETEGID => crate::user::ident::sys_getegid(),
+        SYS_SCHED_YIELD => {
+            process::yield_current();
+            0
         }
-        nr => {
-            // Not in the table: say so, then stop the program (SIGSYS is
-            // what a bad system call means on Linux; the shell reports it
-            // as a death by signal 31).
-            crate::kprintln!("Syscall introuvable ({})", nr);
-            process::exit_current(process::Outcome::Signaled(31))
+        SYS_SCHED_GETAFFINITY => sysc::sys_sched_getaffinity(
+            a0,
+            a1,
+            a2,
+        ),
+        SYS_SCHED_SETAFFINITY => sysc::sys_sched_setaffinity(
+            a0,
+            a1,
+            a2,
+        ),
+        SYS_CHDIR => sysc::sys_chdir(a0),
+        SYS_GETCWD => sysc::sys_getcwd(
+            a0,
+            a1,
+        ),
+        SYS_UMASK => sysc::sys_umask(a0),
+        SYS_UNAME => sysc::sys_uname(a0),
+        SYS_CLOCK_GETTIME => sysc::sys_clock_gettime(
+            a0,
+            a1,
+        ),
+        SYS_GETTIMEOFDAY => sysc::sys_gettimeofday(
+            a0,
+            a1,
+        ),
+        SYS_NANOSLEEP => sysc::sys_nanosleep(
+            a0,
+            a1,
+        ),
+        SYS_ARCH_PRCTL => sysc::sys_arch_prctl(
+            a0,
+            a1,
+        ),
+        SYS_GETRLIMIT => sysc::sys_getrlimit(
+            a0,
+            a1,
+        ),
+        SYS_SETRLIMIT => sysc::sys_setrlimit(
+            a0,
+            a1,
+        ),
+        SYS_PRLIMIT64 => sysc::sys_prlimit64(
+            a0,
+            a1,
+            a2,
+            a3,
+        ),
+        SYS_MLOCK => sysc::sys_mlock(
+            a0,
+            a1,
+        ),
+        SYS_MUNLOCK => sysc::sys_munlock(
+            a0,
+            a1,
+        ),
+        SYS_SETSID => sysc::sys_setsid(),
+        SYS_SETPGID => sysc::sys_setpgid(
+            a0,
+            a1,
+        ),
+        SYS_GETPGID => sysc::sys_getpgid(a0),
+        SYS_GETSID => sysc::sys_getsid(a0),
+        SYS_SETHOSTNAME => sysc::sys_sethostname(
+            a0,
+            a1,
+        ),
+        SYS_SYNC => sysc::sys_sync(),
+        SYS_SET_TID_ADDRESS => process::set_tid_address(a0),
+        SYS_EXIT | SYS_EXIT_GROUP => {
+            process::exit_current(
+                process::Outcome::Exited(a0)
+            )
+        }
+
+        // Not implemented
+        _ => {
+            crate::kprintln!(
+                "Linux syscall {} not implemented",
+                nr
+            );
+
+            -(ENOSYS as i64)
         }
     };
+
     frame.set_ret(ret as u64);
-    // A pending signal goes out between the return value and the drop into
-    // ring 3, like on the PrismOS side (same frame, same trampoline page).
-    // A Linux program cannot install handlers yet, so delivery today is
-    // the default actions only -- ^C ends the program, ignored signals are
-    // not built into frames, nothing user-memory is touched.
+
+    // Deliver pending signals before returning to userspace.
     crate::user::signal::deliver(frame);
 }
