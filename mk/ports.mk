@@ -499,6 +499,18 @@ $B/xauth.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore
 	sh usr/ports/xauth/build.sh
 	@touch $@
 
+# ---- glxgears: Mesa's OpenGL gears demo --------------------------------------
+# usr/ports/glxgears builds glxgears.c from mesa-demos against libGL, libX11
+# and libXext in the shared Xorg sysroot, staging build/glxgears-out/usr/bin.
+GLXGEARS_PORT_FILES := $(shell find usr/ports/glxgears -type f | sort) usr/ports/xserver/prism-dyncc
+
+.PHONY: glxgears
+glxgears: $B/glxgears.stamp
+$B/glxgears.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/mesa.stamp $B/xorg.stamp $B/xcore.stamp $B/xeyes.stamp $(GLXGEARS_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/glxgears/build.sh
+	@touch $@
+
 XINIT_PORT_FILES := $(shell find usr/ports/xinit -type f | sort)
 
 .PHONY: xinit
