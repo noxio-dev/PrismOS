@@ -163,3 +163,87 @@ diff -ruN '--exclude=__pycache__' a/src/util/u_process.c b/src/util/u_process.c
  static char *
  __getProgramName()
  {
+diff --git a/src/gallium/targets/dril/dril_target.c b/src/gallium/targets/dril/dril_target.c
+index 583728e..5667ccc 100644
+--- a/src/gallium/targets/dril/dril_target.c
++++ b/src/gallium/targets/dril/dril_target.c
+@@ -298,6 +298,16 @@ drilCreateNewDrawable(__DRIscreen *psp,
+ }
+ 
+ 
++#ifdef __prismos__
++/* PrismOS: no GBM, no EGL.  The server only asks for swrast screens (fd == -1),
++ * which use the static drilConfigs list below.
++ */
++static const __DRIconfig **
++init_dri2_configs(int fd)
++{
++   return NULL;
++}
++#else
+ static enum pipe_format
+ fourcc_to_pipe_format(int fourcc)
+ {
+@@ -446,6 +456,8 @@ out:
+    return NULL;
+ }
+ 
++#endif /* !__prismos__ */
++
+ static __DRIscreen *
+ drilCreateNewScreen(int scrn, int fd,
+                     const __DRIextension **loader_extensions,
+@@ -549,8 +561,10 @@ const __DRIextension *__driDriverExtensions[] = {
+ 
+ #include "util/detect_os.h"
+ 
++#ifndef __prismos__
+ #include "target-helpers/drm_helper.h"
+ #include "target-helpers/sw_helper.h"
++#endif
+ 
+ #define DEFINE_LOADER_DRM_ENTRYPOINT(drivername)                          \
+ const __DRIextension **__driDriverGetExtensions_##drivername(void);       \
+@@ -573,6 +587,7 @@ PUBLIC const __DRIextension **__driDriverGetExtensions_kms_swrast(void)
+    return __driDriverExtensions;
+ }
+ 
++#ifndef __prismos__
+ DEFINE_LOADER_DRM_ENTRYPOINT(i915)
+ DEFINE_LOADER_DRM_ENTRYPOINT(iris)
+ DEFINE_LOADER_DRM_ENTRYPOINT(crocus)
+@@ -629,3 +644,4 @@ DEFINE_LOADER_DRM_ENTRYPOINT(zynqmp_dpsub)
+ DEFINE_LOADER_DRM_ENTRYPOINT(lima)
+ DEFINE_LOADER_DRM_ENTRYPOINT(d3d12)
+ DEFINE_LOADER_DRM_ENTRYPOINT(zink)
++#endif
+diff --git a/src/gallium/targets/dril/meson.build b/src/gallium/targets/dril/meson.build
+index fad5c47..6306868 100644
+--- a/src/gallium/targets/dril/meson.build
++++ b/src/gallium/targets/dril/meson.build
+@@ -49,10 +49,7 @@ dril_dri = shared_library(
+   gnu_symbol_visibility : 'hidden',
+   link_args : [ld_args_build_id, ld_args_gc_sections, dril_ld_args],
+   link_depends : dril_link_depends,
+-  link_with : [
+-    libgallium,
+-    libgbm,
+-  ],
++  link_with : [libgallium] + (with_gbm ? [libgbm] : []),
+   dependencies : [
+     idep_mesautil,
+   ],
+diff --git a/src/meson.build b/src/meson.build
+index aafaeaf..e2c5c1d 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -132,7 +132,8 @@ endif
+ if with_egl
+   subdir('egl')
+ endif
+-if with_gallium and with_gbm
++# PrismOS has no GBM: the swrast stub for Xorg is built without it
++if with_gallium and (with_gbm or host_machine.system() == 'prismos')
+   if with_glx == 'dri' or with_platform_x11 or with_platform_xcb
+     subdir('gallium/targets/dril')
+   endif

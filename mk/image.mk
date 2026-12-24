@@ -111,6 +111,10 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 	# libc.so beside them already.
 	cp $B/cxx-out/cxxtest $B/root/usr/bin/cxxtest
 	cp $B/cxx-out/libstdc++.so.6 $B/cxx-out/libgcc_s.so.1 $B/cxx-out/libm.so $B/root/usr/lib/
+	# mlibc's real pthread/rt/dl code lives in libc.so; these DSOs are
+	# empty compatibility stubs, but DSOs linked against -lpthread/-lrt
+	# (libxshmfence, libevdev) record them in DT_NEEDED.
+	cp $B/mlibc-shared/libpthread.so $B/mlibc-shared/librt.so $B/mlibc-shared/libdl.so $B/root/usr/lib/
 	cp $B/nano-out/nano $B/root/usr/bin/nano
 	cp $B/nano-out/libncursesw.so.6 $B/root/usr/lib/libncursesw.so.6
 	mkdir -p $B/root/usr/share/terminfo/p
@@ -219,6 +223,8 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		cp -a $B/xorg-native/sysroot/usr/share/X11/xorg.conf.d/10-evdev.conf $B/root/usr/share/X11/xorg.conf.d/; \
 		cp -a $B/xorg-native/sysroot/usr/lib/*.so* $B/root/usr/lib/; \
 		cp -a $B/openssl-out/sysroot/usr/lib/*.so* $B/root/usr/lib/; \
+		mkdir -p $B/root/usr/lib/dri; \
+		cp -L $B/xorg-native/sysroot/usr/lib/dri/swrast_dri.so $B/root/usr/lib/dri/ || exit 1; \
 		cp $B/xeyes-out/usr/bin/xeyes $B/root/usr/bin/; \
 		cp $B/twm-out/usr/bin/twm $B/root/usr/bin/; \
 		cp $B/xterm-out/usr/bin/xterm $B/root/usr/bin/; \

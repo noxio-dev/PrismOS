@@ -143,3 +143,44 @@ diff -ruN a/hw/xfree86/common/xf86Bus.c b/hw/xfree86/common/xf86Bus.c
  #endif
          ))
          FatalError("Cannot run in framebuffer mode. Please specify busIDs "
+diff --git a/hw/xfree86/dixmods/meson.build b/hw/xfree86/dixmods/meson.build
+index a1afbe8..4a43e39 100644
+--- a/hw/xfree86/dixmods/meson.build
++++ b/hw/xfree86/dixmods/meson.build
+@@ -27,13 +27,16 @@ shared_module(
+ )
+ 
+ if build_glx
++    # PrismOS: libglx.so calls gl* and glXGetProcAddressARB, so it needs a
++    # DT_NEEDED on libGL.so.1 for dlopen() to resolve them.
++    glx_gl_dep = host_machine.system() == 'prismos' ? [dependency('gl')] : []
+     shared_module(
+         'glx',
+         [ 'glxmodule.c', srcs_glxdri2 ],
+ 
+         include_directories: [ inc, xorg_inc, glx_inc ],
+         c_args: [ xorg_c_args, glx_align64 ],
+-        dependencies: [ common_dep, dl_dep, dri_dep ],
++        dependencies: [ common_dep, dl_dep, dri_dep ] + glx_gl_dep,
+         link_whole: libxserver_glx,
+         link_with: e,
+ 
+diff --git a/include/meson.build b/include/meson.build
+index 591bc25..90054d7 100644
+--- a/include/meson.build
++++ b/include/meson.build
+@@ -210,7 +210,13 @@ conf_data.set('DPMSExtension', build_dpms ? '1' : false)
+ conf_data.set('DRI2', build_dri2 ? '1' : false)
+ conf_data.set('DRI3', build_dri3 ? '1' : false)
+ if build_glx
+-    conf_data.set_quoted('DRI_DRIVER_PATH', dri_dep.get_pkgconfig_variable('dridriverdir'))
++    if host_machine.system() == 'prismos'
++        # PrismOS: dri.pc is read through PKG_CONFIG_SYSROOT_DIR; bake the
++        # target path, never the build host's sysroot.
++        conf_data.set_quoted('DRI_DRIVER_PATH', join_paths(get_option('prefix'), get_option('libdir'), 'dri'))
++    else
++        conf_data.set_quoted('DRI_DRIVER_PATH', dri_dep.get_pkgconfig_variable('dridriverdir'))
++    endif
+ endif
+ conf_data.set('HAS_SHM', build_mitshm ? '1' : false)
+ conf_data.set('MITSHM', build_mitshm ? '1' : false)
