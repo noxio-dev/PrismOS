@@ -4,5 +4,6 @@ After=basic.target
 Wants=basic.target
 
 [Service]
-ExecStart=/usr/bin/startx
+Environment=HOME=/root USER=root LOGNAME=root PATH=/usr/bin:/bin XDG_RUNTIME_DIR=/tmp
+ExecStart=/usr/bin/startx /etc/X11/xinit/xinitrc -- :0 -nolisten tcp
 Restart=on-failure

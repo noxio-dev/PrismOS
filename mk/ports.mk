@@ -455,6 +455,15 @@ $B/xeyes.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore
 	sh usr/ports/xeyes/build.sh
 	@touch $@
 
+# ---- xclock (libICE, libSM, libXt, libXext, libXmu, libXrender, libXpm, libXaw, xclock) -------
+XCLOCK_PORT_FILES := $(shell find usr/ports/xclock -type f | sort) usr/ports/libdrm/prism-cc usr/ports/xserver/prism-dyncc
+
+xclock: $B/xclock.stamp
+$B/xclock.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $(XCLOCK_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xclock/build.sh
+	@touch $@
+	
 TWM_PORT_FILES := usr/ports/twm/build.sh
 
 twm: $B/twm.stamp
