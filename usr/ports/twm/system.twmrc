@@ -30,6 +30,7 @@ menu "prismos"
     "PrismOS"       f.title
     "xterm (Bash)"  f.exec "exec xterm -e /usr/bin/bash --login &"
     "xclock"        f.exec "exec xclock &"
+    "xcalc"         f.exec "sh -c 'export XFILESEARCHPATH=/etc/X11/app-defaults/%N; exec xcalc' &"
     "xeyes"         f.exec "exec xeyes &"
     "glxgears"      f.exec "exec glxgears &"
     ""              f.nop

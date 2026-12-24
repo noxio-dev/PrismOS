@@ -463,6 +463,15 @@ $B/xclock.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcor
 	@mkdir -p $(@D)
 	sh usr/ports/xclock/build.sh
 	@touch $@
+
+# ---- xcalc (libICE, libSM, libXt, libXext, libXmu, libXrender, libXpm, libXaw, xcalc) ---------
+XCALC_PORT_FILES := $(shell find usr/ports/xcalc -type f | sort) usr/ports/libdrm/prism-cc usr/ports/xserver/prism-dyncc
+
+xcalc: $B/xcalc.stamp
+$B/xcalc.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $(XCALC_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xcalc/build.sh
+	@touch $@
 	
 TWM_PORT_FILES := usr/ports/twm/build.sh
 
