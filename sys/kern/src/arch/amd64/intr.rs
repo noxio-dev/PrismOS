@@ -11,8 +11,8 @@
 // mode (the saved CS at [rsp+24] has RPL 3), so the kernel always runs with
 // its own GS base, and swaps back on the way out (see user/usermode.rs for
 // the per-CPU block and the GS convention).  Any exception raised in ring 3
-// is routed to user/process.rs, which kills the program instead of the
-// kernel.
+// becomes a signal for the program (`deliver_user_fault`), or kills it when
+// it has no handler; never a kernel panic.
 
 use core::arch::{asm, naked_asm};
 use core::ptr::addr_of_mut;
@@ -312,7 +312,8 @@ fn handle_exception(frame: &mut IsrFrame) {
                 return;
             }
         }
-        crate::user::process::on_user_exception(frame);
+        deliver_user_fault(frame);
+        return;
     }
     match v {
         3 => {
@@ -350,6 +351,75 @@ fn handle_exception(frame: &mut IsrFrame) {
             }
             super::irq::park();
         }
+    }
+}
+
+/// An unserviced ring 3 exception: hand the program its signal (Linux's
+/// signo / si_code / si_addr), or end it if it cannot take one.
+fn deliver_user_fault(frame: &mut IsrFrame) {
+    use crate::user::signal::{self, SIGBUS, SIGFPE, SIGILL, SIGSEGV, SIGTRAP, SI_KERNEL};
+    let mut cr2 = 0;
+    let (sig, code, addr) = match frame.vector {
+        0 => (SIGFPE, 1, frame.rip),                  // FPE_INTDIV
+        1 => (SIGTRAP, 2, frame.rip),                 // TRAP_TRACE
+        3 => (SIGTRAP, SI_KERNEL, 0),
+        6 => (SIGILL, 2, frame.rip),                  // ILL_ILLOPN
+        12 => (SIGBUS, SI_KERNEL, 0),                 // #SS
+        14 => {
+            cr2 = super::regs::read_cr2();
+            let vma = crate::user::process::current()
+                .and_then(|p| p.aspace.as_ref())
+                .and_then(|a| a.vm_find(cr2));
+            match vma {
+                Some(v) if v.kind == crate::mem::vma::VmaKind::Bus
+                    && (frame.errcode & 0x2 == 0 || v.w)
+                    && (frame.errcode & 0x10 == 0 || v.x) => (SIGBUS, 2, cr2), // BUS_ADRERR
+                // Mapped or reserved: SEGV_ACCERR, else SEGV_MAPERR.
+                _ if vma.is_some() || frame.errcode & 0x1 != 0 => (SIGSEGV, 2, cr2),
+                _ => (SIGSEGV, 1, cr2),
+            }
+        }
+        16 | 19 => (SIGFPE, fp_code(frame.vector), frame.rip),
+        17 => (SIGBUS, 1, 0),                         // BUS_ADRALN
+        _ => (SIGSEGV, SI_KERNEL, 0),                 // #GP and the rest
+    };
+    if signal::deliver_fault(frame, sig, code, addr, cr2) {
+        return;
+    }
+    // Default action.  `Fault` keeps the vector for the report; a #PF that
+    // means SIGBUS must say so in the wait status.
+    if sig == SIGBUS && frame.vector == 14 {
+        crate::user::process::exit_current(crate::user::process::Outcome::Signaled(SIGBUS));
+    }
+    crate::user::process::on_user_exception(frame);
+}
+
+/// `si_code` of an x87 (#MF) or SSE (#XM) exception, from the live status
+/// word / MXCSR (the soft-float kernel has not touched them).
+fn fp_code(vector: u64) -> i32 {
+    let flags: u32 = if vector == 19 {
+        let mut mxcsr = 0u32;
+        // SAFETY: stores MXCSR into a local.
+        unsafe { asm!("stmxcsr [{}]", in(reg) &mut mxcsr, options(nostack)) };
+        mxcsr & !(mxcsr >> 7)
+    } else {
+        let (sw, cw): (u16, u16);
+        let mut ctl = 0u16;
+        // SAFETY: reads the x87 status and control words.
+        unsafe {
+            asm!("fnstsw ax", out("ax") sw, options(nomem, nostack));
+            asm!("fnstcw [{}]", in(reg) &mut ctl, options(nostack));
+        }
+        cw = ctl;
+        u32::from(sw & !cw)
+    };
+    match () {
+        _ if flags & 0x01 != 0 => 7, // FPE_FLTINV
+        _ if flags & 0x04 != 0 => 3, // FPE_FLTDIV
+        _ if flags & 0x08 != 0 => 4, // FPE_FLTOVF
+        _ if flags & 0x12 != 0 => 5, // FPE_FLTUND (denormal / underflow)
+        _ if flags & 0x20 != 0 => 6, // FPE_FLTRES
+        _ => 7,
     }
 }
 

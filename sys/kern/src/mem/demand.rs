@@ -42,8 +42,8 @@ pub fn handle_user_fault(cr2: u64, errcode: u64) -> bool {
     let Some(a) = aspace.as_mut() else { return false };
     // The permission check needs the VMA even on the swap-in path.
     let Some(v) = a.vm_find(cr2) else { return false };
-    if v.kind == VmaKind::None {
-        return false; // a PROT_NONE reservation: touching it is the program's bug
+    if v.kind != VmaKind::Anon {
+        return false; // PROT_NONE, or past end of file: a signal (intr.rs)
     }
     if errcode & 0x2 != 0 && !v.w {
         return false; // write outside the mapping's rights

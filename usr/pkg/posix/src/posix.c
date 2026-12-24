@@ -18,7 +18,7 @@
  *             console (a tty) and of a pipe end
  *   brk       the program break: query, grow two pages and write across
  *             them, shrink, brk below the base answers the current break
- *   mmap      anonymous mappings (zeroed, RW, page aligned), W^X refused,
+ *   mmap      anonymous mappings (zeroed, RW, page aligned), W+X anonymous only,
  *             len 0 refused, MAP_FIXED replaces, munmap gives the pages
  *             back, a fork child writes its own COW copy while the parent
  *             keeps its bytes, and a MAP_PRIVATE file mapping of
@@ -134,8 +134,8 @@ static int sc_stat(void)
 	bad += !(st.st_size == st2.st_size && st.st_ino == st2.st_ino);
 	close(f);
 
-	bad += !expect(ec(fstat(1, &st)), 0); /* the console: a char device */
-	bad += !(S_ISCHR(st.st_mode) && st.st_rdev == ((1 << 8) | 1));
+	bad += !expect(ec(fstat(1, &st)), 0); /* stdout: console, serial, or PTY */
+	bad += !(S_ISCHR(st.st_mode) && st.st_rdev != 0);
 	int p[2];
 	bad += !expect(ec(pipe(p)), 0);
 	bad += !expect(ec(fstat(p[0], &st)), 0) || !S_ISFIFO(st.st_mode);
@@ -205,9 +205,11 @@ static int sc_mmap(void)
 	m[5000] = 0xA5;
 	bad += !expect(m[17] | m[5000], 0x5A | 0xA5);
 
-	/* W^X and the argument checks. */
-	bad += !expect(em(mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
-	                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)), -EACCES);
+	/* W+X: private anonymous only; then the argument checks. */
+	void *jit = mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+	                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	bad += !expect(jit != MAP_FAILED, 1);
+	bad += !expect(ec(munmap(jit, 4096)), 0);
 	bad += !expect(em(mmap(0, 0, PROT_READ,
 	                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)), -EINVAL);
 
@@ -249,7 +251,7 @@ static int sc_mmap(void)
 	bad += !expect(ec(munmap((void *)a, 8192)), 0);
 	close(f);
 
-	fmt(d, sizeof d, "anon, W^X, FIXED, munmap, fork COW, file map, %d checks", 20 - bad);
+	fmt(d, sizeof d, "anon, W+X, FIXED, munmap, fork COW, file map, %d checks", 21 - bad);
 	check("mmap", bad == 0, d);
 	return bad;
 }

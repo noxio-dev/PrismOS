@@ -36,7 +36,7 @@
 //   just memory) and MAP_PRIVATE file mappings (filled eagerly through
 //   the VFS `pread` -- the description's offset is never touched; bytes
 //   past EOF read as zero instead of the POSIX SIGBUS).  W^X is enforced
-//   like everywhere (PROT_WRITE | PROT_EXEC is refused).  Phase 6: private
+//   like everywhere (PROT_WRITE | PROT_EXEC: private anonymous only).  Phase 6: private
 //   anonymous mappings are lazy -- a VMA reservation only (mem/vma.rs), no
 //   PTEs, no frames; the demand-page fault handler fills them in on the
 //   first touch, and reclaim may evict them to swap.  PROT_NONE stays the
@@ -209,8 +209,13 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
     if prot & !(PROT_READ | PROT_WRITE | PROT_EXEC) != 0 {
         return -EINVAL; // unknown protection bits: refuse rather than guess
     }
-    if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
-        return -EACCES; // W^X, the same rule the ELF loader enforces
+    // W+X is for private anonymous memory only (a JIT's code cache).  File,
+    // shared and device mappings keep W^X, as does the ELF loader.
+    if prot & PROT_WRITE != 0
+        && prot & PROT_EXEC != 0
+        && (flags & MAP_ANONYMOUS == 0 || flags & MAP_PRIVATE == 0)
+    {
+        return -EACCES;
     }
     let w = prot & PROT_WRITE != 0;
     let x = prot & PROT_EXEC != 0;
@@ -226,6 +231,7 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
     // ---- the fd side first (mmap of a file): resolve it before any
     // address-space borrowing, so the two never overlap.
     let mut file: Option<usize> = None; // the VFS slot of a file mapping
+    let mut backed = len; // bytes with frames; a file's tail past EOF has none
     if flags & MAP_ANONYMOUS == 0 {
         if flags & MAP_SHARED != 0 {
             // The file's own frames go into the caller (tmpfs only: any
@@ -253,6 +259,7 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
         if st.ftype == FileType::Dir {
             return -EISDIR;
         }
+        backed = page_up(st.size.saturating_sub(off)).min(len);
     }
 
     // ---- where: MAP_FIXED pins, otherwise first-fit above the base.
@@ -339,15 +346,16 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
     }
     // Eager path (a file mapping): the PMM margin covers the fill's page
     // tables too.  Reclaim makes room if the margin is gone.
+    let pages = backed / PAGE;
     if !crate::mem::reclaim::ensure_free(pages) {
         return -ENOMEM;
     }
     // A file mapping is filled through the kernel alias (write with
     // force), so the pages can carry the *asked* protection from the
     // start -- no reprotect pass, no window of writable rodata.
-    if !aspace.alloc_map(start, len, w, x) {
+    if backed != 0 && !aspace.alloc_map(start, backed, w, x) {
         // SAFETY: syscall context, our CR3 is live.
-        unsafe { aspace.unmap(start, len) }; // partial map: undo
+        unsafe { aspace.unmap(start, backed) }; // partial map: undo
         return -ENOMEM;
     }
 
@@ -357,20 +365,20 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
         let vfs = crate::fs::fsys::vfs();
         let mut chunk = [0u8; 512];
         let mut pos = 0u64;
-        while pos < len {
-            let n = (len - pos).min(chunk.len() as u64) as usize;
+        while pos < backed {
+            let n = (backed - pos).min(chunk.len() as u64) as usize;
             let got = match vfs.pread(slot, off + pos, &mut chunk[..n]) {
                 Ok(0) => break, // EOF: the rest of the mapping stays zero
                 Ok(k) => k,
                 Err(_) => {
                     // SAFETY: syscall context, our CR3 is live.
-                    unsafe { aspace.unmap(start, len) };
+                    unsafe { aspace.unmap(start, backed) };
                     return -ENOMEM; // the fill failed: no half-mapped file
                 }
             };
             if !aspace.write(start + pos, &chunk[..got], true) {
                 // SAFETY: syscall context, our CR3 is live.
-                unsafe { aspace.unmap(start, len) };
+                unsafe { aspace.unmap(start, backed) };
                 return -EFAULT;
             }
             pos += got as u64;
@@ -379,6 +387,16 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
     // The eager pages are resident from here: charge them (the fault path
     // charges the lazy ones when they appear).
     cur.rss_pages += pages;
+    if backed < len {
+        aspace.vm_insert(crate::mem::vma::Vma {
+            start: start + backed,
+            end: start + len,
+            w,
+            x,
+            locked: false,
+            kind: crate::mem::vma::VmaKind::Bus,
+        });
+    }
     start as i64
 }
 
@@ -769,22 +787,16 @@ pub fn sys_arch_prctl(code: u64, addr: u64) -> i64 {
 /// `mprotect(addr, len, prot)` (syscall 40, phase 3.2): change the
 /// protection of mapped pages -- mmap's cousin, what a libc's RELRO pass
 /// and a mlibc port's `sys_vm_protect` need.  The prot bits are mmap's;
-/// W^X applies (write + exec is -EACCES, the rule every mapper here
-/// enforces) and PROT_NONE is refused (nothing maps nothing here, like
-/// mmap).  Every page of the range must be mapped (-ENOMEM, like Linux);
-/// the signal trampoline page is locked r-x forever -- a writable
-/// trampoline would let a program forge sigreturn frames for every signal
-/// it can catch.  See vmm::AddressSpace::mprotect for the COW-aware walk.
+/// PROT_NONE keeps the data but makes any access fault (guard pages).  W+X
+/// is granted on anonymous reservations only (never the main stack, the
+/// image or a file mapping).  Every page of the range must be mapped or
+/// reserved (-ENOMEM, like Linux); the signal trampoline page is locked r-x
+/// forever -- a writable trampoline would let a program forge sigreturn
+/// frames.  See vmm::AddressSpace::mprotect for the COW-aware walk.
 pub fn sys_mprotect(addr: u64, len: u64, prot: u64) -> i64 {
     const PROT_KNOWN: u64 = PROT_READ | PROT_WRITE | PROT_EXEC;
     if prot & !PROT_KNOWN != 0 {
         return -EINVAL; // unknown bits: refuse rather than guess
-    }
-    if prot == 0 {
-        return -EINVAL; // PROT_NONE: nothing maps nothing here
-    }
-    if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
-        return -EACCES; // W^X, the same rule the ELF loader enforces
     }
     if len == 0 {
         return 0; // aligned and empty: nothing to ask, nothing to fail
@@ -792,6 +804,10 @@ pub fn sys_mprotect(addr: u64, len: u64, prot: u64) -> i64 {
     if addr & (PAGE - 1) != 0 {
         return -EINVAL;
     }
+    if len > MMAP_LIMIT {
+        return -ENOMEM;
+    }
+    let len = page_up(len);
     let Some(end) = addr.checked_add(len) else { return -ENOMEM };
     // The kernel-promise page is not negotiable.
     let sig_lo = USER_SIGCODE & !(PAGE - 1);
@@ -800,41 +816,29 @@ pub fn sys_mprotect(addr: u64, len: u64, prot: u64) -> i64 {
     }
     let Some(cur) = process::current() else { return -EFAULT };
     let Some(aspace) = cur.aspace.as_mut() else { return -EFAULT };
-    // Phase 6: the range may include not-yet-resident pages of a lazy
-    // reservation.  Two coverage records: resident pages (the PTEs) and
-    // reservations (the VMAs).  Both must cover every page; the VMA list
-    // takes the new protection so future faults map it in, and only what
-    // is resident gets its PTEs rewritten.
-    let end_page = addr + len;
-    if !aspace.vm_covered(addr, end_page)
-        && !(unsafe { mprotect_all_present(aspace, addr, len) })
-    {
-        return -ENOMEM; // a hole in the range
+    let (w, x) = (prot & PROT_WRITE != 0, prot & PROT_EXEC != 0);
+    let stack_lo = vmm::USER_STACK_TOP - crate::user::elf::ELF_STACK_SIZE;
+    // Check the whole range before changing anything.  A page counts when a
+    // VMA reserves it or a leaf PTE (present or swapped) records it.
+    let mut v = addr;
+    while v < end {
+        let vma = aspace.vm_find(v);
+        if vma.is_none() && !aspace.pte_raw(v).map_or(false, |(_, e)| e != 0) {
+            return -ENOMEM; // a hole in the range
+        }
+        if w && x && (vma.map_or(true, |m| m.kind == crate::mem::vma::VmaKind::Bus) || v >= stack_lo) {
+            return -EACCES;
+        }
+        v += PAGE;
     }
-    aspace.vm_set_prot(addr, end_page, prot & PROT_WRITE != 0, prot & PROT_EXEC != 0);
+    aspace.vm_set_prot(addr, end, w, x, prot == 0);
     // SAFETY: syscall context, our CR3 is live (the walk needs it for the
     // COW resolution and the invlpg's).
-    if unsafe { aspace.mprotect(addr, len, prot & PROT_WRITE != 0, prot & PROT_EXEC != 0, true) } {
+    if unsafe { aspace.mprotect(addr, len, w, x, prot == 0, true) } {
         0
     } else {
         -ENOMEM // a COW copy that could not be made
     }
-}
-
-/// True when every page of `[addr, addr + len)` is present (the strict,
-/// pre-VMA coverage rule; used when no reservation covers the range).
-///
-/// # Safety
-/// Syscall context, the caller's CR3 live.
-unsafe fn mprotect_all_present(aspace: &AddressSpace, addr: u64, len: u64) -> bool {
-    let mut v = addr;
-    while v < addr + len {
-        if aspace.pte_slot(v).is_none() {
-            return false;
-        }
-        v += PAGE;
-    }
-    true
 }
 
 // ---------------------------------------------------------- clock_gettime

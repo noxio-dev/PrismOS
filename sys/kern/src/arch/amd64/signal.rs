@@ -135,7 +135,7 @@ pub fn build_frame(frame: &TrapFrame, s: &SigSetup) -> Option<SigBuilt> {
         (REG_ERR, frame.errcode),
         (REG_TRAPNO, frame.vector),
         (REG_OLDMASK, u64::from(s.saved_mask)),
-        (REG_CR2, 0),
+        (REG_CR2, s.cr2),
     ];
     for (i, v) in gregs {
         put64(&mut buf, uc(UC_GREGS + i * 8), v);

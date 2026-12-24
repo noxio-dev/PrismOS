@@ -559,6 +559,7 @@ pub fn maps_of(pid: u64) -> Option<Vec<MapRegion>> {
                 let (read, write, exec) = match v.kind {
                     VmaKind::None => (false, false, false),
                     VmaKind::Anon => (true, v.w, v.x),
+                    VmaKind::Bus => (true, v.w, v.x),
                 };
                 regions.push(MapRegion {
                     start: v.start,
@@ -1083,6 +1084,8 @@ pub fn wait_status(o: Outcome) -> u16 {
             let sig = match vector {
                 0 | 16 | 19 => 8,  // #DE / x87 / SIMD -> SIGFPE
                 6 => 4,             // #UD -> SIGILL
+                1 | 3 => 5,         // #DB / #BP -> SIGTRAP
+                12 | 17 => 7,       // #SS / #AC -> SIGBUS
                 _ => 11,            // the rest is memory-ish -> SIGSEGV
             };
             sig as u16
