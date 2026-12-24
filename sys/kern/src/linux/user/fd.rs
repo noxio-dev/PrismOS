@@ -82,3 +82,123 @@ pub fn sys_write(fd: u64, buf: u64, count: u64) -> i64 {
         Kind::SignalFd(_) => -(EINVAL as i64), // so is a signalfd
     }
 }
+
+
+/// Linux x86-64 struct iovec.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LinuxIovec {
+    iov_base: u64,
+    iov_len: u64,
+}
+
+/// Maximum number of iovec entries accepted by Linux.
+const UIO_MAXIOV: u64 = 1024;
+
+/// writev(fd, iov, iovcnt) -- Linux x86-64 syscall 20.
+pub fn sys_writev(fd: u64, iov: u64, iovcnt: u64) -> i64 {
+    use crate::linux::uapi::errno::{EBADF, EFAULT, EINVAL};
+
+    // Validate descriptor before processing the vectors.
+    let Some(desc) = desc_of(fd as usize) else {
+        return -(EBADF as i64);
+    };
+
+    if desc.flags() & O_WRITE == 0 {
+        return -(EBADF as i64);
+    }
+
+    if iovcnt > UIO_MAXIOV {
+        return -(EINVAL as i64);
+    }
+
+    if iovcnt == 0 {
+        return 0;
+    }
+
+    let entry_size = core::mem::size_of::<LinuxIovec>();
+
+    let array_size = match (iovcnt as usize).checked_mul(entry_size) {
+        Some(size) => size,
+        None => return -(EINVAL as i64),
+    };
+
+    let mut total = 0u64;
+    let mut raw = [0u8; 16];
+
+    for index in 0..iovcnt as usize {
+        let offset = match index.checked_mul(entry_size) {
+            Some(value) => value,
+            None => {
+                return if total > 0 {
+                    total as i64
+                } else {
+                    -(EINVAL as i64)
+                };
+            }
+        };
+
+        if offset + entry_size > array_size {
+            return if total > 0 {
+                total as i64
+            } else {
+                -(EINVAL as i64)
+            };
+        }
+
+        let entry_addr = match iov.checked_add(offset as u64) {
+            Some(value) => value,
+            None => {
+                return if total > 0 {
+                    total as i64
+                } else {
+                    -(EFAULT as i64)
+                };
+            }
+        };
+
+        if !copy_in(entry_addr, 0, &mut raw) {
+            return if total > 0 {
+                total as i64
+            } else {
+                -(EFAULT as i64)
+            };
+        }
+
+        let vector = LinuxIovec {
+            iov_base: u64::from_ne_bytes(raw[0..8].try_into().unwrap()),
+            iov_len: u64::from_ne_bytes(raw[8..16].try_into().unwrap()),
+        };
+
+        let remaining = MAX_RW_COUNT.saturating_sub(total);
+        if remaining == 0 {
+            break;
+        }
+
+        let len = vector.iov_len.min(remaining);
+
+        if len == 0 {
+            continue;
+        }
+
+        let written = sys_write(fd, vector.iov_base, len);
+
+        if written < 0 {
+            return if total > 0 {
+                total as i64
+            } else {
+                written
+            };
+        }
+
+        let written = written as u64;
+        total = total.saturating_add(written);
+
+        // A short write stops the operation.
+        if written < len {
+            break;
+        }
+    }
+
+    total as i64
+}

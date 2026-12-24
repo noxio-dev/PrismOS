@@ -20,3 +20,4 @@ pub const ENOSPC: i32 = 28;
 /// "Accessing a corrupted shared library": what `execve` reports for a bad
 /// program interpreter.
 pub const ELIBBAD: i32 = 80;
+pub const ENOSYS: i32 = 38;
