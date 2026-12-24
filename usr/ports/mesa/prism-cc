@@ -1,0 +1,262 @@
+#!/bin/sh
+#-
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 noxio-dev
+#
+# prism-cc -- C/C++ compiler and linker driver for the Mesa port.
+# Adapted from ports/xserver/prism-dyncc and ports/libdrm/prism-cc:
+#   compile  x86_64-prismos-gcc (C) or x86_64-prismos-g++ (C++)
+#   link     ld directly, keeping meson's argument order (--whole-archive /
+#            --start-group matter for the Mesa libraries); DSOs and dynamic
+#            PIEs, with libstdc++ and libgcc found in the toolchain sysroot.
+set -e
+
+PORT=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$PORT/../../.." && pwd)
+PREFIX=${PRISM_PREFIX:-$REPO/build/toolchain/usr}
+PORTSYS=${PRISM_PORTSYS:-$REPO/build/xorg-native/sysroot}
+SYSROOT=$PREFIX/x86_64-prismos
+CCRAW=$PREFIX/bin/x86_64-prismos-gcc
+CXXRAW=$PREFIX/bin/x86_64-prismos-g++
+LD=$PREFIX/bin/x86_64-prismos-ld
+
+[ -x "$CCRAW" ] || { echo "prism-cc: no $CCRAW -- run \`make mlibc\` first" >&2; exit 1; }
+
+# C++ detection by source extension or explicit -x c++.
+iscxx=0
+prev=
+for a in "$@"; do
+	case "$a" in
+	*.cpp|*.cc|*.cxx|*.C|*.hpp) iscxx=1 ;;
+	'-x'*) case "$a" in *c++*) iscxx=1 ;; esac ;;
+	esac
+	[ "$prev" = -x ] && case "$a" in *c++*) iscxx=1 ;; esac
+	prev=$a
+done
+
+if [ "$iscxx" -eq 1 ]; then
+	BASE="-O2 -fPIC -fno-stack-protector -fno-math-errno -D_GNU_SOURCE"
+	COMPILE="$CXXRAW $BASE -isystem $PORTSYS/usr/include"
+else
+	BASE="-O2 -fPIC -ffreestanding -fno-stack-protector -fno-math-errno -fno-asynchronous-unwind-tables -D_GNU_SOURCE"
+	GCCINC=$("$CCRAW" -print-file-name=include)
+	COMPILE="$CCRAW $BASE -nostdinc -isystem $GCCINC -isystem $SYSROOT/usr/include -isystem $PORTSYS/usr/include"
+fi
+
+# ---- compile / preprocess / dependency --------------------------------------
+case " $* " in
+*" -c "*|*" -E "*|*" -M"*|*" -S "*)
+	# shellcheck disable=SC2086
+	exec $COMPILE "$@"
+	;;
+--version|-v|-V|-qversion|-dumpversion|-dumpmachine|-print-*)
+	if [ "$iscxx" -eq 1 ]; then exec "$CXXRAW" "$@"; else exec "$CCRAW" "$@"; fi
+	;;
+esac
+
+# ---- link --------------------------------------------------------------------
+# Save the arguments, since parsing consumes them.
+SAVED="$*"
+
+# If meson gave us source files (configure probes compile-and-link in one
+# step), compile each to a temporary object first.
+sources=
+for a in "$@"; do
+	case "$a" in *.c|*.cpp|*.cc|*.cxx|*.C) sources="$sources $a" ;; esac
+done
+if [ -n "$sources" ]; then
+	objs=
+	tmp=
+	out=a.out
+	rest=
+	skip=0
+	for a in "$@"; do
+		if [ "$skip" = 1 ]; then out=$a; skip=0; continue; fi
+		case "$a" in
+		-o) skip=1 ;;
+		*.c|*.cpp|*.cc|*.cxx|*.C)
+			o=$(mktemp "${TMPDIR:-/tmp}/prism-cc.XXXXXX.o")
+			if $COMPILE -c "$a" -o "$o"; then
+				objs="$objs $o"; tmp="$tmp $o"
+			else
+				rm -f $tmp
+				exit 1
+			fi
+			;;
+		*) rest="$rest $a" ;;
+		esac
+	done
+	# shellcheck disable=SC2086
+	set -- $rest -o "$out" $objs
+fi
+
+mode=static
+for a in "$@"; do
+	[ "$a" = -shared ] && mode=shared
+done
+
+# Find output and local -L dirs, collect link items in order.
+out=a.out
+ldirs=
+hasinput=0
+skip=0
+for a in "$@"; do
+	if [ "$skip" = 1 ]; then skip=0; continue; fi
+	case "$a" in
+	-o) skip=1 ;;
+	-L) skip=1 ;;
+	esac
+done
+skip=0
+prev=
+for a in "$@"; do
+	if [ "$prev" = -o ]; then out=$a; prev=; continue; fi
+	if [ "$prev" = -L ]; then ldirs="$ldirs $a"; prev=; continue; fi
+	case "$a" in
+	-o) prev=-o ;;
+	-L) prev=-L ;;
+	-L*) ldirs="$ldirs ${a#-L}" ;;
+	-Wl,-L*) ldirs="$ldirs ${a#-Wl,-L}" ;;
+	*.o|*.lo|*.a|*.so|*.so.*) hasinput=1 ;;
+	-o*)
+		out=${a#-o}
+		case "$out" in ''|*) : ;; esac
+		[ "${a#-o}" = "$a" ] || out=${a#-o}
+		;;
+	esac
+done
+
+# Meson checks the linker with `cc -Wl,--version` (no inputs): answer with ld.
+if [ "$hasinput" = 0 ]; then
+	case " $SAVED " in
+	*" --version "*|*" -v "*) exec "$LD" --version ;;
+	esac
+fi
+
+libdirs="$ldirs $PORTSYS/usr/lib $SYSROOT/usr/lib $SYSROOT/lib $PREFIX/lib"
+ordered=
+skip=0
+while [ $# -gt 0 ]; do
+	a=$1; shift
+	if [ "$skip" = 1 ]; then skip=0; continue; fi
+	case "$a" in
+	-o) skip=1 ;;
+	-shared|-pie|-no-pie|-static|-nostdlib|-nodefaultlibs|-Wl,--no-undefined) ;;
+	-Wl,-rpath,|-Wl,--rpath,) ;;
+	-Wl,-soname|-Wl,--soname|-Wl,-h|-Wl,-rpath|-Wl,--rpath|-Wl,-rpath-link|-Wl,--rpath-link|-Wl,--version-script|-Wl,--dynamic-list)
+		opt=${a#-Wl,}
+		case "$opt" in
+		-soname|-h) opt=--soname ;;
+		-rpath) opt=--rpath ;;
+		-rpath-link) opt=--rpath-link ;;
+		-h) opt=--soname ;;
+		esac
+		ordered="$ordered $opt=$1"; shift ;;
+	-Wl,*) oifs=$IFS; IFS=,
+		pending=
+		for w in ${a#-Wl,}; do
+			if [ -n "$pending" ]; then
+				case "$pending" in
+				-soname|--soname|-h) ordered="$ordered --soname=$w" ;;
+				-rpath|--rpath) ordered="$ordered --rpath=$w" ;;
+				-rpath-link|--rpath-link) ordered="$ordered --rpath-link=$w" ;;
+				--version-script) ordered="$ordered --version-script=$w" ;;
+				--dynamic-list) ordered="$ordered --dynamic-list=$w" ;;
+				*) ordered="$ordered $pending $w" ;;
+				esac
+				pending=; continue
+			fi
+			case "$w" in
+			-rpath|-rpath-link|--rpath|--rpath-link|--version-script|--dynamic-list|-soname|--soname|-h|-z|--defsym|--undefined|--require-defined) pending=$w ;;
+			-rpath=*|-rpath-link=*|--rpath=*|--rpath-link=*|--version-script=*|--dynamic-list=*) ordered="$ordered $w" ;;
+			-L*) libdirs="$libdirs ${w#-L}" ;;
+			-l*) ordered="$ordered -l${w#-l}" ;;
+			'') ;;
+			*) ordered="$ordered $w" ;;
+			esac
+		done
+		[ -n "$pending" ] && ordered="$ordered $pending"
+		IFS=$oifs ;;
+	-L) skip=1 ;;
+	-L*) libdirs="$libdirs ${a#-L}" ;;
+	-l) ordered="$ordered -l$2"; shift 2 ;;
+	-l*) ordered="$ordered $a" ;;
+	*.lo) ordered="$ordered ${a%.lo}.o"; hasinput=1 ;;
+	*.o|*.a|*.so|*.so.*) ordered="$ordered $a"; hasinput=1 ;;
+	-pthread) ;;
+	-Wl,*) ;;
+	-Wp,*|-Wa,*) ;;
+	-I*|-isystem|-idirafter|-include|-imacros|-D*|-U*|-std=*|-O*|-g*|-f*|-m*|-W*|-pipe)
+		;;
+	*) ;;
+	esac
+done
+
+# Resolve -l words: DSO links prefer .so, static links prefer .a.
+# The mlibc family (-lc -lm -ldl -lpthread -lrt -lutil) is satisfied by
+# libc.so / libc.a and stays out of the explicit list.
+outargs=
+for a in $ordered; do
+	case "$a" in
+	-l?*)
+		l=${a#-l}
+		case "$l" in
+		c|m|dl|pthread|rt|util) continue ;;
+		esac
+		found=
+		if [ "$mode" = shared ]; then
+			for d in $libdirs; do
+				[ -n "$d" ] || continue
+				if [ -f "$d/lib$l.so" ]; then found="$d/lib$l.so"; break; fi
+				for s in "$d/lib$l".so.*; do
+					if [ -f "$s" ]; then found="$s"; break; fi
+				done
+				[ -n "$found" ] && break
+			done
+		else
+			for d in $libdirs; do
+				[ -n "$d" ] || continue
+				if [ -f "$d/lib$l.a" ]; then found="$d/lib$l.a"; break; fi
+			done
+		fi
+		if [ -z "$found" ]; then
+			echo "prism-cc: cannot resolve -l$l" >&2
+			exit 1
+		fi
+		outargs="$outargs $found"
+		;;
+	*)
+		outargs="$outargs $a"
+		;;
+	esac
+done
+
+LIBGCC=$("$CCRAW" -print-libgcc-file-name)
+CRTBEGIN=$("$CCRAW" -print-file-name=crtbeginS.o)
+CRTEND=$("$CCRAW" -print-file-name=crtendS.o)
+LIBSTDCPP_SO=
+for cand in "$REPO/build/cxx-out/libstdc++.so.6" "$PREFIX/x86_64-prismos/lib/libstdc++.so.6"; do
+	[ -f "$cand" ] && { LIBSTDCPP_SO=$cand; break; }
+done
+if [ "$mode" = shared ]; then
+	DLIBGCC=$LIBGCC
+	# shellcheck disable=SC2086
+	exec "$LD" -m elf_x86_64 -shared -z max-page-size=4096 \
+		-z separate-code -z noexecstack -z norelro \
+		-o "$out" "$SYSROOT/usr/lib/crti.o" "$CRTBEGIN" $outargs \
+		"$SYSROOT/usr/lib/libc.so" $LIBSTDCPP_SO "$DLIBGCC" "$CRTEND" "$SYSROOT/usr/lib/crtn.o"
+fi
+
+# Static PIE (meson configure probes): crt sandwich, libc.a first in the
+# group, then the archives / objects / libraries.
+LIBSTDCXX=
+if [ "$iscxx" -eq 1 ]; then
+	LIBSTDCXX=$("$CXXRAW" -print-file-name=libstdc++.a)
+fi
+# shellcheck disable=SC2086
+exec "$LD" -m elf_x86_64 -pie --no-dynamic-linker -z separate-code \
+	-z max-page-size=4096 -z noexecstack -z norelro -e _start \
+	-o "$out" \
+	"$SYSROOT/usr/lib/Scrt1.o" "$SYSROOT/usr/lib/crti.o" "$CRTBEGIN" \
+	--start-group "$SYSROOT/usr/lib/libc.a" $outargs $LIBSTDCXX "$LIBGCC" --end-group \
+	"$CRTEND" "$SYSROOT/usr/lib/crtn.o"

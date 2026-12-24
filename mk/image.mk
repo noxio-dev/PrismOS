@@ -223,6 +223,12 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		cp $B/twm-out/usr/bin/twm $B/root/usr/bin/; \
 		cp $B/xterm-out/usr/bin/xterm $B/root/usr/bin/; \
 		cp $B/xdpyinfo-out/usr/bin/xdpyinfo $B/root/usr/bin/; \
+		cp $B/xauth-out/usr/bin/xauth $B/root/usr/bin/; \
+		cp $B/xinit-out/usr/bin/xinit $B/xinit-out/usr/bin/startx $B/root/usr/bin/; \
+		if [ -f $B/xinit-out/etc/X11/xinit/xinitrc ]; then \
+			mkdir -p $B/root/etc/X11/xinit; \
+			cp $B/xinit-out/etc/X11/xinit/xinitrc $B/root/etc/X11/xinit/xinitrc; \
+		fi; \
 		if [ -f $B/xterm-out/etc/X11/app-defaults/XTerm ]; then \
 			mkdir -p $B/root/etc/X11/app-defaults; \
 			cp $B/xterm-out/etc/X11/app-defaults/XTerm $B/root/etc/X11/app-defaults/XTerm; \
@@ -258,7 +264,7 @@ endif
 WITH_XORG ?= 1
 $B/root.xorg: FORCE
 	@echo 'WITH_XORG=$(WITH_XORG)' > $@.new; cmp -s $@.new $@ || mv $@.new $@; rm -f $@.new
-$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xserver.stamp $B/xkbcomp.stamp $B/xeyes.stamp $B/twm.stamp $B/xterm.stamp $B/xdpyinfo.stamp)
+$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xserver.stamp $B/xkbcomp.stamp $B/mesa.stamp $B/xeyes.stamp $B/twm.stamp $B/xterm.stamp $B/xdpyinfo.stamp $B/xauth.stamp $B/xinit.stamp)
 ifeq ($(origin WITH_XORG),command line)
 $B/root.stamp: $B/root.xorg
 endif
