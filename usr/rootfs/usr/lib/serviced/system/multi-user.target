@@ -3,3 +3,4 @@ Description=Multi-User System
 Requires=basic.target
 After=basic.target
 AllowIsolate=yes
+Wants=startx.service
