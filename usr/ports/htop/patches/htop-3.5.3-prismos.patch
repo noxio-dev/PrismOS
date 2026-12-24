@@ -1,0 +1,56 @@
+--- a/linux/LinuxProcess.c
++++ b/linux/LinuxProcess.c
+@@ -16,7 +16,6 @@
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+-#include <syscall.h>
+ #include <unistd.h>
+ 
+ #include "CRT.h"
+--- a/linux/LinuxProcessTable.c
++++ b/linux/LinuxProcessTable.c
+@@ -22,7 +22,6 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+-#include <syscall.h>
+ #include <unistd.h>
+ #include <linux/capability.h> // raw syscall, no libcap  // IWYU pragma: keep // IWYU pragma: no_include <sys/capability.h>
+ #include <sys/stat.h>
+@@ -327,10 +326,16 @@
+ 
+    char buf[MAX_READ + 1];
+    char path[22] = "stat";
++   ssize_t r;
+    if (scanMainThread) {
+       xSnprintf(path, sizeof(path), "task/%"PRIi32"/stat", (int32_t)Process_getPid(process));
++      r = Compat_readfileat(procFd, path, buf, sizeof(buf));
++      /* PrismOS procfs has no task/ subdirectories: fall back to stat. */
++      if (r < 0)
++         r = Compat_readfileat(procFd, "stat", buf, sizeof(buf));
++   } else {
++      r = Compat_readfileat(procFd, path, buf, sizeof(buf));
+    }
+-   ssize_t r = Compat_readfileat(procFd, path, buf, sizeof(buf));
+    if (r < 0)
+       return false;
+ 
+@@ -1703,6 +1708,7 @@
+ 
+       /* Gather permitted capabilities (thread-specific data) for non-root process. */
+       if (proc->st_uid != 0 && proc->elevated_priv != TRI_OFF) {
++#ifdef SYS_capget
+          struct __user_cap_header_struct header = { .version = _LINUX_CAPABILITY_VERSION_3, .pid = Process_getPid(proc) };
+          struct __user_cap_data_struct data;
+ 
+@@ -1712,6 +1718,9 @@
+          } else {
+             proc->elevated_priv = TRI_OFF;
+          }
++#else
++         proc->elevated_priv = TRI_OFF;
++#endif
+       }
+ 
+       if (ss->flags & PROCESS_FLAG_LINUX_CGROUP)
