@@ -1,0 +1,10 @@
+prefix=/usr
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: iconv
+Description: GNU libiconv (PrismOS compat shim)
+Version: 1.17
+Libs: -L${libdir} -liconv
+Cflags: -I${includedir}
