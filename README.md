@@ -38,6 +38,8 @@ build PrismOS itself.
 | 5.1 | native binutils: `as` and `ld` run on PrismOS and assemble / link a program (`make selfhosttest`, `make devtest`) | done |
 | 5.2 | native gcc (`gcc`, `g++`, `cc1`, `cc1plus`) compiling and running C and C++ on PrismOS | done |
 | 5.3 – 5.6 | Self-hosting: build tools, userspace and kernel rebuilt natively, full bootstrap | todo |
+| 6.1 – 6.3 | Virtual memory: VMAs, lazy allocation, demand paging, per-process memory accounting | done |
+| 6.4 – 6.7 | Swap partition, page reclaim, OOM killer, in-kernel tests | done |
 
 The detailed checklist, with the notes behind every step, lives in
 [docs/ROADMAP.md](docs/ROADMAP.md).
