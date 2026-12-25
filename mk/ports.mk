@@ -522,6 +522,16 @@ $B/xkbtools.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xc
 	sh usr/ports/xkbtools/build.sh
 	@touch $@
 
+# ---- xclip: the X clipboard from the shell --------------------------------------------------
+XCLIP_PORT_FILES := $(shell find usr/ports/xclip -type f | sort) usr/ports/libdrm/prism-cc
+
+.PHONY: xclip
+xclip: $B/xclip.stamp
+$B/xclip.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $B/libxaw.stamp $(XCLIP_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xclip/build.sh
+	@touch $@
+
 # ---- xsetroot --------------------------------------------------------------------------------
 XSETROOT_PORT_FILES := $(shell find usr/ports/xsetroot -type f | sort) usr/ports/xserver/prism-dyncc
 

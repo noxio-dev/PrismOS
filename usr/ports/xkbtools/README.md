@@ -21,5 +21,6 @@ consoles are separate: `/etc/keymap`.
 
 - `setxkbmap-no-xrandr.patch`: drops the Xwayland warning, the only use of
   libXrandr (not ported).
-- Dead keys do not compose yet (`^` then `e` gives `^e`): mlibc has only the C
-  locale.  Direct accents (`é`, `è`, `à`) work.
+- Dead keys compose (`^` then `e` gives `ê`): mlibc's C locale is UTF-8, and
+  the image declares it to libX11 as an alias of `en_US.UTF-8`
+  (`locale.alias`, see mk/image.mk).

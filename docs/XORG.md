@@ -106,9 +106,10 @@ Suggested build order:
         Keyboard and mouse validated under PrismOS.
 10. [x] `xinit` (`xinit` + `startx`, `ports/xinit`), `xauth` (`ports/xauth`)
 11. [x] Mesa 24.3.4 (`ports/mesa`): software GLX (`libGL`, `swrast_dri.so`), `libglx.so` in the server, `glxgears`
-12. [x] window manager and clients: `twm`, `xterm`, `xclock`, `xcalc`, `xeyes`, `xsetroot`, `xdpyinfo`, `feh`
+12. [x] window manager and clients: `twm`, `xterm`, `xclock`, `xcalc`, `xeyes`, `xsetroot`, `xdpyinfo`, `feh`,
+        `xclip` (the clipboard from the shell)
 13. [x] keyboard layouts: `setxkbmap` and `xmodmap` (`ports/xkbtools`), Xlib locale data in `/usr/share/X11/locale`.
-        Dead keys do not compose yet (C locale only)
+        Dead keys compose.  In `xterm`, Ctrl+Shift+C / Ctrl+Shift+V use the clipboard
 14. [ ] build tooling: one shared cross file for `meson` (each xorg port still writes its own)
 
 ### 3.1 `xorg-server` configuration
@@ -217,7 +218,9 @@ Kernel checks before M4 (a grep of `sys/kern/src` for each, not a boot):
 
 - [x] C++ (phase 4.3) and Mesa with software rendering
 - [x] a light window manager (`twm`)
-- [ ] dead keys and UTF-8 input (needs more than the C locale)
+- [x] dead keys, copy and paste (`xterm`, `xclip`)
+- [ ] clipboard: keep the text when its window closes (a clipboard manager), share it with the QEMU host
+- [ ] font files and a cursor theme (only the server's built-in fonts), `xrandr`, `xset`, `xev`, `xrdb`
 - [ ] XFCE.  Ports written: GLib (`ports/glib`) and GTK3's dependencies (`ports/gtk-deps`: D-Bus, Fontconfig,
       HarfBuzz, Cairo, Pango...); neither is in the image yet.  Then GTK3 itself, then XFCE
 - [ ] faster client start: `mmap` copies the whole file for every process, a page cache would load only the
