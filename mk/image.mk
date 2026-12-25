@@ -10,6 +10,9 @@ $B/esp.stamp: $B/loader.efi
 	cp $B/loader.efi $B/esp/EFI/BOOT/BOOTX64.EFI
 	touch $@
 
+TERMINFO_SRC := $B/ncurses-src/ncurses-6.6/misc/terminfo.src
+TERMINFO_ENTRIES := xterm,xterm-256color,xterm-color,linux,screen,screen-256color,tmux,tmux-256color,vt100,vt220,ansi,dumb
+
 # P3: ext4 root, read by the loader (boot tree) and the kernel (root fs).
 root: $B/root.stamp
 # The root tree is usr-merged (phase 3.3): the binaries live in /usr/bin
@@ -130,6 +133,13 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 	# readline / termcap link reads for the prism console.
 	cp $B/bash-out/bash $B/root/usr/bin/bash
 	cp $B/bash-out/termcap $B/root/etc/termcap
+	# The usual terminals beside the console's "prism": without them xterm
+	# keeps TERM=prism (htop comes out garbled) and an ssh session from
+	# elsewhere has no terminal at all.  bash reads the termcap copy.
+	tic -x -o $B/root/usr/share/terminfo -e $(TERMINFO_ENTRIES) $(TERMINFO_SRC)
+	for t in xterm xterm-256color linux screen-256color tmux-256color; do \
+		infocmp -C -T -A $B/root/usr/share/terminfo $$t || exit 1; \
+	done | grep -v '^#' >> $B/root/etc/termcap
 
 	# CPython: the interpreter in /usr/bin, its stdlib in /usr/lib/python3.x
 	# (prefix=/usr: getpath finds it from the executable's own directory).
@@ -311,6 +321,13 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		if [ -f $B/xterm-out/etc/X11/app-defaults/XTerm ]; then \
 			mkdir -p $B/root/etc/X11/app-defaults; \
 			cp $B/xterm-out/etc/X11/app-defaults/XTerm $B/root/etc/X11/app-defaults/XTerm; \
+			printf '*termName: xterm-256color\n' >> $B/root/etc/X11/app-defaults/XTerm; \
+			if [ -d $B/gtk3-out/root/usr/share/fonts/dejavu ]; then \
+				mkdir -p $B/root/usr/share/fonts/dejavu $B/root/usr/share/X11/xorg.conf.d; \
+				cp usr/ports/xterm/dejavu/fonts.dir $B/root/usr/share/fonts/dejavu/; \
+				cp usr/ports/xterm/dejavu/20-fonts.conf $B/root/usr/share/X11/xorg.conf.d/; \
+				cat usr/ports/xterm/dejavu/XTerm.fonts >> $B/root/etc/X11/app-defaults/XTerm; \
+			fi; \
 		fi; \
 		: "libXt looks for app-defaults in /usr/share/X11, not in /etc/X11"; \
 		ln -sfn ../../../etc/X11/app-defaults $B/root/usr/share/X11/app-defaults; \

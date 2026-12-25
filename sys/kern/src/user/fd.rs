@@ -883,7 +883,7 @@ fn read_tty(which: tty::Term, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 
                 return -EIO;
             }
         }
-        if signal::interrupt_pending() {
+        if !nonblock && signal::interrupt_pending() {
             // A deliverable signal came in: hand the wait back (the
             // dispatcher runs the handler right after this return).
             tty::set_reader(which, 0);
@@ -927,7 +927,7 @@ fn read_pty_master(n: usize, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 {
         if !tty::pty_slave_alive(n) {
             return -EIO;
         }
-        if signal::interrupt_pending() {
+        if !nonblock && signal::interrupt_pending() {
             return -EINTR;
         }
         if nonblock {
@@ -978,7 +978,7 @@ fn read_pipe(pipe: &Rc<RefCell<Pipe>>, desc: &Rc<FileDesc>, buf: u64, len: usize
         if pipe.borrow().writers == 0 {
             return 0;
         }
-        if signal::interrupt_pending() {
+        if !nonblock && signal::interrupt_pending() {
             return -EINTR;
         }
         if nonblock {
@@ -1173,7 +1173,7 @@ pub(crate) fn write_pty_slave(n: usize, desc: &Rc<FileDesc>, buf: u64, len: usiz
         if done == len {
             return done as i64;
         }
-        if signal::interrupt_pending() {
+        if !nonblock && signal::interrupt_pending() {
             return if done > 0 { done as i64 } else { -EINTR };
         }
         if nonblock {

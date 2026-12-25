@@ -63,17 +63,15 @@ do_fetch() {
         fetch_tar "$f" \
             "https://github.com/aristocratos/btop/archive/refs/tags/v$BTOP_VER.tar.gz"
     fi
-    if [ ! -d "$D" ]; then
-        say fetch "extracting $f"
-        tar xf "$f"
-    fi
-    if [ -f "$PATCHES/$D-prismos.patch" ]; then
-        if patch -d "$D" -p1 -N --no-backup-if-mismatch < "$PATCHES/$D-prismos.patch" >/dev/null 2>&1; then
-            say fetch "$D: prismos patch applied"
-        else
-            say fetch "$D: prismos patch already in place"
-        fi
-    fi
+    # always from the archive: a tree patched earlier would refuse, silently,
+    # a patch that has changed since
+    say fetch "extracting $f"
+    rm -rf "${D:?}"
+    tar xf "$f"
+    patch -s -d "$D" -p1 --no-backup-if-mismatch < "$PATCHES/$D-prismos.patch" || {
+        echo "ports/btop: $D-prismos.patch does not apply" >&2
+        exit 1
+    }
 }
 
 do_build() {
@@ -138,6 +136,12 @@ do_verify() {
     [ -x "$OUT/btop" ] || { echo "ports/btop: $OUT/btop missing" >&2; exit 1; }
     say verify "ok"
 }
+
+# Two makes at once would delete each other's objects: the second one waits.
+if command -v flock >/dev/null; then
+    exec 9> "$REPO/build/btop.lock"
+    flock 9
+fi
 
 case "$STAGE" in
     all)    do_fetch; do_build; do_stage; do_verify ;;
