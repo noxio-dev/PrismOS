@@ -10,7 +10,12 @@ PrismOS is a UNIX-like operating system built from the ground up:
   written in **C/Lua**, loading the kernel from an ext4 root partition.
 - **Kernel**: written in **Rust** (`no_std`), with its own memory manager, a
   preemptive priority scheduler, SMP, ring 3 processes (`fork`, `execve`,
-  signals, pipes), a VFS with ext4 (read/write) and tmpfs.
+  signals, pipes), a VFS with tmpfs and journaled ext4 (read/write, crash
+  recovery, commits grouped for up to one second).
+- **Network**: IPv4 and IPv6, TCP, UDP, DHCP and DNS over virtio-net, with
+  `curl` and HTTPS.
+- **Desktop**: Xorg with evdev input and Mesa (software GLX), started at boot
+  with twm, xterm and a few X clients.
 - **Userspace**: a POSIX-flavoured ABI (Linux-shaped syscalls) with a port of
   [mlibc](https://github.com/managarm/mlibc), a cross toolchain
   (`x86_64-prismos`: binutils + gcc) and dynamic linking (`ld.so`, `libc.so`).
@@ -18,9 +23,9 @@ PrismOS is a UNIX-like operating system built from the ground up:
 ## Goal
 
 Make PrismOS a **usable, self-hosting UNIX**: a system you can boot, log into,
-and work on with a real shell and real software (BusyBox first, then a native
-toolchain and, in time, scripting languages such as Python), until PrismOS can
-build PrismOS itself.
+and work on with a real shell and real software (BusyBox, bash, a native
+toolchain and Python already run on it), until PrismOS can build PrismOS
+itself.
 
 ## Status
 
@@ -40,6 +45,9 @@ build PrismOS itself.
 | 5.3 – 5.6 | Self-hosting: build tools, userspace and kernel rebuilt natively, full bootstrap | todo |
 | 6.1 – 6.3 | Virtual memory: VMAs, lazy allocation, demand paging, per-process memory accounting | done |
 | 6.4 – 6.7 | Swap partition, page reclaim, OOM killer, in-kernel tests | done |
+| – | Network: TCP/IP (IPv4, IPv6), DHCP, DNS, sockets, curl with HTTPS | done |
+| – | Xorg desktop: DRM/KMS, evdev, twm, xterm, glxgears, keyboard layouts (`setxkbmap`) | done |
+| – | Fast start: kernel boot in about 0.1 s, Xorg in about 0.3 s (QEMU/KVM) | done |
 
 The detailed checklist, with the notes behind every step, lives in
 [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -61,7 +69,7 @@ confine a grabbed pointer, so the host cursor can leave the window even after
 Ctrl+Alt+G.  Override the backend with `QEMU_DISPLAY=gtk`, `sdl` or `none`.
 
 Host-side tests that need no QEMU: `make fstest` (VFS + ext4 checked with
-`e2fsck`), `make bintest` (binutils port) and `make busyboxtest` (BusyBox port).
+`e2fsck`, power cuts included), `make bintest` (binutils port) and `make busyboxtest` (BusyBox port).
 
 ## License
 
