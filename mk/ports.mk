@@ -518,6 +518,24 @@ $B/libjpeg.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xco
 	sh usr/ports/libjpeg/build.sh
 	@touch $@
 
+# ---- imlib2 ----------------------------------------------------------------------------------
+IMLIB2_PORT_FILES := $(shell find usr/ports/imlib2 -type f | sort) usr/ports/xserver/prism-dyncc
+
+imlib2: $B/imlib2.stamp
+$B/imlib2.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $B/libpng.stamp $B/libjpeg.stamp $(IMLIB2_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/imlib2/build.sh
+	@touch $@
+
+# ---- feh -------------------------------------------------------------------------------------
+FEH_PORT_FILES := $(shell find usr/ports/feh -type f | sort) usr/ports/xserver/prism-dyncc
+
+feh: $B/feh.stamp
+$B/feh.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $B/libpng.stamp $B/libjpeg.stamp $B/imlib2.stamp $(FEH_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/feh/build.sh
+	@touch $@
+
 TWM_PORT_FILES := usr/ports/twm/build.sh
 
 twm: $B/twm.stamp

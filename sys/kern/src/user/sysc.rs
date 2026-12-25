@@ -46,8 +46,9 @@
 //   Without MAP_FIXED the address is a hint we ignore: the first fit
 //   above USER_MMAP_BASE wins.  MAP_SHARED file mappings (phase 2.2 for
 //   Xorg) map the file's own RAM frames, so they work on tmpfs only
-//   (/dev/shm, /tmp, memfd); any other file system answers -ENODEV, there
-//   is no page cache to share through yet -- see `mmap_shared_file`.
+//   (/dev/shm, /tmp, memfd); a *read-only* MAP_SHARED of a file on another
+//   file system (ext4 ...) has no write coherence to share and falls back
+//   to the eager private file mapping path -- see `mmap_shared_file`.
 //   Free ranges are found by probing the page tables (`range_free`) *and*
 //   the VMA list (`vm_overlaps`) -- since phase 6 the two records together
 //   say what is taken: resident pages in the PTEs, lazy reservations in
@@ -170,7 +171,7 @@ pub fn sys_brk(addr: u64) -> i64 {
 /// (r10 / r8 / r9 carry 4..6).  Returns the mapping address or -errno;
 /// see the header for the supported subset.
 pub fn sys_mmap(a: [u64; 6]) -> i64 {
-    let (addr, len, prot, flags, fd, off) = (a[0], a[1], a[2], a[3], a[4], a[5]);
+    let (addr, len, prot, mut flags, fd, off) = (a[0], a[1], a[2], a[3], a[4], a[5]);
 
     if len == 0 {
         return -EINVAL;
@@ -235,8 +236,16 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
     if flags & MAP_ANONYMOUS == 0 {
         if flags & MAP_SHARED != 0 {
             // The file's own frames go into the caller (tmpfs only: any
-            // other file system has no page cache to share through).
-            return mmap_shared_file(addr, len, prot, flags, fd, off);
+            // other file system has no page cache to share through).  A
+            // read-only mapping cannot observe write sharing anyway, so
+            // when the filesystem has no shared frames (ext4 ...) serve it
+            // through the eager private file path below (imlib2's
+            // mmap(PROT_READ, MAP_SHARED) is the motivating client).
+            let r = mmap_shared_file(addr, len, prot, flags, fd, off);
+            if r != -ENODEV || prot & PROT_WRITE != 0 {
+                return r;
+            }
+            flags = (flags & !MAP_SHARED) | MAP_PRIVATE;
         }
         if off & (PAGE - 1) != 0 {
             return -EINVAL;
@@ -441,7 +450,8 @@ fn place_mapping(aspace: &mut AddressSpace, addr: u64, len: u64, flags: u64) -> 
 /// descriptor -- sees the same bytes.
 ///
 /// Only a file system whose data lives in RAM frames can do it (tmpfs, which
-/// is what /dev/shm and memfd are); the others answer -ENODEV.  Like the DRM
+/// is what /dev/shm and memfd are); the others answer -ENODEV, and sys_mmap
+/// retries a read-only request as a private mapping.  Like the DRM
 /// mapping above, each page gets one more `cow` reference (the file keeps its
 /// own) and a SHARED PTE, so `fork` keeps parent and child on the same frame;
 /// `munmap` / exit release the references, and a file truncated, unlinked or

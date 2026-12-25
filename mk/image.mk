@@ -222,6 +222,10 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		cp -a $B/xorg-native/sysroot/usr/lib/xorg/modules/input/evdev_drv.so $B/root/usr/lib/xorg/modules/input/; \
 		cp -a $B/xorg-native/sysroot/usr/share/X11/xorg.conf.d/10-evdev.conf $B/root/usr/share/X11/xorg.conf.d/; \
 		cp -a $B/xorg-native/sysroot/usr/lib/*.so* $B/root/usr/lib/; \
+		if [ -d $B/xorg-native/sysroot/usr/lib/imlib2 ]; then \
+			mkdir -p $B/root/usr/lib/imlib2; \
+			cp -a $B/xorg-native/sysroot/usr/lib/imlib2/. $B/root/usr/lib/imlib2/; \
+		fi; \
 		for f in $B/openssl-out/sysroot/usr/lib/*.so*; do \
 			[ -e "$$f" ] && cp -a "$$f" $B/root/usr/lib/; \
 		done; \
@@ -233,6 +237,9 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		mkdir -p $B/root/etc/X11/app-defaults; \
 		cp -a $B/xcalc-out/etc/X11/app-defaults/. $B/root/etc/X11/app-defaults/; \
 		cp $B/xsetroot-out/usr/bin/xsetroot $B/root/usr/bin/; \
+		cp $B/feh-out/usr/bin/feh $B/root/usr/bin/; \
+		mkdir -p $B/root/usr/share/feh/fonts; \
+		cp -a $B/feh-out/usr/share/feh/fonts/. $B/root/usr/share/feh/fonts/; \
 		cp $B/twm-out/usr/bin/twm $B/root/usr/bin/; \
 		mkdir -p $B/root/etc/X11/app-defaults; \
 		cp $B/twm-out/etc/X11/app-defaults/system.twmrc $B/root/etc/X11/app-defaults/system.twmrc; \
@@ -264,6 +271,8 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 	$(TOOLCHAIN)/bin/x86_64-prismos-strip --strip-all \
 		-o $B/root/usr/lib/libc.so $(SYSROOT)/usr/lib/libc.so
 	chmod 755 $B/root/usr/lib/ld.so $B/root/usr/lib/libc.so
+	[ -e $B/root/usr/lib/libdl.so.2 ] || ln -sf libdl.so $B/root/usr/lib/libdl.so.2
+	[ -e $B/root/usr/lib/libm.so.6 ]  || ln -sf libm.so  $B/root/usr/lib/libm.so.6
 	ln -s usr/bin $B/root/bin
 	ln -s usr/sbin $B/root/sbin
 	ln -s usr/lib $B/root/lib
@@ -286,7 +295,7 @@ endif
 WITH_XORG ?= 1
 $B/root.xorg: FORCE
 	@echo 'WITH_XORG=$(WITH_XORG)' > $@.new; cmp -s $@.new $@ || mv $@.new $@; rm -f $@.new
-$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xserver.stamp $B/xkbcomp.stamp $B/mesa.stamp $B/libpng.stamp $B/xeyes.stamp $B/xclock.stamp $B/xcalc.stamp $B/xsetroot.stamp $B/twm.stamp $B/xterm.stamp $B/xdpyinfo.stamp $B/xauth.stamp $B/xinit.stamp $B/glxgears.stamp)
+$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xserver.stamp $B/xkbcomp.stamp $B/mesa.stamp $B/libpng.stamp $B/libjpeg.stamp $B/imlib2.stamp $B/feh.stamp $B/xeyes.stamp $B/xclock.stamp $B/xcalc.stamp $B/xsetroot.stamp $B/twm.stamp $B/xterm.stamp $B/xdpyinfo.stamp $B/xauth.stamp $B/xinit.stamp $B/glxgears.stamp)
 ifeq ($(origin WITH_XORG),command line)
 $B/root.stamp: $B/root.xorg
 endif
