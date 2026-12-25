@@ -219,7 +219,9 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 	# and xorg.conf from build/xserver-out/root, xkbcomp and the xkb data from
 	# build/xkbcomp-out/root.  The server execs xkbcomp at start-up and writes
 	# the compiled keymaps into /var/lib/xkb.  Without libX11's locale data
-	# (/usr/share/X11/locale) no accented letter reaches a program.  /tmp/.X11-unix is not created
+	# (/usr/share/X11/locale) no accented letter reaches a program;
+	# our C locale is UTF-8 (mlibc), so libX11 must read "C" as a UTF-8 locale
+	# too, or dead keys do not compose.  /tmp/.X11-unix is not created
 	# here: /tmp is the tmpfs the kernel mounts over this directory, the server
 	# makes the socket directory itself.
 	if [ "$(WITH_XORG)" = 1 ]; then \
@@ -231,6 +233,8 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		cp -a $B/xorg-native/sysroot/usr/share/X11/xorg.conf.d/10-evdev.conf $B/root/usr/share/X11/xorg.conf.d/; \
 		cp -a $B/xorg-native/sysroot/usr/lib/*.so* $B/root/usr/lib/; \
 		cp -a $B/xorg-native/sysroot/usr/share/X11/locale $B/root/usr/share/X11/ || exit 1; \
+		sed -i -E 's,^(POSIX:?[[:space:]]+)C$$,\1en_US.UTF-8,' $B/root/usr/share/X11/locale/locale.alias || exit 1; \
+		printf 'C\ten_US.UTF-8\nC:\ten_US.UTF-8\n' >> $B/root/usr/share/X11/locale/locale.alias; \
 		if [ -d $B/xorg-native/sysroot/usr/lib/imlib2 ]; then \
 			mkdir -p $B/root/usr/lib/imlib2; \
 			cp -a $B/xorg-native/sysroot/usr/lib/imlib2/. $B/root/usr/lib/imlib2/; \
@@ -247,6 +251,7 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		cp -a $B/xcalc-out/etc/X11/app-defaults/. $B/root/etc/X11/app-defaults/; \
 		cp $B/xsetroot-out/usr/bin/xsetroot $B/root/usr/bin/; \
 		cp $B/xkbtools-out/usr/bin/setxkbmap $B/xkbtools-out/usr/bin/xmodmap $B/root/usr/bin/; \
+		cp $B/xclip-out/usr/bin/xclip $B/root/usr/bin/; \
 		cp $B/feh-out/usr/bin/feh $B/root/usr/bin/; \
 		mkdir -p $B/root/usr/share/feh/fonts; \
 		cp -a $B/feh-out/usr/share/feh/fonts/. $B/root/usr/share/feh/fonts/; \
@@ -266,6 +271,8 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 			mkdir -p $B/root/etc/X11/app-defaults; \
 			cp $B/xterm-out/etc/X11/app-defaults/XTerm $B/root/etc/X11/app-defaults/XTerm; \
 		fi; \
+		: "libXt looks for app-defaults in /usr/share/X11, not in /etc/X11"; \
+		ln -sfn ../../../etc/X11/app-defaults $B/root/usr/share/X11/app-defaults; \
 		mkdir -p $B/root/var/lib/xkb $B/root/var/log; \
 		echo "  xorg   Xorg + modesetting + evdev + xkbcomp + xkb data + xterm in /usr, xorg.conf in /etc/X11"; \
 	fi
@@ -310,7 +317,7 @@ endif
 
 $B/root.xorg: FORCE
 	@echo 'WITH_XORG=$(WITH_XORG)' > $@.new; cmp -s $@.new $@ || mv $@.new $@; rm -f $@.new
-$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xserver.stamp $B/xkbcomp.stamp $B/xkbtools.stamp $B/mesa.stamp $B/libpng.stamp $B/libjpeg.stamp $B/imlib2.stamp $B/feh.stamp $B/xeyes.stamp $B/xclock.stamp $B/xcalc.stamp $B/xsetroot.stamp $B/twm.stamp $B/xterm.stamp $B/xdpyinfo.stamp $B/xauth.stamp $B/xinit.stamp $B/glxgears.stamp)
+$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xserver.stamp $B/xkbcomp.stamp $B/xkbtools.stamp $B/xclip.stamp $B/mesa.stamp $B/libpng.stamp $B/libjpeg.stamp $B/imlib2.stamp $B/feh.stamp $B/xeyes.stamp $B/xclock.stamp $B/xcalc.stamp $B/xsetroot.stamp $B/twm.stamp $B/xterm.stamp $B/xdpyinfo.stamp $B/xauth.stamp $B/xinit.stamp $B/glxgears.stamp)
 ifeq ($(origin WITH_XORG),command line)
 $B/root.stamp: $B/root.xorg
 endif

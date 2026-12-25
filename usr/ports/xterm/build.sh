@@ -318,6 +318,9 @@ do_build() {
 
     # 24-bit TrueColor (ANSI 24) + 256 colors are enabled for the target tty.
     # Xinerama, Xpm icons, Luit and desktop integration remain disabled.
+    # The input-method probe links without -lxcb and would answer no: xterm
+    # would then never open one, and dead keys would not compose.
+    cf_cv_input_method=yes \
     TERMINFO=/usr/share/terminfo \
     "$sd/configure" \
         --build="$BUILD" \
@@ -368,6 +371,19 @@ do_build() {
     # have /usr/bin/bash in /etc/passwd, so xterm reads /etc/profile and the
     # user's login profile instead of falling back to /bin/sh (BusyBox ash).
     printf '\n*loginShell: true\n' >> "$OUT/etc/X11/app-defaults/XTerm"
+
+    # The image has no font files, only the server's built-in "fixed": the
+    # fonts upstream names here are missing, and xterm exits on a BadFont.
+    sed -i -E '/^[^!].*[Ff]ont[0-9]*:[[:space:]]*-/d' "$OUT/etc/X11/app-defaults/XTerm"
+
+    # Copy and paste like other terminals; the mouse keeps the X way (select
+    # to copy, middle click to paste).
+    cat >> "$OUT/etc/X11/app-defaults/XTerm" <<'EOF'
+
+*VT100.Translations: #override \
+	Ctrl Shift <Key>C: copy-selection(CLIPBOARD) \n\
+	Ctrl Shift <Key>V: insert-selection(CLIPBOARD)
+EOF
 
     chmod 755 "$OUT/usr/bin/xterm"
 
