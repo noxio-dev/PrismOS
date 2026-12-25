@@ -70,6 +70,17 @@ struct Cache {
     cap: usize,
 }
 
+/// The metadata changed since the last journal commit: what the next
+/// transaction must log.  The `dirty` sets cover more (everything not yet
+/// written to its final place), and logging those again on every operation
+/// made a 20-byte append cost dozens of block writes.
+#[derive(Clone, Default)]
+struct Txn {
+    blocks: BTreeSet<u64>,
+    gdt: BTreeSet<usize>,
+    sb: bool,
+}
+
 /// Pre-image of the in-memory metadata at the start of one operation, so a
 /// failed operation can be rolled back instead of being journaled half done.
 struct Undo {
@@ -82,6 +93,7 @@ struct Undo {
     sb_dirty: bool,
     free_blocks: u64,
     free_inodes: u32,
+    txn: Txn,
 }
 
 pub struct Ext4 {
@@ -99,6 +111,11 @@ pub struct Ext4 {
     /// Group descriptor table, `gdt_blocks` blocks long.
     gdt: Vec<u8>,
     gdt_dirty: BTreeSet<usize>,
+    txn: Txn,
+    /// A block whose old metadata image is still in the log now holds file
+    /// data: a replay would overwrite it (we write no revoke records), so
+    /// the log is checkpointed right after the running operation.
+    log_stale: bool,
     cache: Cache,
     /// The extent tree of the inode touched last (reads are sequential).
     ext_cache: Option<(u32, ExtTree)>,
@@ -239,6 +256,8 @@ impl Ext4 {
             sb_dirty: false,
             gdt,
             gdt_dirty: BTreeSet::new(),
+            txn: Txn::default(),
+            log_stale: false,
             cache: Cache { map: BTreeMap::new(), dirty: BTreeSet::new(), cap },
             ext_cache: None,
             gen_counter: 0x9E37_79B9,
@@ -408,6 +427,11 @@ impl Ext4 {
         self.cache.map.insert(blk, (data, kind));
         if dirty {
             self.cache.dirty.insert(blk);
+            if data_kind {
+                self.txn.blocks.remove(&blk);
+            } else {
+                self.txn.blocks.insert(blk);
+            }
         }
     }
 
@@ -463,8 +487,13 @@ impl Ext4 {
         if blk >= self.g.blocks || data.len() != self.bs {
             return Err(FsError::Corrupt);
         }
-        if self.cache.map.len() >= self.cache.cap && !self.cache.map.contains_key(&blk) {
+        // Clean blocks are evicted by `cache_insert`: only too many *dirty*
+        // ones call for an early flush.
+        if self.cache.dirty.len() >= self.cache.cap / 2 && !self.cache.dirty.contains(&blk) {
             self.flush_data()?;
+        }
+        if self.jrn.as_ref().map_or(false, |j| j.logged.contains(&blk)) {
+            self.log_stale = true;
         }
         self.cache_insert(blk, data, true, true);
         Ok(())
@@ -554,22 +583,20 @@ impl Ext4 {
         Ok(())
     }
 
-    /// The metadata image of every dirty structure, in a stable order:
-    /// [(block, bytes)] for the journal transaction.
-    fn meta_dirty_blocks(&mut self) -> Vec<(u64, Vec<u8>)> {
+    /// The image of every metadata block changed since the last commit, in
+    /// a stable order: [(block, bytes)] for the journal transaction.
+    fn txn_blocks(&mut self) -> Vec<(u64, Vec<u8>)> {
         let gdt_blk = self.g.first_data as u64 + 1;
         let mut out: Vec<(u64, Vec<u8>)> = Vec::new();
-        let idxs: Vec<usize> = self.gdt_dirty.iter().copied().collect();
-        for i in idxs {
+        for &i in &self.txn.gdt {
             out.push((gdt_blk + i as u64, self.gdt[i * self.bs..(i + 1) * self.bs].to_vec()));
         }
-        let dirty: Vec<u64> = self.cache.dirty.iter().copied().collect();
-        for b in dirty {
+        for &b in &self.txn.blocks {
             if let Some((data, BlkKind::Meta)) = self.cache.map.get(&b) {
                 out.push((b, data.clone()));
             }
         }
-        if self.sb_dirty {
+        if self.txn.sb {
             // The journal stores whole *disk blocks*: the superblock lives
             // at byte 1024, so the image is the block with the sb copied
             // in at its real offset (the whole block for bs = 1024).
@@ -680,6 +707,7 @@ impl Ext4 {
         }
         self.gdt_dirty.clear();
         self.sb_dirty = false;
+        self.txn = Txn::default();
         self.free_blocks = fb;
         self.free_inodes = fi as u32;
         self.ext_cache = None;
@@ -730,16 +758,27 @@ impl Ext4 {
             // Ordered mode: the data of this operation hits the disk
             // before the commit block can make it live.
             self.flush_data()?;
-            let blocks = self.meta_dirty_blocks();
-            if blocks.is_empty() {
-                return Ok(());
-            }
+            let blocks = self.txn_blocks();
             let mut j = self.jrn.take().unwrap();
-            let r = j.commit_txn(self, &blocks);
+            let mut r = j.commit_txn(self, &blocks);
+            if r.is_ok() {
+                self.txn = Txn::default();
+                // Everything is in the log: a safe point to write it home,
+                // when the log must be dropped, is filling up, or too much
+                // is pending.
+                if self.log_stale || j.nearly_full() || self.cache.dirty.len() > self.cache.cap / 4 {
+                    r = self.checkpoint().and_then(|_| j.checkpoint_done(self));
+                    if r.is_ok() {
+                        self.log_stale = false;
+                    }
+                }
+            }
             let _ = self.jrn.insert(j);
             r
         } else {
-            self.checkpoint()
+            self.checkpoint()?;
+            self.txn = Txn::default();
+            Ok(())
         }
     }
 
@@ -757,6 +796,7 @@ impl Ext4 {
             sb_dirty: self.sb_dirty,
             free_blocks: self.free_blocks,
             free_inodes: self.free_inodes,
+            txn: self.txn.clone(),
         });
     }
 
@@ -786,6 +826,7 @@ impl Ext4 {
         self.sb_dirty = u.sb_dirty;
         self.free_blocks = u.free_blocks;
         self.free_inodes = u.free_inodes;
+        self.txn = u.txn;
         self.ext_cache = None;
     }
 
@@ -1005,6 +1046,27 @@ impl FileSystem for Ext4 {
         self.begin_op();
         let r = self.file_write(ino32(ino)?, off, data);
         self.finish(r)
+    }
+
+    /// The write lands in the block cache and in the running transaction,
+    /// which `commit_pending` or the next operation commits: one journal
+    /// commit (two device flushes) for many small appends.
+    fn write_behind(&mut self, ino: u64, off: u64, data: &[u8]) -> FsResult<usize> {
+        if self.jrn.is_none() {
+            return self.write(ino, off, data);
+        }
+        self.begin_op();
+        match self.file_write(ino32(ino)?, off, data) {
+            Ok(n) if self.txn.blocks.len() < self.cache.cap / 8 => {
+                self.undo = None;
+                Ok(n)
+            }
+            r => self.finish(r),
+        }
+    }
+
+    fn commit_pending(&mut self) -> FsResult<()> {
+        self.commit()
     }
 
     fn truncate(&mut self, ino: u64, size: u64) -> FsResult<()> {

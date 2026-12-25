@@ -319,6 +319,96 @@ def run_journal_crash(tmp):
     return (not probs), "\n".join(probs) + "\n" + log[-500:]
 
 
+def run_power_cut(tmp):
+    """Cut the power at many points of a workload that recycles directory
+    and extent blocks as file data: after each cut both our replay and
+    e2fsck's must give a clean volume, and every operation that had
+    returned must still be there, contents included."""
+    base = os.path.join(tmp, "cut.img")
+    with open(base, "wb") as f:
+        f.truncate(16 * 1024 * 1024)
+    sh(["mke2fs", "-q", "-F", "-t", "ext4", "-b", "1024", "-J", "size=1", base])
+    lines, state = ["mkdir /d"], [{}]
+    files = {}
+    def op(line, name=None, want=None):
+        lines.append(line)
+        if name:
+            files.pop(name, None)
+            if want:
+                files[name] = want
+        state.append(dict(files))
+    for r in range(8):
+        op("mkdir /d/sub%d" % r)
+        for i in range(40):
+            op("write /d/sub%d/a_rather_long_file_name_%d x" % (r, i))
+        # Half the logs are written behind: until something commits, a cut
+        # may lose the newest lines, but only those.
+        parts = ["r%d-line-%d;" % (r, i) for i in range(120 if r % 2 else 25)]
+        text = durable = parts[0]
+        op("append /log%d %s" % (r, parts[0]), "/log%d" % r, ("cat", text, "".join(parts)))
+        for i, p in enumerate(parts[1:]):
+            text += p
+            if r % 2 and i % 40 != 39:
+                op("wappend /log%d %s" % (r, p), "/log%d" % r, ("cat", durable, "".join(parts)))
+            else:
+                durable = text
+                op("append /log%d %s" % (r, p), "/log%d" % r, ("cat", durable, "".join(parts)))
+        op("commit", "/log%d" % r, ("cat", text, text))
+        for i in range(40):
+            op("rm /d/sub%d/a_rather_long_file_name_%d" % (r, i))
+        op("rmdir /d/sub%d" % r)
+        op("gen /g%d %d:150000" % (r, r + 1), "/g%d" % r, ("check", "%d:150000" % (r + 1), ""))
+        if r >= 2:
+            op("rm /g%d" % (r - 2), "/g%d" % (r - 2))
+    script = os.path.join(tmp, "cut.script")
+    with open(script, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+    def one(cut):
+        img = os.path.join(tmp, "cut%d.img" % cut)
+        shutil.copyfile(base, img)
+        env = dict(os.environ, FSTEST_CUT=str(cut))
+        log = subprocess.run([BIN, img, script], env=env, capture_output=True, text=True).stdout
+        if "CUT" not in log:
+            os.unlink(img)
+            return None
+        done = len([l for l in log.splitlines() if ": " in l or l.endswith(":")])
+        shutil.copyfile(img, img + ".e2")
+        r = sh(["e2fsck", "-fy", img + ".e2"])
+        ok, out = fsck(img + ".e2")
+        errs = [] if ok and r.returncode in (0, 1) else ["cut %d: e2fsck replay:\n%s" % (cut, r.stdout[-600:])]
+        want = state[done - 1] if done else {}
+        # The operation under way may have been the removal of a file.
+        busy = (lines[done].split() + [""])[1] if done < len(lines) else ""
+        if done < len(lines) and "append" in lines[done]:
+            busy = ""  # an append only ever adds to what was there
+        for which in (img, img + ".e2"):
+            checks = ["%s %s%s" % (k, n, " " + v if k == "check" else "")
+                      for n, (k, v, _) in want.items() if n != busy]
+            out, rc = run_script(which, checks + ["df"], tmp, os.path.basename(which))
+            if rc != 0 or "ro=false" not in out:
+                errs.append("cut %d: %s\n%s" % (cut, which, out[-600:]))
+            for n, (k, v, full) in want.items():
+                got = [l.split(": ", 1)[1] for l in out.splitlines() if l.startswith("cat %s: " % n)]
+                if k == "cat" and n != busy and not (got and got[0].startswith(v) and full.startswith(got[0])):
+                    errs.append("cut %d: %s lost data" % (cut, n))
+            ok, out = fsck(which)
+            if not ok:
+                errs.append("cut %d: not clean after our mount:\n%s" % (cut, out[-600:]))
+        os.unlink(img)
+        os.unlink(img + ".e2")
+        return errs
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(4) as pool:
+        res = list(pool.map(one, range(3, 6000, int(os.environ.get("CUT_STEP", "61")))))
+    hit = [r for r in res if r is not None]
+    errs = [e for r in hit for e in r]
+    if len(hit) < 10:
+        errs.append("only %d cuts happened" % len(hit))
+    return not errs, "%d errors in %d cuts\n" % (len(errs), len(hit)) + "\n".join(errs[:4])
+
+
 def run_journal_crash_e2fsck_replay(tmp):
     """The journal we write must be replayable by e2fsck alone: crash with
     un-checkpointed transactions, then let e2fsck -fy do the replay and
@@ -544,6 +634,7 @@ def main():
                      ("persistence across mounts", run_persistence),
                      ("journal crash + replay (phase 1.5)", run_journal_crash),
                      ("journal replay by e2fsck (phase 1.5)", run_journal_crash_e2fsck_replay),
+                     ("power cut at any write", run_power_cut),
                      ("fallocate preallocation (phase 1.5)", run_fallocate),
                      ("checksum detection (phase 1.5)", run_csum_detect),
                      ("tmpfs on /tmp (phase 3.3)", run_tmpfs)):

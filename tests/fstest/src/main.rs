@@ -24,6 +24,8 @@ use alloc::boxed::Box;
 struct FileDev {
     f: RefCell<File>,
     sectors: u64,
+    /// FSTEST_CUT=n: the power fails right before device write n + 1.
+    cut: std::cell::Cell<Option<u64>>,
 }
 
 struct Shared(Rc<FileDev>);
@@ -43,6 +45,13 @@ impl BlockDev for Shared {
     fn write(&self, lba: u64, buf: &[u8]) -> Result<(), BlkError> {
         if lba + (buf.len() / SECTOR) as u64 > self.0.sectors {
             return Err(BlkError::OutOfRange);
+        }
+        if let Some(n) = self.0.cut.get() {
+            if n == 0 {
+                println!("CUT");
+                std::process::exit(0);
+            }
+            self.0.cut.set(Some(n - 1));
         }
         let mut f = self.0.f.borrow_mut();
         f.seek(SeekFrom::Start(lba * SECTOR as u64)).map_err(|_| BlkError::Io)?;
@@ -98,7 +107,8 @@ fn main() {
     }
     let f = OpenOptions::new().read(true).write(true).open(&args[1]).expect("open image");
     let sectors = f.metadata().unwrap().len() / SECTOR as u64;
-    let dev = Rc::new(FileDev { f: RefCell::new(f), sectors });
+    let cut = std::env::var("FSTEST_CUT").ok().map(|s| s.parse().unwrap());
+    let dev = Rc::new(FileDev { f: RefCell::new(f), sectors, cut: std::cell::Cell::new(cut) });
     let script = std::fs::read_to_string(&args[2]).expect("read script");
     let force_ro = args.get(3).map(|s| s == "ro").unwrap_or(false);
 
@@ -133,6 +143,15 @@ fn main() {
                 "mkdirp" => { vfs.mkdir_p(a, 0o755)?; String::new() }
                 "write" => { vfs.write_file(a, &unescape(rest))?; String::new() }
                 "append" => { vfs.append_file(a, &unescape(rest))?; String::new() }
+                // an append whose commit is left to the next operation
+                "wappend" => {
+                    let fd = vfs.open(a, vfs::O_WRITE | vfs::O_APPEND)?;
+                    let r = vfs.write_behind(fd, &unescape(rest));
+                    vfs.close(fd)?;
+                    r?;
+                    String::new()
+                }
+                "commit" => { vfs.commit_pending()?; String::new() }
                 // gen <path> <seed>:<len>
                 "gen" => {
                     let (s, l) = rest.split_once(':').unwrap();

@@ -2395,6 +2395,7 @@ pub fn run_until_idle() {
                     if table.iter().any(|p| p.state == State::Sleeping) {
                         // Only sleepers left: let the tick wake one up.
                         crate::net::background_pump();
+                        crate::fs::fsys::background_commit();
                         crate::arch::irq::idle_wait();
                     } else if table.iter().any(|p| p.state == State::Waiting) {
                         // Waiters whose children can never die for them
@@ -2424,6 +2425,8 @@ pub fn run_until_idle() {
             }
         }
         usermode::set_kstack_top(0);
+        // The scheduler no longer runs to do it in the background.
+        crate::fs::fsys::commit_now();
     }
     // SAFETY: flags came from cli_save on this stack.
     unsafe { crate::arch::irq::restore(flags) };
@@ -2476,6 +2479,7 @@ pub fn on_tick(from_user: bool) {
             // router advertisements and pings going from here.  Ring 3 was
             // interrupted, so no kernel lock is held.
             crate::net::background_pump();
+            crate::fs::fsys::background_commit();
         } else {
             (*cur).sys_used += 1;
         }

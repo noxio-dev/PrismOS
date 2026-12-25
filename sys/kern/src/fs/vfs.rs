@@ -371,6 +371,16 @@ pub trait FileSystem {
     fn fallocate(&mut self, _ino: u64, _start: u64, _len: u64, _keep_size: bool) -> FsResult<()> {
         Err(FsError::ReadOnly)
     }
+    /// `write` whose commit may wait for `commit_pending` (or for the next
+    /// operation that commits): a crash in between loses it, never the
+    /// consistency of the volume.
+    fn write_behind(&mut self, ino: u64, off: u64, data: &[u8]) -> FsResult<usize> {
+        self.write(ino, off, data)
+    }
+    /// Commit what `write_behind` left pending.
+    fn commit_pending(&mut self) -> FsResult<()> {
+        Ok(())
+    }
     /// Push every pending change to the device.
     fn sync(&mut self) -> FsResult<()> {
         Ok(())
@@ -1312,6 +1322,27 @@ impl Vfs {
     }
 
     pub fn write(&mut self, fd: usize, data: &[u8]) -> FsResult<usize> {
+        self.write_with(fd, data, false)
+    }
+
+    /// `write`, durable only after `commit_pending`, a sync, or the next
+    /// metadata operation on the volume.
+    pub fn write_behind(&mut self, fd: usize, data: &[u8]) -> FsResult<usize> {
+        self.write_with(fd, data, true)
+    }
+
+    /// Commit what `write_behind` left pending on every mount.
+    pub fn commit_pending(&mut self) -> FsResult<()> {
+        let mut res = Ok(());
+        for m in self.mounts.iter_mut() {
+            if let Err(e) = m.fs.commit_pending() {
+                res = Err(e);
+            }
+        }
+        res
+    }
+
+    fn write_with(&mut self, fd: usize, data: &[u8], behind: bool) -> FsResult<usize> {
         let f = self.file(fd)?;
         if f.flags & O_WRITE == 0 {
             return Err(FsError::BadFd);
@@ -1321,7 +1352,8 @@ impl Vfs {
         if append {
             off = self.mounts[mi].fs.stat(ino)?.size;
         }
-        let n = self.mounts[mi].fs.write(ino, off, data)?;
+        let fs = &mut self.mounts[mi].fs;
+        let n = if behind { fs.write_behind(ino, off, data)? } else { fs.write(ino, off, data)? };
         if let Some(Some(f)) = self.files.get_mut(fd) {
             f.off = off + n as u64;
         }
