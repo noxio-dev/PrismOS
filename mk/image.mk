@@ -254,6 +254,21 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 			cp -a $B/xorg-native/sysroot/usr/share/fontconfig $B/root/usr/share/ || exit 1; \
 			ln -sfn ../feh/fonts/yudit.ttf $B/root/usr/share/fonts/yudit.ttf; \
 		fi; \
+		: "from make gtk3, when built: its data, the demos, and DejaVu instead of that font"; \
+		if [ -d $B/gtk3-out/root ]; then \
+			rm -f $B/root/usr/share/fonts/yudit.ttf; \
+			cp -a $B/gtk3-out/root/. $B/root/ || exit 1; \
+			mkdir -p $B/root/usr/share/glib-2.0 $B/root/usr/share/icons $B/root/usr/share/themes $B/root/usr/libexec; \
+			cp -a $B/xorg-native/sysroot/etc/gtk-3.0 $B/root/etc/ || exit 1; \
+			cp -a $B/xorg-native/sysroot/usr/share/glib-2.0/schemas $B/root/usr/share/glib-2.0/ || exit 1; \
+			cp -a $B/xorg-native/sysroot/usr/share/icons/. $B/root/usr/share/icons/ || exit 1; \
+			cp -a $B/xorg-native/sysroot/usr/share/themes/. $B/root/usr/share/themes/ || exit 1; \
+			cp -a $B/xorg-native/sysroot/usr/share/defaults $B/root/usr/share/ || exit 1; \
+			cp $B/xorg-native/sysroot/usr/libexec/at-spi* $B/root/usr/libexec/ || exit 1; \
+			for p in gtk3-demo gtk3-widget-factory gtk3-icon-browser gtk-launch gtk-update-icon-cache; do \
+				cp $B/xorg-native/sysroot/usr/bin/$$p $B/root/usr/bin/ || exit 1; \
+			done; \
+		fi; \
 		for f in $B/openssl-out/sysroot/usr/lib/*.so*; do \
 			[ -e "$$f" ] && cp -a "$$f" $B/root/usr/lib/; \
 		done; \
@@ -321,7 +336,7 @@ $B/root.stamp: $(if $(filter 1,$(WITH_OPENSSH)),$B/openssh.stamp)
 $B/root.stamp: $(if $(filter 1,$(WITH_CURL)),$B/curl.stamp)
 $B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xf86-input-evdev.stamp)
 # GLib and GTK3's dependencies are optional: in the image once they are built
-$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$(wildcard $B/glib.stamp $B/gtk-deps.stamp))
+$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$(wildcard $B/glib.stamp $B/gtk-deps.stamp $B/gtk3.stamp))
 # ... and only an explicit WITH_OPENSSH=... on the command line re-runs the
 # root when the value changes: a plain `make run` keeps the root it booted
 # last time instead of silently dropping (or adding) ssh.

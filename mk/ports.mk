@@ -365,6 +365,22 @@ $B/gtk-deps.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xfont.stamp $B/x
 	sh usr/ports/gtk-deps/build.sh
 	@touch $@
 
+# ---- GTK3 ---------------------------------------------------------------------
+# usr/ports/gtk3 cross-builds the X libraries GTK3 still missed, libepoxy,
+# gdk-pixbuf, at-spi2-core and GTK 3.24, and fetches the DejaVu fonts.  Like
+# gtk-deps it is optional: in the image once it is built.
+#
+#   make gtk3         every stage, and gtktest
+
+GTK3_PORT_FILES := $(shell find usr/ports/gtk3 -type f | sort) \
+	usr/ports/xserver/prism-dyncc usr/ports/mesa/prism-cc
+
+gtk3: $B/gtk3.stamp
+$B/gtk3.stamp: $B/gtk-deps.stamp $B/libpng.stamp $B/libjpeg.stamp $B/libxcursor.stamp $B/xcalc.stamp $B/xdpyinfo.stamp $(GTK3_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/gtk3/build.sh
+	@touch $@
+
 # ---- Xorg, step 2: libxcvt, libxkbfile ---------------------------------------
 # usr/ports/xkbcvtfile cross-builds libxcvt (meson) and libxkbfile
 # (autotools, --host=x86_64-prismos) against xorgproto and the mlibc
