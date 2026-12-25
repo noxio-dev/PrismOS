@@ -1,0 +1,16 @@
+# /usr/bin/ip -- show addresses, links, routes and neighbours, IPv4 and IPv6.
+[package]
+name = "ip"
+version = "0.1.0"
+description = "show addresses, routes and neighbours (IPv4 and IPv6)"
+
+[build]
+sources = ["src/main.c"]
+
+[install]
+path = "/usr/bin/ip"
+
+[verify]
+# 1 write, 13 read, 14 open, 15 close, 29 ioctl, 90 socket.
+syscalls = [1, 13, 14, 15, 29, 90]
+symbols = ["printf", "fopen", "ioctl", "socket", "inet_ntop"]

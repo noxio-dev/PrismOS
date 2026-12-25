@@ -14,6 +14,8 @@ extern crate alloc;
 
 #[path = "../sys/kern/src/net/net_core.rs"]
 mod net_core;
+#[path = "../sys/kern/src/net/ip6_core.rs"]
+mod ip6_core;
 #[path = "../sys/kern/src/net/tcp_core.rs"]
 mod tcp_core;
 #[path = "../sys/kern/src/net/dhcp_core.rs"]
@@ -347,7 +349,7 @@ fn transfer(w: &mut Wire, from_a: bool, src: usize, dst: usize, data: &[u8]) -> 
 
 #[test]
 fn tcp_segment_round_trips_and_checks_its_checksum() {
-    let mut s = Seg { sport: 1234, dport: 80, seq: 7, ack: 9, flags: 0x12, wnd: 1000, mss: Some(1460), data: b"abc".to_vec() };
+    let mut s = Seg { sport: 1234, dport: 80, seq: 7, ack: 9, flags: 0x12, wnd: 1000, mss: Some(1460), wscale: Some(7), data: b"abc".to_vec() };
     s.flags = 0x18;
     let b = s.encode(A_IP, B_IP);
     assert_eq!(Seg::decode(A_IP, B_IP, &b), Some(s));
@@ -514,6 +516,338 @@ fn tcp_listener_backlog_is_bounded_and_close_resets_the_queue() {
     assert_eq!(n, 2, "backlog 2: the others were not queued");
     let other = w.b.new_sock();
     assert_eq!(w.b.bind(other, 80), Err(tcp_core::EADDRINUSE));
+}
+
+#[test]
+fn tcp_reorders_and_recovers_fast() {
+    // One segment in a flight is lost: the rest is kept, and the hole is
+    // filled by a fast retransmit, well before the 1 s timeout.
+    let mut w = Wire::new();
+    let (c, s, _l) = connected(&mut w);
+    let data = pattern(12_000, 3);
+    w.a.write(c, &data).unwrap();
+    let mut out = w.a.poll(w.now);
+    assert!(out.len() >= 8);
+    out.remove(1);
+    out.swap(3, 5);
+    let mut acks = Vec::new();
+    for o in out {
+        acks.extend(w.b.input(w.now, o.src, o.dst, &o.bytes));
+    }
+    let mut again = Vec::new();
+    for o in acks {
+        again.extend(w.a.input(w.now, o.src, o.dst, &o.bytes));
+    }
+    assert!(!again.is_empty(), "retransmitted without waiting");
+    for o in again {
+        w.b.input(w.now, o.src, o.dst, &o.bytes);
+    }
+    w.run(30);
+    let mut got = Vec::new();
+    while let Read::Data(d) = w.b.read(s, 4096) {
+        got.extend(d);
+    }
+    assert_eq!(got, data);
+}
+
+#[test]
+fn tcp_window_scaling_is_negotiated() {
+    // With a reader that never reads, more than 64 KiB still arrive.
+    let mut w = Wire::new();
+    let (c, s, _l) = connected(&mut w);
+    let data = pattern(150_000, 1);
+    let mut sent = 0;
+    for _ in 0..200 {
+        sent += w.a.write(c, &data[sent..]).unwrap();
+        w.run(20);
+    }
+    assert_eq!(w.b.info(s).unwrap().unread, data.len());
+}
+
+#[test]
+fn tcp_zero_window_does_not_kill_the_connection() {
+    let mut w = Wire::new();
+    let (c, s, _l) = connected(&mut w);
+    let data = pattern(tcp_core::RCV_CAP + 50_000, 5);
+    let mut sent = 0;
+    for _ in 0..100 {
+        sent += w.a.write(c, &data[sent..]).unwrap();
+        w.run(20);
+    }
+    w.run(300_000); // five minutes without reading
+    assert_eq!(w.a.info(c).unwrap().err, None);
+    let mut got = Vec::new();
+    for _ in 0..2000 {
+        w.run(20);
+        while let Read::Data(d) = w.b.read(s, 8192) {
+            got.extend(d);
+        }
+    }
+    assert_eq!(got, data);
+}
+
+#[test]
+fn tcp_path_mtu_and_unreachable() {
+    let mut w = Wire::new();
+    let (c, _s, _l) = connected(&mut w);
+    w.a.write(c, &pattern(3000, 0)).unwrap();
+    let o = w.a.poll(w.now);
+    let seg = Seg::decode(o[0].src, o[0].dst, &o[0].bytes).unwrap();
+    assert_eq!(seg.data.len(), 1460);
+    let mut e = Icmp { dst: Ip::V4(B_IP), proto: PROTO_TCP, sport: seg.sport, dport: 80, seq: seg.seq, mtu: Some(1280), refused: false };
+    e.seq = seg.seq.wrapping_sub(99);
+    w.a.icmp(&e); // a guess: ignored
+    assert!(w.a.poll(w.now).is_empty());
+    e.seq = seg.seq;
+    w.a.icmp(&e);
+    let o = w.a.poll(w.now);
+    assert_eq!(Seg::decode(o[0].src, o[0].dst, &o[0].bytes).unwrap().data.len(), 1240);
+    // a connect whose destination is unreachable fails at once
+    let c = w.a.new_sock();
+    let o = w.a.connect(c, w.now, A_IP, B_IP, 81).unwrap();
+    let seg = Seg::decode(o[0].src, o[0].dst, &o[0].bytes).unwrap();
+    w.a.icmp(&Icmp { dst: Ip::V4(B_IP), proto: PROTO_TCP, sport: seg.sport, dport: 81, seq: seg.seq, mtu: None, refused: false });
+    assert_eq!(w.a.info(c).unwrap().err, Some(tcp_core::EHOSTUNREACH));
+}
+
+#[test]
+fn tcp_families_share_a_port_only_when_they_may() {
+    use tcp_core::Family;
+    let mut t = Tcp::new();
+    let v4 = t.new_sock();
+    let v6 = t.new_sock_in(Family::V6Only);
+    let dual = t.new_sock_in(Family::Dual);
+    t.bind(v4, 80).unwrap();
+    t.bind(v6, 80).unwrap();
+    assert_eq!(t.bind(dual, 80), Err(tcp_core::EADDRINUSE));
+    let (x, y) = (t.new_sock(), t.new_sock());
+    t.bind_addr(x, Some(Ip::V4([127, 0, 0, 1])), 90).unwrap();
+    t.bind_addr(y, Some(Ip::V4(A_IP)), 90).unwrap();
+    // the listener on 127.0.0.1 does not answer for another address
+    t.listen(x, 1).unwrap();
+    let syn = Seg { sport: 5, dport: 90, seq: 1, ack: 0, flags: tcp_core::SYN, wnd: 100, mss: None, wscale: None, data: vec![] };
+    let r = t.input(0, B_IP, A_IP, &syn.encode(B_IP, A_IP));
+    assert_eq!(Seg::decode(r[0].src, r[0].dst, &r[0].bytes).unwrap().flags & tcp_core::RST, tcp_core::RST);
+}
+
+#[test]
+fn tcp_works_over_ipv6() {
+    let (a, b) = ([1u8; 16], [2u8; 16]);
+    let mut w = Wire::new();
+    let l = w.b.new_sock_in(tcp_core::Family::Dual);
+    w.b.bind(l, 443).unwrap();
+    w.b.listen(l, 4).unwrap();
+    let c = w.a.new_sock_in(tcp_core::Family::Dual);
+    let syn = w.a.connect(c, w.now, a, b, 443).unwrap();
+    assert_eq!(Seg::decode(a, b, &syn[0].bytes).unwrap().mss, Some(1440));
+    for o in w.b.input(w.now, a, b, &syn[0].bytes) {
+        for o in w.a.input(w.now, o.src, o.dst, &o.bytes) {
+            w.b.input(w.now, o.src, o.dst, &o.bytes);
+        }
+    }
+    let s = w.b.accept(l).unwrap().unwrap();
+    w.drop_every = 7;
+    let data = pattern(100_000, 2);
+    assert_eq!(transfer(&mut w, false, s, c, &data), data);
+}
+
+#[test]
+fn icmp_unreachable_is_reported() {
+    let mut s = stack_with_gw();
+    let sent = s.send_udp([8, 8, 8, 8], 1234, 53, b"question").unwrap();
+    let quoted = &parse_eth(&sent).unwrap().3[..28];
+    let mut m = vec![ICMP_UNREACH, 3, 0, 0, 0, 0, 0, 0];
+    m.extend_from_slice(quoted);
+    let c = checksum(&m);
+    m[2..4].copy_from_slice(&c.to_be_bytes());
+    let f = build_eth(ME_MAC, GW_MAC, ETHERTYPE_IPV4, &build_ipv4(PROTO_ICMP, GW_IP, ME_IP, 1, &m));
+    let Some(Event::Error(e)) = s.input(&f).event else { panic!("no event") };
+    assert_eq!((e.dst, e.proto, e.sport, e.dport, e.refused, e.mtu), (Ip::V4([8, 8, 8, 8]), PROTO_UDP, 1234, 53, true, None));
+}
+
+// --------------------------------------------------------------------- IPv6
+
+mod ip6_tests {
+    use super::ip6_core::*;
+    use super::net_core::*;
+    use super::{GW_MAC, ME_MAC};
+
+    const LL: Ip6 = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x50, 0x54, 0, 0xff, 0xfe, 0x12, 0x34, 0x56];
+    const RT: Ip6 = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
+    const PFX: Ip6 = [0x20, 1, 0x0d, 0xb8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+    const FAR: Ip6 = [0x20, 1, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88, 0x88];
+
+    fn frame(hops: u8, src: Ip6, dst: Ip6, m: &[u8]) -> Vec<u8> {
+        let mac = if is_multicast(&dst) { multicast_mac(&dst) } else { ME_MAC };
+        build_eth(mac, GW_MAC, ETHERTYPE_IPV6, &build_ipv6(PROTO_ICMP6, hops, &src, &dst, m))
+    }
+
+    /// An advertisement: router lifetime, prefix lifetimes (s), a DNS server.
+    fn ra(life: u16, valid: u32, pref: u32) -> Vec<u8> {
+        let mut b = vec![64, 0];
+        b.extend_from_slice(&life.to_be_bytes());
+        b.extend_from_slice(&[0; 8]);
+        b.extend_from_slice(&[1, 1]);
+        b.extend_from_slice(&GW_MAC);
+        b.extend_from_slice(&[3, 4, 64, 0xC0]);
+        b.extend_from_slice(&valid.to_be_bytes());
+        b.extend_from_slice(&pref.to_be_bytes());
+        b.extend_from_slice(&[0; 4]);
+        b.extend_from_slice(&PFX);
+        b.extend_from_slice(&[25, 3, 0, 0, 0, 0, 0x0e, 0x10]);
+        b.extend_from_slice(&FAR);
+        frame(255, RT, ALL_NODES, &build_icmp6(ICMP6_RA, &RT, &ALL_NODES, &b))
+    }
+
+    /// A configured stack, at time 5000.
+    fn up() -> (Stack6, Ip6) {
+        let mut s = Stack6::new(ME_MAC, 0);
+        s.poll(0);
+        s.poll(1000);
+        s.input(1100, &ra(1800, 86400, 3600));
+        s.poll(1100);
+        s.poll(2100);
+        (s, eui64(&PFX, &ME_MAC))
+    }
+
+    fn icmp_types(frames: &[Vec<u8>]) -> Vec<u8> {
+        frames.iter().map(|f| parse_ipv6(parse_eth(f).unwrap().3).unwrap().payload[0]).collect()
+    }
+
+    #[test]
+    fn autoconfigures_from_an_advertisement() {
+        let mut s = Stack6::new(ME_MAC, 0);
+        assert_eq!(s.addrs[0].ip, LL);
+        assert_eq!(icmp_types(&s.poll(0)), [143, ICMP6_NS, ICMP6_RS]);
+        assert!(!s.has(&LL) && s.configuring());
+        s.poll(1000);
+        assert!(s.has(&LL), "verified after a second of silence");
+        let (s, me) = up();
+        assert!(s.has(&me) && !s.configuring());
+        assert_eq!(s.router(), Some(RT));
+        assert_eq!(s.dns().collect::<Vec<_>>(), [FAR]);
+        assert_eq!(s.src_for(&FAR, 5000), Some(me));
+        assert_eq!(s.src_for(&RT, 5000), Some(LL));
+        assert_eq!(s.next_hop(&FAR), Some(RT));
+        assert_eq!(s.next_hop(&eui64(&PFX, &GW_MAC)), Some(eui64(&PFX, &GW_MAC)));
+    }
+
+    #[test]
+    fn a_duplicate_address_is_dropped() {
+        let mut s = Stack6::new(ME_MAC, 0);
+        s.poll(0);
+        let mut b = vec![0x20, 0, 0, 0];
+        b.extend_from_slice(&LL);
+        b.extend_from_slice(&[2, 1]);
+        b.extend_from_slice(&GW_MAC);
+        s.input(500, &frame(255, LL, ALL_NODES, &build_icmp6(ICMP6_NA, &LL, &ALL_NODES, &b)));
+        s.poll(2000);
+        assert!(!s.has(&LL));
+    }
+
+    #[test]
+    fn an_advertisement_must_come_from_the_link() {
+        let mut s = Stack6::new(ME_MAC, 0);
+        s.poll(0);
+        let mut f = ra(1800, 86400, 3600);
+        f[14 + 7] = 254; // the hop limit is not covered by the checksum
+        s.input(10, &f);
+        assert_eq!(s.router(), None);
+        let mut f = ra(1800, 86400, 3600);
+        let n = f.len();
+        f[n - 1] ^= 1;
+        s.input(10, &f);
+        assert_eq!(s.router(), None, "bad checksum");
+    }
+
+    #[test]
+    fn lifetimes_expire_and_cannot_be_cut_short() {
+        let (mut s, me) = up();
+        s.input(5000, &ra(0, 0, 0)); // the router withdraws; the address keeps two hours
+        s.poll(5000);
+        assert_eq!(s.router(), None);
+        assert!(s.has(&me));
+        s.poll(5000 + 7_199_000);
+        assert!(s.has(&me));
+        s.poll(5000 + 7_200_000);
+        assert!(!s.has(&me));
+    }
+
+    #[test]
+    fn answers_solicitations_and_echo() {
+        let (mut s, me) = up();
+        let mut b = vec![0; 4];
+        b.extend_from_slice(&me);
+        b.extend_from_slice(&[1, 1]);
+        b.extend_from_slice(&GW_MAC);
+        let g = solicited_node(&me);
+        let out = s.input(5000, &frame(255, RT, g, &build_icmp6(ICMP6_NS, &RT, &g, &b)));
+        let ip = parse_ipv6(parse_eth(&out.frames[0]).unwrap().3).unwrap();
+        assert_eq!((ip.payload[0], ip.payload[4], ip.dst, ip.hops), (ICMP6_NA, 0x60, RT, 255));
+        assert_eq!(ip.payload[8..24], me);
+        let out = s.input(5000, &frame(60, FAR, me, &build_echo6(ICMP6_ECHO_REQUEST, &FAR, &me, 7, 1, b"hi")));
+        let ip = parse_ipv6(parse_eth(&out.frames[0]).unwrap().3).unwrap();
+        assert_eq!((ip.payload[0], ip.src, ip.dst, &ip.payload[8..]), (ICMP6_ECHO_REPLY, me, FAR, &b"hi"[..]));
+        assert_eq!(pseudo_checksum(Ip::V6(me), Ip::V6(FAR), PROTO_ICMP6, ip.payload), 0);
+    }
+
+    #[test]
+    fn resolves_neighbours_and_forgets_silent_ones() {
+        let (mut s, me) = up();
+        let peer = eui64(&PFX, &GW_MAC);
+        let Err(SendError::NeedArp(ns)) = s.send_ip(5000, PROTO_UDP, &me, &peer, b"x") else { panic!() };
+        let ip = parse_ipv6(parse_eth(&ns).unwrap().3).unwrap();
+        assert_eq!((ip.payload[0], ip.dst), (ICMP6_NS, solicited_node(&peer)));
+        let mut b = vec![0x60, 0, 0, 0];
+        b.extend_from_slice(&peer);
+        b.extend_from_slice(&[2, 1]);
+        b.extend_from_slice(&GW_MAC);
+        s.input(5010, &frame(255, peer, me, &build_icmp6(ICMP6_NA, &peer, &me, &b)));
+        assert_eq!(s.send_ip(5020, PROTO_UDP, &me, &peer, b"x").unwrap().len(), 1);
+        // silent for 30 s: each packet carries a probe along, then it is dropped
+        for i in 0..3 {
+            assert_eq!(s.send_ip(40_000 + i * 1000, PROTO_UDP, &me, &peer, b"x").unwrap().len(), 2);
+        }
+        s.send_ip(43_000, PROTO_UDP, &me, &peer, b"x").unwrap();
+        assert!(!s.resolved(&peer));
+    }
+
+    #[test]
+    fn no_route_without_a_router_and_errors_are_quoted() {
+        let mut s = Stack6::new(ME_MAC, 0);
+        assert_eq!(s.send_ip(0, PROTO_UDP, &LL, &FAR, b"x"), Err(SendError::NoRoute));
+        let (mut s, me) = up();
+        let f = s.send_ip(5000, PROTO_TCP, &me, &FAR, &[0, 80, 1, 187, 1, 2, 3, 4, 0, 0]).unwrap();
+        let mut b = 1300u32.to_be_bytes().to_vec();
+        b.extend_from_slice(&parse_eth(&f[0]).unwrap().3[..50]);
+        let out = s.input(5001, &frame(60, RT, me, &build_icmp6(2, &RT, &me, &b)));
+        let Some(Event6::Error(e)) = out.event else { panic!() };
+        assert_eq!((e.dst, e.sport, e.dport, e.seq, e.mtu), (Ip::V6(FAR), 80, 443, 0x01020304, Some(1300)));
+    }
+
+    #[test]
+    fn malformed_packets_are_ignored() {
+        let (mut s, me) = up();
+        // every truncation and every corrupted byte of some valid frames
+        let frames = [ra(1800, 86400, 3600), frame(255, RT, me, &build_echo6(ICMP6_ECHO_REQUEST, &RT, &me, 1, 1, &[7; 40]))];
+        for f in &frames {
+            for n in 0..f.len() {
+                s.input(5000, &f[..n]);
+                for v in [0u8, 1, 0x7f, 0xff] {
+                    let mut g = f.clone();
+                    g[n] = v;
+                    s.input(5000, &g);
+                }
+            }
+        }
+        // chains of extension headers
+        for next in [0u8, 43, 44, 60] {
+            for l in 0..20 {
+                let p = vec![next; l];
+                parse_ipv6(&build_ipv6(next, 64, &RT, &me, &p));
+            }
+        }
+    }
 }
 
 // --------------------------------------------------------------------- DHCP

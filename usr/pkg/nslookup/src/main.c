@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (c) 2026 noxio-dev
  *
- * nslookup -- look up an IPv4 address with a DNS query over UDP.
+ * nslookup -- look up the IPv4 and IPv6 addresses of a name with a DNS query over UDP.
  *
  *   nslookup <name> [server]
  *
  * It does not go through the libc resolver: it builds the query itself
- * (type A, recursion desired) and reads the first nameserver of
+ * (types A and AAAA, recursion desired) and reads the first nameserver of
  * /etc/resolv.conf unless one is given, so it tests the UDP path on its own
  * and tells a DNS problem from a libc one.
  */
@@ -40,7 +40,7 @@ static int default_server(char *out, size_t n)
 }
 
 /* Build the query; returns its length, or -1 when the name does not fit. */
-static int build_query(unsigned char *q, size_t cap, const char *name, unsigned short id)
+static int build_query(unsigned char *q, size_t cap, const char *name, unsigned short id, int type)
 {
     size_t o = 12;
     const char *p = name;
@@ -63,7 +63,7 @@ static int build_query(unsigned char *q, size_t cap, const char *name, unsigned 
             p++;
     }
     q[o++] = 0;
-    q[o++] = 0; q[o++] = 1;                        /* QTYPE A */
+    q[o++] = 0; q[o++] = (unsigned char)type;      /* QTYPE */
     q[o++] = 0; q[o++] = 1;                        /* QCLASS IN */
     return (int)o;
 }
@@ -81,14 +81,82 @@ static int skip_name(const unsigned char *m, int len, int o)
     return -1;
 }
 
+/* Ask for one record type and print what comes back: the number of
+ * addresses, or -1 when there is no usable answer (already reported). */
+static int lookup(int s, const char *name, int qtype)
+{
+    unsigned char q[512], r[1500];
+    unsigned short id = (unsigned short)((getpid() + qtype) * 2654435761u >> 8);
+    int ql = build_query(q, sizeof q, name, id, qtype), n = -1;
+    int rcode, qd, an, o = 12, found = 0;
+
+    if (ql < 0) {
+        fprintf(stderr, "nslookup: bad name '%s'\n", name);
+        return -1;
+    }
+    for (int attempt = 0; attempt < 3 && n < 0; attempt++) {
+        if (send(s, q, ql, 0) < 0) {
+            fprintf(stderr, "nslookup: send: %s\n", strerror(errno));
+            return -1;
+        }
+        n = (int)recv(s, r, sizeof r, 0);
+        if (n >= 12 && (unsigned)((r[0] << 8) | r[1]) != id)
+            n = -1;                                /* somebody else's answer */
+    }
+    if (n < 12) {
+        fprintf(stderr, ";; connection timed out; no servers could be reached\n");
+        return -1;
+    }
+    rcode = r[3] & 0x0F;
+    qd = (r[4] << 8) | r[5];
+    an = (r[6] << 8) | r[7];
+    if (rcode == 3) {
+        printf("** server can't find %s: NXDOMAIN\n", name);
+        return -1;
+    }
+    if (rcode != 0) {
+        printf("** server answered with error code %d\n", rcode);
+        return -1;
+    }
+    for (int i = 0; i < qd; i++) {
+        o = skip_name(r, n, o);
+        if (o < 0 || o + 4 > n)
+            goto bad;
+        o += 4;
+    }
+    for (int i = 0; i < an; i++) {
+        int type, rdlen;
+        o = skip_name(r, n, o);
+        if (o < 0 || o + 10 > n)
+            goto bad;
+        type = (r[o] << 8) | r[o + 1];
+        rdlen = (r[o + 8] << 8) | r[o + 9];
+        o += 10;
+        if (o + rdlen > n)
+            goto bad;
+        if (type == qtype && rdlen == (type == 1 ? 4 : 16)) {
+            char a[INET6_ADDRSTRLEN];
+            inet_ntop(type == 1 ? AF_INET : AF_INET6, r + o, a, sizeof a);
+            printf("Name:    %s\nAddress: %s\n", name, a);
+            found++;
+        }
+        o += rdlen;
+    }
+    return found;
+bad:
+    fprintf(stderr, "nslookup: malformed answer\n");
+    return -1;
+}
+
 int main(int argc, char **argv)
 {
     char server[64];
-    unsigned char q[512], r[1500];
-    struct sockaddr_in sa;
+    struct sockaddr_storage ss;
+    struct sockaddr_in *sa = (struct sockaddr_in *)&ss;
+    struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)&ss;
     struct timeval tv = { 3, 0 };
-    unsigned short id = (unsigned short)(getpid() * 2654435761u >> 8);
-    int s, ql, n = -1;
+    socklen_t len = sizeof *sa;
+    int s, a, aaaa;
 
     if (argc < 2 || argc > 3) {
         fprintf(stderr, "usage: nslookup <name> [server]\n");
@@ -98,84 +166,37 @@ int main(int argc, char **argv)
         snprintf(server, sizeof server, "%s", argv[2]);
     else
         default_server(server, sizeof server);
-    memset(&sa, 0, sizeof sa);
-    sa.sin_family = AF_INET;
-    sa.sin_port = htons(53);
-    if (inet_pton(AF_INET, server, &sa.sin_addr) != 1) {
+    memset(&ss, 0, sizeof ss);
+    if (inet_pton(AF_INET, server, &sa->sin_addr) == 1) {
+        sa->sin_family = AF_INET;
+        sa->sin_port = htons(53);
+    } else if (inet_pton(AF_INET6, server, &sa6->sin6_addr) == 1) {
+        sa6->sin6_family = AF_INET6;
+        sa6->sin6_port = htons(53);
+        len = sizeof *sa6;
+    } else {
         fprintf(stderr, "nslookup: bad server address '%s'\n", server);
         return 2;
     }
-    ql = build_query(q, sizeof q, argv[1], id);
-    if (ql < 0) {
-        fprintf(stderr, "nslookup: bad name '%s'\n", argv[1]);
-        return 2;
-    }
-    s = socket(AF_INET, SOCK_DGRAM, 0);
+    s = socket(ss.ss_family, SOCK_DGRAM, 0);
     if (s < 0) {
         perror("nslookup: socket");
         return 2;
     }
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    for (int attempt = 0; attempt < 3 && n < 0; attempt++) {
-        if (sendto(s, q, ql, 0, (struct sockaddr *)&sa, sizeof sa) < 0) {
-            fprintf(stderr, "nslookup: sendto: %s\n", strerror(errno));
-            close(s);
-            return 2;
-        }
-        n = (int)recvfrom(s, r, sizeof r, 0, NULL, NULL);
-        if (n >= 12 && (unsigned)((r[0] << 8) | r[1]) != id)
-            n = -1;                                /* somebody else's answer */
-    }
-    close(s);
-    if (n < 12) {
-        fprintf(stderr, ";; connection timed out; no servers could be reached\n");
-        return 1;
+    if (connect(s, (struct sockaddr *)&ss, len) < 0) {
+        fprintf(stderr, "nslookup: %s: %s\n", server, strerror(errno));
+        return 2;
     }
     printf("Server:  %s\nAddress: %s#53\n\n", server, server);
-    {
-        int rcode = r[3] & 0x0F, qd = (r[4] << 8) | r[5], an = (r[6] << 8) | r[7], o = 12, found = 0;
-
-        if (rcode == 3) {
-            printf("** server can't find %s: NXDOMAIN\n", argv[1]);
-            return 1;
-        }
-        if (rcode != 0) {
-            printf("** server answered with error code %d\n", rcode);
-            return 1;
-        }
-        for (int i = 0; i < qd; i++) {
-            o = skip_name(r, n, o);
-            if (o < 0 || o + 4 > n)
-                goto bad;
-            o += 4;
-        }
-        for (int i = 0; i < an; i++) {
-            int type, rdlen;
-            o = skip_name(r, n, o);
-            if (o < 0 || o + 10 > n)
-                goto bad;
-            type = (r[o] << 8) | r[o + 1];
-            rdlen = (r[o + 8] << 8) | r[o + 9];
-            o += 10;
-            if (o + rdlen > n)
-                goto bad;
-            if (type == 1 && rdlen == 4) {
-                char a[32];
-                inet_ntop(AF_INET, r + o, a, sizeof a);
-                if (!found)
-                    printf("Name:    %s\n", argv[1]);
-                printf("Address: %s\n", a);
-                found++;
-            }
-            o += rdlen;
-        }
-        if (!found) {
-            printf("** no A record for %s\n", argv[1]);
-            return 1;
-        }
+    a = lookup(s, argv[1], 1);
+    aaaa = a < 0 ? -1 : lookup(s, argv[1], 28);
+    close(s);
+    if (a < 0)
+        return 1;
+    if (a == 0 && aaaa <= 0) {
+        printf("** no address for %s\n", argv[1]);
+        return 1;
     }
     return 0;
-bad:
-    fprintf(stderr, "nslookup: malformed answer\n");
-    return 1;
 }

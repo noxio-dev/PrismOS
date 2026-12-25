@@ -230,6 +230,9 @@ fn cmd_ifconfig(_args: &mut Args) {
     crate::kprintln!("net0     : mac {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     crate::kprintln!("           inet {}.{}.{}.{} netmask {}.{}.{}.{} gateway {}.{}.{}.{}",
         ip[0], ip[1], ip[2], ip[3], mask[0], mask[1], mask[2], mask[3], gw[0], gw[1], gw[2], gw[3]);
+    for (ip, plen, tentative, _) in crate::net::addrs6() {
+        crate::kprintln!("           inet6 {}/{}{}", crate::net::fmt6(&ip), plen, if tentative { " tentative" } else { "" });
+    }
     if let Some((tx, rx, drop)) = crate::hw::virtio_net::stats() {
         crate::kprintln!("           tx {} rx {} dropped {}", tx, rx, drop);
     }

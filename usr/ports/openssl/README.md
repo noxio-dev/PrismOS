@@ -2,10 +2,9 @@
 
 Cross-builds **OpenSSL 3.5.10 (LTS)** for x86_64-prismos as static archives
 (`libcrypto.a`, `libssl.a`) into `build/openssl-out/sysroot/usr/{include,lib}`.
-Nothing of it ships in the image: its consumer is `usr/ports/openssh`, which
-welds `libcrypto.a` into each of its static PIEs. It is also the TLS library
-`usr/ports/curl` was waiting for (the kernel has TCP, the port plan says "no
-TLS library").
+Nothing of it ships in the image: its consumers are `usr/ports/openssh`, which
+welds `libcrypto.a` into each of its static PIEs, and `usr/ports/curl`, which
+adds `libssl.a` for HTTPS.
 
     make openssl            # fetch, build, stage, verify
     sh usr/ports/openssl/build.sh stage verify

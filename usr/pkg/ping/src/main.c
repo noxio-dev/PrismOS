@@ -1,15 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (c) 2026 noxio-dev
  *
- * ping -- ICMP echo.
+ * ping -- ICMP echo, IPv4 and IPv6.
  *
- *   ping [-c count] [-i interval] [-W timeout] [-s size] [-q] <host>
+ *   ping [-4 | -6] [-c count] [-i interval] [-W timeout] [-s size] [-q] <host>
  *
  * Uses an unprivileged "ping socket": socket(AF_INET, SOCK_DGRAM,
- * IPPROTO_ICMP), as on Linux.  The kernel sends the ICMP message we hand it
+ * IPPROTO_ICMP) or its AF_INET6 / IPPROTO_ICMPV6 twin, as on Linux.  The kernel sends the ICMP message we hand it
  * (the checksum is its job) and returns the echo replies that carry our
- * identifier, without the IP header.  <host> is a dotted quad, or a name
- * the libc resolver can look up (/etc/hosts, then DNS).
+ * identifier, without the IP header.  <host> is an address, or a name the * libc resolver can look up (/etc/hosts, then DNS).
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -26,6 +25,11 @@
 
 #define ICMP_ECHO_REQUEST 8
 #define ICMP_ECHO_REPLY   0
+#define ICMP6_ECHO_REQUEST 128
+#define ICMP6_ECHO_REPLY   129
+#ifndef IPPROTO_ICMPV6
+#define IPPROTO_ICMPV6 58
+#endif
 
 static long long now_us(void)
 {
@@ -34,20 +38,19 @@ static long long now_us(void)
     return (long long)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
 }
 
-static int resolve(const char *host, struct sockaddr_in *out)
+static int resolve(const char *host, int family, struct sockaddr_storage *out, socklen_t *len)
 {
     struct addrinfo hints, *res = NULL;
+    int e;
 
-    memset(out, 0, sizeof *out);
-    out->sin_family = AF_INET;
-    if (inet_pton(AF_INET, host, &out->sin_addr) == 1)
-        return 0;
     memset(&hints, 0, sizeof hints);
-    hints.ai_family = AF_INET;
+    hints.ai_family = family;
     hints.ai_socktype = SOCK_DGRAM;
-    if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res)
-        return -1;
-    out->sin_addr = ((struct sockaddr_in *)res->ai_addr)->sin_addr;
+    e = getaddrinfo(host, NULL, &hints, &res);
+    if (e)
+        return e;
+    memcpy(out, res->ai_addr, res->ai_addrlen);
+    *len = res->ai_addrlen;
     freeaddrinfo(res);
     return 0;
 }
@@ -67,8 +70,10 @@ int main(int argc, char **argv)
     int count = 4, size = 56, quiet = 0;
     long interval_ms = 1000, wait_ms = 2000;
     const char *host = NULL;
-    struct sockaddr_in dst;
-    char ip[32];
+    struct sockaddr_storage dst;
+    socklen_t dst_len = 0;
+    int family = AF_UNSPEC, v6;
+    char ip[INET6_ADDRSTRLEN];
     unsigned char out[8 + 1500], in[1500];
     unsigned short ident = (unsigned short)(getpid() & 0xFFFF);
     int s, sent = 0, got = 0;
@@ -85,6 +90,10 @@ int main(int argc, char **argv)
             size = atoi(argv[++i]);
         else if (strcmp(argv[i], "-q") == 0)
             quiet = 1;
+        else if (strcmp(argv[i], "-4") == 0)
+            family = AF_INET;
+        else if (strcmp(argv[i], "-6") == 0)
+            family = AF_INET6;
         else if (argv[i][0] != '-')
             host = argv[i];
         else {
@@ -93,28 +102,35 @@ int main(int argc, char **argv)
         }
     }
     if (!host || count < 1 || size < 0 || size > 1400) {
-        fprintf(stderr, "usage: ping [-c count] [-i interval] [-W timeout] [-s size] [-q] <host>\n");
+        fprintf(stderr, "usage: ping [-4 | -6] [-c count] [-i interval] [-W timeout] [-s size] [-q] <host>\n");
         return 2;
     }
-    if (resolve(host, &dst) < 0) {
-        fprintf(stderr, "ping: %s: name or service not known\n", host);
-        return 2;
+    {
+        int e = resolve(host, family, &dst, &dst_len);
+        if (e) {
+            fprintf(stderr, "ping: %s: %s\n", host, gai_strerror(e));
+            return 2;
+        }
     }
-    inet_ntop(AF_INET, &dst.sin_addr, ip, sizeof ip);
+    v6 = dst.ss_family == AF_INET6;
+    if (v6)
+        inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&dst)->sin6_addr, ip, sizeof ip);
+    else
+        inet_ntop(AF_INET, &((struct sockaddr_in *)&dst)->sin_addr, ip, sizeof ip);
 
-    s = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
+    s = socket(dst.ss_family, SOCK_DGRAM, v6 ? IPPROTO_ICMPV6 : IPPROTO_ICMP);
     if (s < 0) {
         perror("ping: socket");
         return 2;
     }
-    printf("PING %s (%s) %d(%d) bytes of data.\n", host, ip, size, size + 28);
+    printf("PING %s (%s) %d(%d) bytes of data.\n", host, ip, size, size + (v6 ? 48 : 28));
 
     for (int seq = 1; seq <= count; seq++) {
         long long t0, deadline;
         int replied = 0;
 
         memset(out, 0, 8);
-        out[0] = ICMP_ECHO_REQUEST;
+        out[0] = v6 ? ICMP6_ECHO_REQUEST : ICMP_ECHO_REQUEST;
         out[4] = (unsigned char)(ident >> 8);
         out[5] = (unsigned char)ident;
         out[6] = (unsigned char)(seq >> 8);
@@ -122,13 +138,13 @@ int main(int argc, char **argv)
         for (int i = 0; i < size; i++)
             out[8 + i] = (unsigned char)('a' + i % 23);
         t0 = now_us();
-        if (sendto(s, out, 8 + size, 0, (struct sockaddr *)&dst, sizeof dst) < 0) {
+        if (sendto(s, out, 8 + size, 0, (struct sockaddr *)&dst, dst_len) < 0) {
             fprintf(stderr, "ping: sendto: %s\n", strerror(errno));
         } else {
             sent++;
             deadline = t0 + wait_ms * 1000LL;
             while (!replied) {
-                struct sockaddr_in from;
+                struct sockaddr_storage from;
                 socklen_t fl = sizeof from;
                 long long left = deadline - now_us();
                 ssize_t n;
@@ -138,7 +154,7 @@ int main(int argc, char **argv)
                 n = recvfrom(s, in, sizeof in, 0, (struct sockaddr *)&from, &fl);
                 if (n < 0)
                     break;                                   /* timeout */
-                if (n >= 8 && in[0] == ICMP_ECHO_REPLY &&
+                if (n >= 8 && in[0] == (v6 ? ICMP6_ECHO_REPLY : ICMP_ECHO_REPLY) &&
                     (unsigned)((in[4] << 8) | in[5]) == ident && (unsigned)((in[6] << 8) | in[7]) == (unsigned)seq) {
                     long long rtt = now_us() - t0;
                     replied = 1;

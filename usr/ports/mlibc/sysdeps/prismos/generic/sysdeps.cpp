@@ -28,6 +28,7 @@
 #include <sys/shm.h>
 #include <sys/sysinfo.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
 #include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/statfs.h>
@@ -1786,6 +1787,24 @@ int Sysdeps<SetSockopt>::operator()(int fd, int layer, int number,
                 const void *buffer, socklen_t size) {
         auto ret = sys(PRISM_SYS_SETSOCKOPT, fd, layer, number, buffer, size);
         return sc_error(ret);
+}
+
+/* IPv4 always is (the interface has a static default before any lease).
+ * IPv6 is once a global address has a route: connecting a datagram socket
+ * asks the kernel exactly that, and sends nothing. */
+int Sysdeps<InetConfigured>::operator()(bool *ipv4, bool *ipv6) {
+        struct sockaddr_in6 sin6 = {};
+        sin6.sin6_family = AF_INET6;
+        sin6.sin6_port = 0x3500; /* 53, big-endian */
+        sin6.sin6_addr.s6_addr[0] = 0x20;
+        *ipv4 = true;
+        *ipv6 = false;
+        auto fd = sys(PRISM_SYS_SOCKET, AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if(sc_error(fd))
+                return 0;
+        *ipv6 = !sc_error(sys(PRISM_SYS_CONNECT, fd, &sin6, sizeof(sin6)));
+        sys(PRISM_SYS_CLOSE, fd);
+        return 0;
 }
 
 /* ---- System V shared memory (kernel syscalls 141..144) ---- */

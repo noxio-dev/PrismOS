@@ -2,16 +2,24 @@
 // Copyright (c) 2026 noxio-dev
 //
 // Networking: the kernel half that ties the pure protocol cores (`net_core`:
-// Ethernet / ARP / IPv4 / ICMP / UDP, `tcp_core`: TCP; both host-tested by
-// tests/net_host.rs) to the NIC driver (`hw::virtio_net`) and to the socket
+// Ethernet / ARP / IPv4 / ICMP / UDP, `ip6_core`: IPv6 / NDP / SLAAC,
+// `tcp_core`: TCP over either; all host-tested by tests/net_host.rs) to the NIC driver (`hw::virtio_net`) and to the socket
 // layer (`user/fd/inet.rs`).
 //
 // One lock (`NET`) guards all state: the interface, the TCP table, the UDP
 // and ICMP socket tables and the loopback queue.  There is no network thread
 // and no interrupt: `pump()` pulls frames from the NIC, runs the timers and
 // pushes pending segments out, and every blocking socket operation calls it
-// in its wait loop (so does poll / select readiness).  Nothing here ever
+// in its wait loop (so does poll / select readiness); the scheduler's idle
+// loop calls it too (`background_pump`), so that leases, router advertisements and
+// neighbours are answered while nobody uses the network.  Nothing here ever
 // sleeps; waiting is the caller's business (it parks, `pump`s and re-checks).
+//
+// A packet whose next hop is not resolved yet waits in `waitq` for the ARP or
+// neighbour answer, up to WAIT_MS, then its sender is told "unreachable".
+//
+// IPv6 configures itself (`noipv6` on the command line turns it off): a
+// link-local address, then one address per prefix a router advertises.
 //
 // DHCP: unless the command line has `ip=` (or `nodhcp`), `init` starts a DHCP
 // client (`dhcp_core`, pulled by `pump` like everything else).  The static
@@ -23,6 +31,7 @@
 // `ip=`, `netmask=`, `gw=`; `ifconfig` can change them at run time).
 
 pub mod dhcp_core;
+pub mod ip6_core;
 pub mod net_core;
 pub mod tcp_core;
 
@@ -31,8 +40,9 @@ use crate::lib::spin::SpinLock;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use dhcp_core::Dhcp;
+use ip6_core::{Event6, Ip6, Stack6, PROTO_ICMP6};
 use net_core::*;
-use tcp_core::{Info, Out, Read, Tcp};
+use tcp_core::{bind_conflict, Family, Info, Out, Read, Tcp};
 
 pub const EMSGSIZE: i32 = 90;
 pub const EADDRINUSE: i32 = 98;
@@ -41,25 +51,47 @@ pub const EINVAL: i32 = 22;
 
 const UDP_QUEUE_MAX: usize = 64;
 const ICMP_QUEUE_MAX: usize = 64;
+const WAITQ_MAX: usize = 64;
+/// How long a packet waits for its next hop, and how often it asks.
+const WAIT_MS: u64 = 3_000;
+const ASK_MS: u64 = 1_000;
 
 struct UdpSock {
     port: u16,
-    queue: VecDeque<(Ip4, u16, Vec<u8>)>,
+    family: Family,
+    /// The address given to bind (None: any).
+    addr: Option<Ip>,
+    /// Set by connect: only its datagrams are received.
+    peer: Option<(Ip, u16)>,
+    /// An ICMP error about something a connected socket sent.
+    err: Option<i32>,
+    queue: VecDeque<(Ip, u16, Vec<u8>)>,
 }
 
 struct IcmpSock {
+    v6: bool,
     ident: Option<u16>,
-    queue: VecDeque<(Ip4, Vec<u8>)>,
+    queue: VecDeque<(Ip, Vec<u8>)>,
+}
+
+struct Waiting {
+    since: u64,
+    asked: u64,
+    proto: u8,
+    src: Ip,
+    dst: Ip,
+    payload: Vec<u8>,
 }
 
 struct NetState {
     stack: Option<Stack>,
+    stack6: Option<Stack6>,
     tcp: Tcp,
     udp: Vec<Option<UdpSock>>,
     icmp: Vec<Option<IcmpSock>>,
     /// (protocol, source, destination, IP payload) waiting to be delivered locally.
-    loopq: VecDeque<(u8, Ip4, Ip4, Vec<u8>)>,
-    next_udp_port: u16,
+    loopq: VecDeque<(u8, Ip, Ip, Vec<u8>)>,
+    waitq: Vec<Waiting>,
     /// The DHCP client, while one runs (no `ip=` on the command line, and `ifconfig` has not set an address by hand).
     dhcp: Option<Dhcp>,
     /// The DNS server of the lease (all zeros: none).
@@ -68,17 +100,24 @@ struct NetState {
 
 static NET: SpinLock<NetState> = SpinLock::new(NetState {
     stack: None,
+    stack6: None,
     tcp: Tcp::new(),
     udp: Vec::new(),
     icmp: Vec::new(),
     loopq: VecDeque::new(),
-    next_udp_port: 40000,
+    waitq: Vec::new(),
     dhcp: None,
     dns: [0; 4],
 });
 
 fn now_ms() -> u64 {
     crate::arch::clock::now_ns() / 1_000_000
+}
+
+fn random_u32() -> u32 {
+    let mut b = [0u8; 4];
+    crate::random::fill(&mut b);
+    u32::from_le_bytes(b)
 }
 
 // ------------------------------------------------------------------- config
@@ -104,9 +143,12 @@ pub fn init(cmdline: &str) -> bool {
     let mut mask = [255, 255, 255, 0];
     let mut gw = [10, 0, 2, 2];
     let mut use_dhcp = true;
+    let mut use_v6 = true;
     for o in cmdline.split_whitespace() {
         if o == "nodhcp" {
             use_dhcp = false;
+        } else if o == "noipv6" {
+            use_v6 = false;
         } else if let Some(v) = o.strip_prefix("ip=").and_then(parse_ip) {
             use_dhcp = false; // a static address was asked for
             ip = v;
@@ -129,6 +171,13 @@ pub fn init(cmdline: &str) -> bool {
         g.dhcp = Some(d);
     }
     g.stack = Some(stack);
+    if use_v6 {
+        let mut s6 = Stack6::new(mac, now_ms());
+        for f in s6.poll(now_ms()) {
+            let _ = virtio_net::send(&f);
+        }
+        g.stack6 = Some(s6);
+    }
     true
 }
 
@@ -139,20 +188,96 @@ pub fn dns_server() -> Option<Ip4> {
 }
 
 /// /proc/resolv.conf (what /etc/resolv.conf points to): the DNS server of the
-/// DHCP lease.  Without one (static `ip=`, `nodhcp`, no answer yet, lease
-/// lost) it falls back to 10.0.2.3, where QEMU's user-mode network answers,
-/// the address of the static default configuration.
+/// DHCP lease, then those of the IPv6 router advertisements.  Without any
+/// (static `ip=`, `nodhcp`, no answer yet, lease lost) it falls back to
+/// 10.0.2.3, where QEMU's user-mode network answers, the address of the
+/// static default configuration.
 pub fn resolv_conf_str() -> alloc::string::String {
     use alloc::format;
-    match dns_server() {
-        Some(d) => format!(
-            "# Generated by the kernel from the DHCP lease.\nnameserver {}.{}.{}.{}\n",
-            d[0], d[1], d[2], d[3]
-        ),
-        None => alloc::string::String::from(
-            "# No DHCP lease (yet): QEMU's user-mode network answers DNS on 10.0.2.3.\nnameserver 10.0.2.3\n",
-        ),
+    use alloc::string::String;
+    let g = NET.lock();
+    let mut out = String::new();
+    if g.dns != [0; 4] {
+        let d = g.dns;
+        out += &format!("nameserver {}.{}.{}.{}\n", d[0], d[1], d[2], d[3]);
     }
+    for d in g.stack6.iter().flat_map(|s| s.dns()) {
+        out += &format!("nameserver {}\n", fmt6(&d));
+    }
+    if out.is_empty() {
+        return String::from(
+            "# No DHCP lease (yet): QEMU's user-mode network answers DNS on 10.0.2.3.\nnameserver 10.0.2.3\n",
+        );
+    }
+    String::from("# Generated by the kernel (DHCP lease, router advertisements).\n") + &out
+}
+
+/// An IPv6 address in its usual text form.
+pub fn fmt6(a: &Ip6) -> core::net::Ipv6Addr {
+    core::net::Ipv6Addr::from(*a)
+}
+
+/// (address, prefix length, tentative, deprecated) of net0's IPv6 addresses.
+pub fn addrs6() -> Vec<(Ip6, u8, bool, bool)> {
+    let now = now_ms();
+    let g = NET.lock();
+    g.stack6.iter().flat_map(|s| s.addrs.iter()).map(|a| (a.ip, a.plen, a.tentative, a.deprecated(now))).collect()
+}
+
+fn hex6(a: &Ip6) -> alloc::string::String {
+    alloc::format!("{:032x}", u128::from_be_bytes(*a))
+}
+
+/// /proc/if_inet6, in the layout of Linux's /proc/net/if_inet6: address,
+/// interface index, prefix length, scope, flags, name.
+pub fn if_inet6_str() -> alloc::string::String {
+    use alloc::format;
+    let mut out = format!("{} 01 80 10 80       lo\n", hex6(&ip6_core::LOOPBACK6));
+    for (ip, plen, tentative, deprecated) in addrs6() {
+        let scope = if ip6_core::is_link_local(&ip) { 0x20 } else if ip[0] == 0xfe && ip[1] >= 0xc0 { 0x40 } else { 0 };
+        let flags = if tentative { 0x40 } else { 0x80 } | if deprecated { 0x20 } else { 0 };
+        out += &format!("{} 02 {:02x} {:02x} {:02x}     net0\n", hex6(&ip), plen, scope, flags);
+    }
+    out
+}
+
+/// /proc/ipv6_route, in the layout of Linux's /proc/net/ipv6_route.
+pub fn route6_str() -> alloc::string::String {
+    use alloc::format;
+    let zero = hex6(&ip6_core::UNSPEC);
+    let mut out = alloc::string::String::new();
+    let g = NET.lock();
+    if let Some(s) = g.stack6.as_ref() {
+        let mut line = |dst: &Ip6, plen: u8, via: &Ip6, flags: u32, dev: &str| {
+            out += &format!("{} {:02x} {} 00 {} 00000100 00000000 00000000 {:08x} {:>8}\n", hex6(dst), plen, zero, hex6(via), flags, dev);
+        };
+        for (p, l) in s.prefixes() {
+            line(&p, l, &ip6_core::UNSPEC, 1, "net0");
+        }
+        let mut ll = ip6_core::UNSPEC;
+        ll[..2].copy_from_slice(&[0xfe, 0x80]);
+        line(&ll, 64, &ip6_core::UNSPEC, 1, "net0");
+        if let Some(r) = s.router() {
+            line(&ip6_core::UNSPEC, 0, &r, 3, "net0");
+        }
+    }
+    drop(g);
+    out + &format!("{} 80 {} 00 {} 00000000 00000000 00000000 00000001       lo\n", hex6(&ip6_core::LOOPBACK6), zero, zero)
+}
+
+/// /proc/neigh: "address mac" of every resolved neighbour, both families.
+pub fn neigh_str() -> alloc::string::String {
+    use alloc::format;
+    let mac = |m: &Mac| format!("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5]);
+    let g = NET.lock();
+    let mut out = alloc::string::String::new();
+    for (ip, m) in g.stack.iter().flat_map(|s| s.neighbours()) {
+        out += &format!("{}.{}.{}.{} {}\n", ip[0], ip[1], ip[2], ip[3], mac(m));
+    }
+    for n in g.stack6.iter().flat_map(|s| s.neigh.iter()) {
+        out += &format!("{} {}\n", fmt6(&n.ip), mac(&n.mac));
+    }
+    out
 }
 
 /// Is a DHCP client running (and has it a lease: `Some(true)`)?
@@ -229,34 +354,110 @@ pub fn route_str() -> alloc::string::String {
 
 // ------------------------------------------------------------------ plumbing
 
-fn is_local(st: &NetState, dst: Ip4) -> bool {
-    dst[0] == 127 || st.stack.as_ref().map_or(false, |s| s.ip == dst)
+fn is_local(st: &NetState, dst: Ip) -> bool {
+    match dst {
+        Ip::V4(d) => d[0] == 127 || st.stack.as_ref().map_or(false, |s| s.ip == d),
+        Ip::V6(d) => d == ip6_core::LOOPBACK6 || st.stack6.as_ref().map_or(false, |s| s.has(&d)),
+    }
 }
 
-fn src_for(st: &NetState, dst: Ip4) -> Option<Ip4> {
-    if dst[0] == 127 {
-        return Some([127, 0, 0, 1]);
+/// The source address for `dst`; None: no route.
+fn src_for(st: &NetState, dst: Ip) -> Option<Ip> {
+    match dst {
+        Ip::V4(d) if d[0] == 127 => Some(Ip::V4([127, 0, 0, 1])),
+        Ip::V4(_) => st.stack.as_ref().map(|s| Ip::V4(s.ip)),
+        Ip::V6(_) if is_local(st, dst) => Some(dst),
+        Ip::V6(d) => {
+            let s = st.stack6.as_ref()?;
+            s.next_hop(&d)?;
+            s.src_for(&d, now_ms()).map(Ip::V6)
+        }
     }
-    st.stack.as_ref().map(|s| s.ip)
+}
+
+fn frame_ip(st: &mut NetState, proto: u8, src: Ip, dst: Ip, payload: &[u8]) -> Result<Vec<Vec<u8>>, SendError> {
+    match (src, dst) {
+        (_, Ip::V4(d)) => st.stack.as_mut().ok_or(SendError::NoRoute)?.send_ip(proto, d, payload).map(|f| alloc::vec![f]),
+        (Ip::V6(s), Ip::V6(d)) => st.stack6.as_mut().ok_or(SendError::NoRoute)?.send_ip(now_ms(), proto, &s, &d, payload),
+        _ => Err(SendError::NoRoute),
+    }
 }
 
 /// Send one IP packet: into the loopback queue when the destination is this
-/// machine, else framed and handed to the NIC.  A missing ARP entry sends the
-/// request and drops the packet (the callers resolve first; TCP retransmits).
-fn xmit_ip(st: &mut NetState, proto: u8, src: Ip4, dst: Ip4, payload: Vec<u8>) {
+/// machine, else framed and handed to the NIC.  An unresolved next hop is
+/// asked for and the packet waits for the answer.
+fn xmit_ip(st: &mut NetState, proto: u8, src: Ip, dst: Ip, payload: Vec<u8>) {
     if is_local(st, dst) {
         st.loopq.push_back((proto, src, dst, payload));
         return;
     }
-    let Some(stack) = st.stack.as_mut() else { return };
-    match stack.send_ip(proto, dst, &payload) {
-        Ok(f) => {
-            let _ = virtio_net::send(&f);
+    match frame_ip(st, proto, src, dst, &payload) {
+        Ok(frames) => {
+            for f in frames {
+                let _ = virtio_net::send(&f);
+            }
         }
         Err(SendError::NeedArp(req)) => {
-            let _ = virtio_net::send(&req);
+            let now = now_ms();
+            if !st.waitq.iter().any(|w| w.dst == dst) {
+                let _ = virtio_net::send(&req);
+            }
+            if st.waitq.len() < WAITQ_MAX {
+                st.waitq.push(Waiting { since: now, asked: now, proto, src, dst, payload });
+            }
         }
-        Err(SendError::TooBig) => {}
+        Err(SendError::TooBig) => {
+            let mtu = st.stack6.as_ref().map_or(1500, |s| s.mtu);
+            send_failed(st, proto, dst, &payload, Some(mtu));
+        }
+        Err(SendError::NoRoute) => send_failed(st, proto, dst, &payload, None),
+    }
+}
+
+/// A packet could not leave: tell its socket what a router would have.
+fn send_failed(st: &mut NetState, proto: u8, dst: Ip, p: &[u8], mtu: Option<usize>) {
+    if p.len() >= 8 && (proto == PROTO_TCP || proto == PROTO_UDP) {
+        let seq = u32::from_be_bytes([p[4], p[5], p[6], p[7]]);
+        icmp_error(st, &Icmp { dst, proto, sport: be16(p, 0), dport: be16(p, 2), seq, mtu, refused: false });
+    }
+}
+
+fn icmp_error(st: &mut NetState, e: &Icmp) {
+    match e.proto {
+        PROTO_TCP => st.tcp.icmp(e),
+        PROTO_UDP if e.mtu.is_none() => {
+            let hit = |s: &&mut UdpSock| s.port == e.sport && s.peer == Some((e.dst, e.dport));
+            if let Some(s) = st.udp.iter_mut().flatten().find(hit) {
+                s.err = Some(if e.refused { tcp_core::ECONNREFUSED } else { tcp_core::EHOSTUNREACH });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Send the waiting packets whose next hop answered; ask again for the
+/// others, give up on the old ones.
+fn run_waitq(st: &mut NetState) {
+    if st.waitq.is_empty() {
+        return;
+    }
+    let now = now_ms();
+    let mut asked: Vec<Ip> = Vec::new();
+    for mut w in core::mem::take(&mut st.waitq) {
+        if resolved(st, w.dst) {
+            xmit_ip(st, w.proto, w.src, w.dst, w.payload);
+        } else if now.saturating_sub(w.since) >= WAIT_MS {
+            send_failed(st, w.proto, w.dst, &w.payload, None);
+        } else {
+            if now.saturating_sub(w.asked) >= ASK_MS {
+                w.asked = now;
+                if !asked.contains(&w.dst) {
+                    asked.push(w.dst);
+                    ask(st, w.dst);
+                }
+            }
+            st.waitq.push(w);
+        }
     }
 }
 
@@ -271,25 +472,34 @@ fn flush_tcp(st: &mut NetState) {
     xmit_tcp(st, outs);
 }
 
-fn deliver_echo_reply(st: &mut NetState, from: Ip4, id: u16, seq: u16, data: &[u8]) {
-    let msg = build_icmp_echo(ICMP_ECHO_REPLY, id, seq, data);
+/// An echo reply (the ICMP message as received or rebuilt) for the ping
+/// socket that uses its identifier.
+fn deliver_echo_reply(st: &mut NetState, from: Ip, msg: Vec<u8>) {
+    let id = be16(&msg, 4);
     for s in st.icmp.iter_mut().flatten() {
-        if s.ident == Some(id) && s.queue.len() < ICMP_QUEUE_MAX {
+        if s.v6 == from.is_v6() && s.ident == Some(id) && s.queue.len() < ICMP_QUEUE_MAX {
             s.queue.push_back((from, msg.clone()));
         }
     }
 }
 
-fn deliver_udp(st: &mut NetState, from: Ip4, sport: u16, dport: u16, data: Vec<u8>) {
-    if let Some(s) = st.udp.iter_mut().flatten().find(|s| s.port == dport) {
+fn deliver_udp(st: &mut NetState, from: Ip, to: Ip, sport: u16, dport: u16, data: Vec<u8>) {
+    // The most specific socket: connected to the sender, then bound to the
+    // address, then the wildcard.
+    let score = |s: &UdpSock| {
+        let ok = s.port == dport && s.family.takes(to) && s.addr.map_or(true, |a| a == to) && s.peer.map_or(true, |p| p == (from, sport));
+        ok.then_some((s.peer.is_some(), s.addr.is_some()))
+    };
+    if let Some(s) = st.udp.iter_mut().flatten().filter(|s| score(s).is_some()).max_by_key(|s| score(s)) {
         if s.queue.len() < UDP_QUEUE_MAX {
             s.queue.push_back((from, sport, data));
         }
     }
 }
 
-/// A packet for this machine that did not come through the NIC (loopback).
-fn deliver_local(st: &mut NetState, proto: u8, src: Ip4, dst: Ip4, payload: &[u8]) {
+/// A packet for this machine: from the loopback queue, or an IPv6 one off
+/// the wire.
+fn deliver_local(st: &mut NetState, proto: u8, src: Ip, dst: Ip, payload: &[u8]) {
     match proto {
         PROTO_TCP => {
             let outs = st.tcp.input(now_ms(), src, dst, payload);
@@ -297,50 +507,85 @@ fn deliver_local(st: &mut NetState, proto: u8, src: Ip4, dst: Ip4, payload: &[u8
         }
         PROTO_UDP => {
             if let Some((sport, dport, data)) = parse_udp(src, dst, payload) {
-                deliver_udp(st, src, sport, dport, data.to_vec());
+                deliver_udp(st, src, dst, sport, dport, data.to_vec());
             }
         }
-        PROTO_ICMP => {
+        PROTO_ICMP if !dst.is_v6() => {
             if let Some((ty, _c, id, seq, data)) = parse_icmp(payload) {
                 if ty == ICMP_ECHO_REQUEST {
                     let m = build_icmp_echo(ICMP_ECHO_REPLY, id, seq, data);
                     xmit_ip(st, PROTO_ICMP, dst, src, m);
                 } else if ty == ICMP_ECHO_REPLY {
-                    deliver_echo_reply(st, src, id, seq, data);
+                    deliver_echo_reply(st, src, payload.to_vec());
                 }
             }
         }
+        PROTO_ICMP6 if payload.len() >= 8 => match (payload[0], src, dst) {
+            // Requests off the wire are answered by ip6_core; this one is ours.
+            (ip6_core::ICMP6_ECHO_REQUEST, Ip::V6(s), Ip::V6(d)) => {
+                let m = ip6_core::build_icmp6(ip6_core::ICMP6_ECHO_REPLY, &d, &s, &payload[4..]);
+                xmit_ip(st, PROTO_ICMP6, dst, src, m);
+            }
+            (ip6_core::ICMP6_ECHO_REPLY, ..) => deliver_echo_reply(st, src, payload.to_vec()),
+            _ => {}
+        },
         _ => {}
     }
 }
 
-/// Pull everything the NIC has, run the loopback queue and the TCP timers.
+fn input_v6(st: &mut NetState, frame: &[u8]) {
+    let Some(s) = st.stack6.as_mut() else { return };
+    let out = s.input(now_ms(), frame);
+    for f in out.frames {
+        let _ = virtio_net::send(&f);
+    }
+    match out.event {
+        Some(Event6::Data { proto, from, to, data }) => deliver_local(st, proto, Ip::V6(from), Ip::V6(to), &data),
+        Some(Event6::Error(e)) => icmp_error(st, &e),
+        None => {}
+    }
+}
+
+fn input_v4(st: &mut NetState, frame: &[u8]) {
+    let Some(s) = st.stack.as_mut() else { return };
+    let me = Ip::V4(s.ip);
+    let out = s.input(frame);
+    for f in out.frames {
+        let _ = virtio_net::send(&f);
+    }
+    match out.event {
+        Some(Event::EchoReply { from, id, seq, data }) => {
+            deliver_echo_reply(st, Ip::V4(from), build_icmp_echo(ICMP_ECHO_REPLY, id, seq, &data))
+        }
+        Some(Event::Udp { dport: dhcp_core::DHCP_CLIENT_PORT, data, .. }) if st.dhcp.is_some() => {
+            let out = st.dhcp.as_mut().unwrap().input(now_ms(), &data);
+            apply_dhcp(st, out);
+        }
+        Some(Event::Udp { from, sport, dport, data }) => deliver_udp(st, Ip::V4(from), me, sport, dport, data),
+        Some(Event::Tcp { from, to, data }) => {
+            let outs = st.tcp.input(now_ms(), from, to, &data);
+            xmit_tcp(st, outs);
+        }
+        Some(Event::Error(e)) => icmp_error(st, &e),
+        None => {}
+    }
+}
+
+/// Pull everything the NIC has, run the loopback queue and the timers.
 /// Bounded work per call; call it from every wait loop.
 pub fn pump() {
     let mut g = NET.lock();
     let st = &mut *g;
+    st.tcp.rng = Some(random_u32);
     // Without a NIC only the loopback queue and the TCP timers run.
-    for _ in 0..64 {
+    for _ in 0..256 {
         if st.stack.is_none() {
             break;
         }
         let Some(frame) = virtio_net::recv() else { break };
-        let out = st.stack.as_mut().unwrap().input(&frame);
-        for f in out.frames {
-            let _ = virtio_net::send(&f);
-        }
-        match out.event {
-            Some(Event::EchoReply { from, id, seq, data }) => deliver_echo_reply(st, from, id, seq, &data),
-            Some(Event::Udp { dport: dhcp_core::DHCP_CLIENT_PORT, data, .. }) if st.dhcp.is_some() => {
-                let out = st.dhcp.as_mut().unwrap().input(now_ms(), &data);
-                apply_dhcp(st, out);
-            }
-            Some(Event::Udp { from, sport, dport, data }) => deliver_udp(st, from, sport, dport, data),
-            Some(Event::Tcp { from, to, data }) => {
-                let outs = st.tcp.input(now_ms(), from, to, &data);
-                xmit_tcp(st, outs);
-            }
-            None => {}
+        match parse_eth(&frame).map(|f| f.2) {
+            Some(ip6_core::ETHERTYPE_IPV6) => input_v6(st, &frame),
+            _ => input_v4(st, &frame),
         }
     }
     for _ in 0..256 {
@@ -351,7 +596,25 @@ pub fn pump() {
         let out = d.poll(now_ms());
         apply_dhcp(st, out);
     }
+    if let Some(s) = st.stack6.as_mut() {
+        for f in s.poll(now_ms()) {
+            let _ = virtio_net::send(&f);
+        }
+    }
+    run_waitq(st);
     flush_tcp(st);
+}
+
+/// `pump` from the scheduler -- its idle loop, and the tick when it interrupts
+/// user code -- at most every 50 ms.
+pub fn background_pump() {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = now_ms();
+    if now.saturating_sub(LAST.load(Ordering::Relaxed)) >= 50 {
+        LAST.store(now, Ordering::Relaxed);
+        pump();
+    }
 }
 
 /// Transmit what the DHCP client produced and apply a lease change to net0.
@@ -379,52 +642,81 @@ fn apply_dhcp(st: &mut NetState, out: dhcp_core::Output) {
 
 // ------------------------------------------------------------------ routing
 
-/// Can a packet to `dst` leave right now (the next hop's MAC is known, or
-/// the destination is this machine)?
-pub fn route_ready(dst: Ip4) -> bool {
-    let g = NET.lock();
-    let Some(s) = g.stack.as_ref() else { return false };
-    is_local(&g, dst) || s.arp_lookup(s.next_hop(dst)).is_some()
+fn resolved(st: &NetState, dst: Ip) -> bool {
+    match dst {
+        Ip::V4(d) => st.stack.as_ref().map_or(false, |s| s.arp_lookup(s.next_hop(d)).is_some()),
+        Ip::V6(d) => st.stack6.as_ref().map_or(false, |s| s.resolved(&d)),
+    }
 }
 
-/// Is `ip` one of this machine's own addresses (127/8, or net0's)?
-pub fn is_local_addr(ip: Ip4) -> bool {
+fn ask(st: &NetState, dst: Ip) {
+    let req = match dst {
+        Ip::V4(d) => st.stack.as_ref().map(|s| s.arp_request(s.next_hop(d))),
+        Ip::V6(d) => st.stack6.as_ref().and_then(|s| s.probe(&d, now_ms())),
+    };
+    if let Some(f) = req {
+        let _ = virtio_net::send(&f);
+    }
+}
+
+/// Can a packet to `dst` leave right now (the next hop's MAC is known, or
+/// the destination is this machine)?
+pub fn route_ready(dst: Ip) -> bool {
+    let g = NET.lock();
+    is_local(&g, dst) || resolved(&g, dst)
+}
+
+/// Is there a way to `dst` at all?  `Err(true)`: not yet, IPv6 is still
+/// configuring itself.
+pub fn route_exists(dst: Ip) -> Result<(), bool> {
+    let g = NET.lock();
+    if src_for(&g, dst).is_some() {
+        return Ok(());
+    }
+    Err(dst.is_v6() && g.stack6.as_ref().map_or(false, |s| s.configuring()))
+}
+
+/// Is `ip` one of this machine's own addresses (loopback, or net0's)?
+pub fn is_local_addr(ip: Ip) -> bool {
     is_local(&NET.lock(), ip)
 }
 
 /// The source address a socket gets when talking to `dst`.
-pub fn local_addr_for(dst: Ip4) -> Ip4 {
-    src_for(&NET.lock(), dst).unwrap_or([0; 4])
+pub fn local_addr_for(dst: Ip) -> Option<Ip> {
+    src_for(&NET.lock(), dst)
 }
 
 /// Ask who has the next hop of `dst`.
-pub fn arp_probe(dst: Ip4) {
+pub fn arp_probe(dst: Ip) {
     let g = NET.lock();
-    if let Some(s) = g.stack.as_ref() {
-        if !is_local(&g, dst) {
-            let req = s.arp_request(s.next_hop(dst));
-            let _ = virtio_net::send(&req);
-        }
+    if !is_local(&g, dst) {
+        ask(&g, dst);
     }
 }
 
 // ---------------------------------------------------------------------- TCP
 
-pub fn tcp_new() -> usize {
-    NET.lock().tcp.new_sock()
+pub fn tcp_new(family: Family) -> usize {
+    NET.lock().tcp.new_sock_in(family)
 }
 
-pub fn tcp_bind(id: usize, port: u16) -> Result<(), i32> {
-    NET.lock().tcp.bind(id, port)
+/// Bind to `port` (0: a free one) of `addr` (None: every address).
+pub fn tcp_bind(id: usize, addr: Option<Ip>, port: u16) -> Result<(), i32> {
+    NET.lock().tcp.bind_addr(id, addr, port)
+}
+
+pub fn tcp_set_family(id: usize, family: Family) {
+    NET.lock().tcp.set_family(id, family)
 }
 
 pub fn tcp_listen(id: usize, backlog: usize) -> Result<(), i32> {
     NET.lock().tcp.listen(id, backlog)
 }
 
-pub fn tcp_connect(id: usize, dst: Ip4, dport: u16) -> Result<(), i32> {
+pub fn tcp_connect(id: usize, dst: Ip, dport: u16) -> Result<(), i32> {
     let mut g = NET.lock();
     let st = &mut *g;
+    st.tcp.rng = Some(random_u32);
     let lip = src_for(st, dst).ok_or(ENETUNREACH)?;
     let outs = st.tcp.connect(id, now_ms(), lip, dst, dport)?;
     xmit_tcp(st, outs);
@@ -449,6 +741,10 @@ pub fn tcp_read(id: usize, max: usize) -> Read {
     let r = st.tcp.read(id, max);
     flush_tcp(st); // a window update, if the read opened room
     r
+}
+
+pub fn tcp_peek(id: usize, max: usize) -> Read {
+    NET.lock().tcp.peek(id, max)
 }
 
 pub fn tcp_shutdown_write(id: usize) {
@@ -482,59 +778,133 @@ fn slot<T>(v: &mut Vec<Option<T>>, item: T) -> usize {
     }
 }
 
-pub fn udp_new() -> usize {
-    slot(&mut NET.lock().udp, UdpSock { port: 0, queue: VecDeque::new() })
+pub fn udp_new(family: Family) -> usize {
+    slot(&mut NET.lock().udp, UdpSock { port: 0, family, addr: None, peer: None, err: None, queue: VecDeque::new() })
 }
 
-fn alloc_udp_port(st: &mut NetState) -> u16 {
+fn udp_sock(st: &mut NetState, id: usize) -> Result<&mut UdpSock, i32> {
+    st.udp.get_mut(id).and_then(|s| s.as_mut()).ok_or(EINVAL)
+}
+
+pub fn udp_set_family(id: usize, family: Family) {
+    if let Ok(s) = udp_sock(&mut NET.lock(), id) {
+        s.family = family;
+    }
+}
+
+/// A free port, at random: a forged answer (DNS above all) has to guess it.
+fn alloc_udp_port(st: &NetState) -> u16 {
     loop {
-        let p = st.next_udp_port;
-        st.next_udp_port = if p >= 49000 { 40000 } else { p + 1 };
+        let p = 32768 + (random_u32() % 28_000) as u16;
         if !st.udp.iter().flatten().any(|s| s.port == p) {
             return p;
         }
     }
 }
 
-/// Bind to `port` (0: pick a free one); returns the port.
-pub fn udp_bind(id: usize, port: u16) -> Result<u16, i32> {
+/// Bind to `port` (0: pick a free one) of `addr` (None: every address);
+/// returns the port.
+pub fn udp_bind(id: usize, addr: Option<Ip>, port: u16) -> Result<u16, i32> {
     let mut g = NET.lock();
     let st = &mut *g;
     let port = if port == 0 { alloc_udp_port(st) } else { port };
-    if st.udp.iter().enumerate().any(|(i, s)| i != id && s.as_ref().map_or(false, |s| s.port == port)) {
+    let family = udp_sock(st, id)?.family;
+    if st
+        .udp
+        .iter()
+        .enumerate()
+        .any(|(i, s)| i != id && s.as_ref().map_or(false, |s| s.port == port && bind_conflict(family, addr, s.family, s.addr)))
+    {
         return Err(EADDRINUSE);
     }
-    st.udp.get_mut(id).and_then(|s| s.as_mut()).ok_or(EINVAL)?.port = port;
+    let s = udp_sock(st, id)?;
+    s.port = port;
+    s.addr = addr;
     Ok(port)
 }
 
-pub fn udp_port(id: usize) -> u16 {
-    NET.lock().udp.get(id).and_then(|s| s.as_ref()).map_or(0, |s| s.port)
-}
-
-pub fn udp_send(id: usize, dst: Ip4, dport: u16, data: &[u8]) -> Result<usize, i32> {
+/// Set (or clear) the peer; what others sent before is dropped.
+pub fn udp_connect(id: usize, peer: Option<(Ip, u16)>) -> Result<(), i32> {
     let mut g = NET.lock();
     let st = &mut *g;
-    if data.len() > MAX_IP_PAYLOAD - 8 {
+    if udp_sock(st, id)?.port == 0 {
+        let p = alloc_udp_port(st);
+        udp_sock(st, id)?.port = p;
+    }
+    let s = udp_sock(st, id)?;
+    s.peer = peer;
+    s.err = None;
+    if let Some(p) = peer {
+        s.queue.retain(|q| (q.0, q.1) == p);
+    }
+    Ok(())
+}
+
+pub fn udp_port(id: usize) -> u16 {
+    udp_sock(&mut NET.lock(), id).map_or(0, |s| s.port)
+}
+
+/// The address the socket is bound to, if one was given.
+pub fn udp_addr(id: usize) -> Option<Ip> {
+    udp_sock(&mut NET.lock(), id).ok()?.addr
+}
+
+pub fn udp_send(id: usize, dst: Ip, dport: u16, data: &[u8]) -> Result<usize, i32> {
+    let mut g = NET.lock();
+    let st = &mut *g;
+    let max = match dst {
+        Ip::V4(_) => MAX_IP_PAYLOAD - 8,
+        Ip::V6(_) => st.stack6.as_ref().map_or(1500, |s| s.mtu) - ip6_core::HDR6 - 8,
+    };
+    if data.len() > max {
         return Err(EMSGSIZE);
     }
-    let src = src_for(st, dst).ok_or(ENETUNREACH)?;
-    let mut sport = st.udp.get(id).and_then(|s| s.as_ref()).ok_or(EINVAL)?.port;
-    if sport == 0 {
-        sport = alloc_udp_port(st);
-        st.udp[id].as_mut().unwrap().port = sport;
+    let mut src = src_for(st, dst).ok_or(ENETUNREACH)?;
+    let s = udp_sock(st, id)?;
+    if let Some(e) = s.err.take() {
+        return Err(e);
     }
+    if let Some(a) = s.addr {
+        if a.is_v6() != dst.is_v6() {
+            return Err(EINVAL);
+        }
+        src = a;
+    }
+    if s.port == 0 {
+        let p = alloc_udp_port(st);
+        udp_sock(st, id)?.port = p;
+    }
+    let sport = udp_sock(st, id)?.port;
     let seg = build_udp(src, dst, sport, dport, data);
     xmit_ip(st, PROTO_UDP, src, dst, seg);
     Ok(data.len())
 }
 
-pub fn udp_recv(id: usize) -> Option<(Ip4, u16, Vec<u8>)> {
-    NET.lock().udp.get_mut(id)?.as_mut()?.queue.pop_front()
+/// The next datagram (left in the queue for `peek`); `Ok(None)`: nothing yet.
+pub fn udp_recv(id: usize, peek: bool) -> Result<Option<(Ip, u16, Vec<u8>)>, i32> {
+    let mut g = NET.lock();
+    let s = udp_sock(&mut g, id)?;
+    if peek && !s.queue.is_empty() {
+        return Ok(s.queue.front().cloned());
+    }
+    if let Some(d) = s.queue.pop_front() {
+        return Ok(Some(d));
+    }
+    s.err.take().map_or(Ok(None), Err)
+}
+
+/// The size of the next datagram (FIONREAD).
+pub fn udp_next_len(id: usize) -> usize {
+    udp_sock(&mut NET.lock(), id).ok().and_then(|s| s.queue.front()).map_or(0, |d| d.2.len())
+}
+
+/// The pending error, cleared (SO_ERROR).
+pub fn udp_take_err(id: usize) -> Option<i32> {
+    udp_sock(&mut NET.lock(), id).ok()?.err.take()
 }
 
 pub fn udp_readable(id: usize) -> bool {
-    NET.lock().udp.get(id).and_then(|s| s.as_ref()).map_or(false, |s| !s.queue.is_empty())
+    NET.lock().udp.get(id).and_then(|s| s.as_ref()).map_or(false, |s| !s.queue.is_empty() || s.err.is_some())
 }
 
 pub fn udp_close(id: usize) {
@@ -545,31 +915,36 @@ pub fn udp_close(id: usize) {
 
 // --------------------------------------------------------------------- ICMP
 
-pub fn icmp_new() -> usize {
-    slot(&mut NET.lock().icmp, IcmpSock { ident: None, queue: VecDeque::new() })
+pub fn icmp_new(v6: bool) -> usize {
+    slot(&mut NET.lock().icmp, IcmpSock { v6, ident: None, queue: VecDeque::new() })
 }
 
 /// Send the echo request in `msg` (an ICMP message, header included).  The
 /// socket then receives the replies carrying the same identifier.
-pub fn icmp_send(id: usize, dst: Ip4, msg: &[u8]) -> Result<usize, i32> {
+pub fn icmp_send(id: usize, dst: Ip, msg: &[u8]) -> Result<usize, i32> {
     let mut g = NET.lock();
     let st = &mut *g;
-    if msg.len() < 8 || msg[0] != ICMP_ECHO_REQUEST {
+    if msg.len() < 8 || msg[0] != if dst.is_v6() { ip6_core::ICMP6_ECHO_REQUEST } else { ICMP_ECHO_REQUEST } {
         return Err(EINVAL);
     }
-    if msg.len() > MAX_IP_PAYLOAD {
+    if msg.len() > if dst.is_v6() { 1500 - ip6_core::HDR6 } else { MAX_IP_PAYLOAD } {
         return Err(EMSGSIZE);
     }
     let src = src_for(st, dst).ok_or(ENETUNREACH)?;
     let ident = u16::from_be_bytes([msg[4], msg[5]]);
     let seq = u16::from_be_bytes([msg[6], msg[7]]);
     st.icmp.get_mut(id).and_then(|s| s.as_mut()).ok_or(EINVAL)?.ident = Some(ident);
-    let m = build_icmp_echo(ICMP_ECHO_REQUEST, ident, seq, &msg[8..]);
-    xmit_ip(st, PROTO_ICMP, src, dst, m);
+    match (src, dst) {
+        (Ip::V6(s), Ip::V6(d)) => {
+            let m = ip6_core::build_echo6(ip6_core::ICMP6_ECHO_REQUEST, &s, &d, ident, seq, &msg[8..]);
+            xmit_ip(st, PROTO_ICMP6, src, dst, m);
+        }
+        _ => xmit_ip(st, PROTO_ICMP, src, dst, build_icmp_echo(ICMP_ECHO_REQUEST, ident, seq, &msg[8..])),
+    }
     Ok(msg.len())
 }
 
-pub fn icmp_recv(id: usize) -> Option<(Ip4, Vec<u8>)> {
+pub fn icmp_recv(id: usize) -> Option<(Ip, Vec<u8>)> {
     NET.lock().icmp.get_mut(id)?.as_mut()?.queue.pop_front()
 }
 
@@ -598,6 +973,7 @@ pub enum PingError {
 /// Ok(None) on timeout.
 pub fn ping(dst: Ip4, id: u16, seq: u16, payload: &[u8], timeout_ms: u64) -> Result<Option<u64>, PingError> {
     use crate::hw::hal;
+    let dst = Ip::V4(dst);
     if !up() {
         return Err(PingError::NoInterface);
     }
@@ -614,7 +990,7 @@ pub fn ping(dst: Ip4, id: u16, seq: u16, payload: &[u8], timeout_ms: u64) -> Res
             return Err(PingError::Unreachable);
         }
     }
-    let sock = icmp_new();
+    let sock = icmp_new(false);
     let msg = build_icmp_echo(ICMP_ECHO_REQUEST, id, seq, payload);
     let sent_at = crate::arch::clock::now_ns();
     let _ = icmp_send(sock, dst, &msg);

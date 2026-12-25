@@ -36,7 +36,8 @@ the default image — and the tests that read `/etc/passwd` — are unchanged.
     /usr/sbin/sshd                      # full path: sshd re-executes itself
     ssh -4 -p 2222 user@10.0.2.2 'uname -a'    # QEMU user-net: forward a port to the guest's 22
 
-PrismOS has no IPv6, so both configs say `AddressFamily inet`.
+Both configs still say `AddressFamily inet`, from before PrismOS had IPv6;
+`ssh -6` overrides it.
 
 ## Known gaps — read before expecting a login shell
 
@@ -52,7 +53,7 @@ These are kernel/libc facts found while porting, not port bugs:
 2. **No pty** (no `/dev/ptmx`, no `openpty`). `ssh host command`, `scp` and
    `sftp` can work; an interactive shell (`ssh -t`, plain `ssh host`) cannot:
    sshd answers "PTY allocation request failed".
-3. No `zlib`, no IPv6, no `socketpair` over INET (OpenSSH only needs AF_UNIX).
+3. No `zlib`, no `socketpair` over INET (OpenSSH only needs AF_UNIX).
 4. Wall clock: certificate/known-hosts expiry checks assume sane time.
 
 ## Status

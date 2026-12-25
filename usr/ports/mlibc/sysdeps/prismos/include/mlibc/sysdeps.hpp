@@ -187,6 +187,9 @@ struct PrismOSSysdepTags :
         GetSockopt,
         SetSockopt,
 
+        /* getaddrinfo(AI_ADDRCONFIG): which families have an address. */
+        InetConfigured,
+
         /* phase 4.2: threads.  Clone / PrepareStack / ThreadExit live in
          * generic/thread.cpp (libc only: ld.so has no use for them);
          * pthread_create, pthread_join and friends are mlibc's own over
