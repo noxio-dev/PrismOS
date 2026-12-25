@@ -218,7 +218,8 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 	# Xorg (opt-in, make WITH_XORG=1 root): the server, its modules, libdrm.so.2
 	# and xorg.conf from build/xserver-out/root, xkbcomp and the xkb data from
 	# build/xkbcomp-out/root.  The server execs xkbcomp at start-up and writes
-	# the compiled keymaps into /var/lib/xkb.  /tmp/.X11-unix is not created
+	# the compiled keymaps into /var/lib/xkb.  Without libX11's locale data
+	# (/usr/share/X11/locale) no accented letter reaches a program.  /tmp/.X11-unix is not created
 	# here: /tmp is the tmpfs the kernel mounts over this directory, the server
 	# makes the socket directory itself.
 	if [ "$(WITH_XORG)" = 1 ]; then \
@@ -229,6 +230,7 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		cp -a $B/xorg-native/sysroot/usr/lib/xorg/modules/input/evdev_drv.so $B/root/usr/lib/xorg/modules/input/; \
 		cp -a $B/xorg-native/sysroot/usr/share/X11/xorg.conf.d/10-evdev.conf $B/root/usr/share/X11/xorg.conf.d/; \
 		cp -a $B/xorg-native/sysroot/usr/lib/*.so* $B/root/usr/lib/; \
+		cp -a $B/xorg-native/sysroot/usr/share/X11/locale $B/root/usr/share/X11/ || exit 1; \
 		if [ -d $B/xorg-native/sysroot/usr/lib/imlib2 ]; then \
 			mkdir -p $B/root/usr/lib/imlib2; \
 			cp -a $B/xorg-native/sysroot/usr/lib/imlib2/. $B/root/usr/lib/imlib2/; \
@@ -244,6 +246,7 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		mkdir -p $B/root/etc/X11/app-defaults; \
 		cp -a $B/xcalc-out/etc/X11/app-defaults/. $B/root/etc/X11/app-defaults/; \
 		cp $B/xsetroot-out/usr/bin/xsetroot $B/root/usr/bin/; \
+		cp $B/xkbtools-out/usr/bin/setxkbmap $B/xkbtools-out/usr/bin/xmodmap $B/root/usr/bin/; \
 		cp $B/feh-out/usr/bin/feh $B/root/usr/bin/; \
 		mkdir -p $B/root/usr/share/feh/fonts; \
 		cp -a $B/feh-out/usr/share/feh/fonts/. $B/root/usr/share/feh/fonts/; \
@@ -307,7 +310,7 @@ endif
 
 $B/root.xorg: FORCE
 	@echo 'WITH_XORG=$(WITH_XORG)' > $@.new; cmp -s $@.new $@ || mv $@.new $@; rm -f $@.new
-$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xserver.stamp $B/xkbcomp.stamp $B/mesa.stamp $B/libpng.stamp $B/libjpeg.stamp $B/imlib2.stamp $B/feh.stamp $B/xeyes.stamp $B/xclock.stamp $B/xcalc.stamp $B/xsetroot.stamp $B/twm.stamp $B/xterm.stamp $B/xdpyinfo.stamp $B/xauth.stamp $B/xinit.stamp $B/glxgears.stamp)
+$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xserver.stamp $B/xkbcomp.stamp $B/xkbtools.stamp $B/mesa.stamp $B/libpng.stamp $B/libjpeg.stamp $B/imlib2.stamp $B/feh.stamp $B/xeyes.stamp $B/xclock.stamp $B/xcalc.stamp $B/xsetroot.stamp $B/twm.stamp $B/xterm.stamp $B/xdpyinfo.stamp $B/xauth.stamp $B/xinit.stamp $B/glxgears.stamp)
 ifeq ($(origin WITH_XORG),command line)
 $B/root.stamp: $B/root.xorg
 endif

@@ -512,6 +512,16 @@ $B/libxcursor.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/
 	sh usr/ports/libxcursor/build.sh
 	@touch $@
 
+# ---- xkbtools: setxkbmap, xmodmap -------------------------------------------------------------
+XKBTOOLS_PORT_FILES := $(shell find usr/ports/xkbtools -type f | sort) usr/ports/libdrm/prism-cc
+
+.PHONY: xkbtools
+xkbtools: $B/xkbtools.stamp
+$B/xkbtools.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $B/xkbcvtfile.stamp $(XKBTOOLS_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xkbtools/build.sh
+	@touch $@
+
 # ---- xsetroot --------------------------------------------------------------------------------
 XSETROOT_PORT_FILES := $(shell find usr/ports/xsetroot -type f | sort) usr/ports/xserver/prism-dyncc
 
