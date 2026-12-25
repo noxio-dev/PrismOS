@@ -374,7 +374,7 @@ autotools_pkg() {
 		cfg_has "$sd/configure" "${fl#--disable-}" && extra="$extra $fl"
 	done
 
-	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; s/linux\*)/linux*|prismos*)/g; s/linux\* |/linux* | prismos* |/g' "$sd/configure"
+	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; /prismos/!s/linux\*)/linux*|prismos*)/g; /prismos/!s/linux\* |/linux* | prismos* |/g' "$sd/configure"
 	say "$p" "configure --host=x86_64-prismos --enable-shared --enable-static"
 	BUILD=$(sh "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
 	# shellcheck disable=SC2086

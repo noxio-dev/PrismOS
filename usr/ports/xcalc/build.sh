@@ -103,8 +103,14 @@ cross_lib() {
 	shift 2
 	mkdir -p "$WORK/$p" "$SYSROOT"
 	cd "$WORK/$p"
-	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; s/linux\*)/linux*|prismos*)/g; s/linux\* |/linux* | prismos* |/g' "$sd/configure"
+	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; /prismos/!s/linux\*)/linux*|prismos*)/g; /prismos/!s/linux\* |/linux* | prismos* |/g' "$sd/configure"
+	find "$sd" -maxdepth 3 \( -name aclocal.m4 -o -name configure -o -name Makefile.in \) -exec touch {} + 2>/dev/null || true
 	BUILD=$(sh "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
+	if [ -f "$SYSROOT/usr/lib/libSM.a" ] || [ -f "$SYSROOT/usr/lib/libSM.so" ]; then
+		XLIBS="-lSM -lICE -lxcb -lXau"
+	else
+		XLIBS="-lxcb -lXau"
+	fi
 	say "$p" "configure --host=$TARGET --enable-shared --enable-static"
 	env CC="$DYNCC" \
 	    AR="$PREFIX/bin/$TARGET-ar" \
@@ -115,7 +121,7 @@ cross_lib() {
 	    CFLAGS="-O2 -fPIC" \
 	    CPPFLAGS="-I$SYSROOT/usr/include" \
 	    LDFLAGS="-L$SYSROOT/usr/lib" \
-	    LIBS="-lSM -lICE -lxcb -lXau" \
+	    LIBS="$XLIBS" \
 	    PKG_CONFIG=pkg-config \
 	    PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/share/pkgconfig" \
 	    PKG_CONFIG_SYSROOT_DIR="$SYSROOT" \
@@ -141,7 +147,7 @@ do_app() {
 	rm -rf "$OUT"
 	mkdir -p "$WORK/$p" "$OUT"
 	cd "$WORK/$p"
-	sed -i 's/linux\*)/linux*|prismos*)/g; s/linux\* |/linux* | prismos* |/g' "$sd/configure"
+	sed -i '/prismos/!s/linux\*)/linux*|prismos*)/g; /prismos/!s/linux\* |/linux* | prismos* |/g' "$sd/configure"
 	BUILD=$(sh "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
 	X11_STACK="-lXaw -lXpm -lXmu -lXt -lSM -lICE -lXrender -lXfixes -lXi -lXext -lxkbfile -lX11 -lxkbfile -lX11 -lXt -lSM -lICE -lxcb -lXau -lm"
 	say "$p" "configure --host=$TARGET (CC=prism-dyncc)"

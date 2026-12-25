@@ -168,6 +168,11 @@ def remove_wrong_dynamic_branch(text, description):
 
     return text[:branch_start] + text[branch_end:]
 
+# Normalise lines previously touched by generic sed-based ports:
+# "linux* | prismos* | ..." -> "linux* | ...".
+m4 = re.sub(r"linux\* \| (?:prismos\* \| )+", "linux* | ", m4)
+conf = re.sub(r"linux\* \| (?:prismos\* \| )+", "linux* | ", conf)
+
 m4 = remove_wrong_dynamic_branch(m4, "m4")
 conf = remove_wrong_dynamic_branch(conf, "configure")
 
@@ -187,8 +192,9 @@ def insert_dynamic_branch(text, description):
     # version_type assignment. This excludes _LT_CHECK_MAGIC_METHOD.
     pattern = re.compile(
         r"(?m)^(?P<indent>[ \t]*)"
+        r"(?:prismos\* \| )?"
         r"linux\* \| k\*bsd\*-gnu \| kopensolaris\*-gnu \| gnu\*\)"
-        r"\n(?P=indent)[ \t]*version_type=linux"
+        r"\n[ \t]*version_type=linux(?:[ \t]+#.*)?$"
     )
 
     matches = list(pattern.finditer(text))
@@ -221,7 +227,7 @@ def insert_configure_dynamic_branch(text):
         r"(?m)^(?P<indent>[ \t]*)"
         r"(?:prismos\* \| )?"
         r"linux\* \| k\*bsd\*-gnu \| kopensolaris\*-gnu \| gnu\*\)"
-        r"\n(?P=indent)[ \t]*"
+        r"\n[ \t]*"
         r"version_type=linux(?:[ \t]+#.*)?$"
     )
 
@@ -299,33 +305,31 @@ for name, text in (("m4", m4), ("configure", conf)):
 # 4. PIC compiler flags.
 # --------------------------------------------------
 
-def patch_once(text, old, new, description):
-    if new in text:
+def patch_case_lines(text, pattern, replacement, marker, description):
+    patched, count = re.subn(pattern, replacement, text, flags=re.M)
+    if count:
+        print(f"[libxpm] {description}: patched {count} occurrence(s)")
+        return patched
+    if marker in text:
         print(f"[libxpm] {description}: already patched")
         return text
-
-    if text.count(old) != 1:
-        raise SystemExit(
-            f"[libxpm/error] {description}: expected one match, "
-            f"found {text.count(old)}"
-        )
-
-    print(f"[libxpm] {description}: patched")
-    return text.replace(old, new, 1)
+    raise SystemExit(f"[libxpm/error] {description}: no matching lines found")
 
 
-m4 = patch_once(
+m4 = patch_case_lines(
     m4,
-    "    linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)",
-    "    prismos* | linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)",
-    "m4 PIC flags"
+    r"^([ \t]*)linux\* \| k\*bsd\*-gnu \| kopensolaris\*-gnu \| gnu\*\)$",
+    r"\1prismos* | linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)",
+    "prismos* | linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)",
+    "m4 PIC flags",
 )
 
-conf = patch_once(
+conf = patch_case_lines(
     conf,
-    "    linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)",
-    "    prismos* | linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)",
-    "configure PIC flags"
+    r"^([ \t]*)linux\* \| k\*bsd\*-gnu \| kopensolaris\*-gnu \| gnu\*\)$",
+    r"\1prismos* | linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)",
+    "prismos* | linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)",
+    "configure PIC flags",
 )
 
 
@@ -333,18 +337,20 @@ conf = patch_once(
 # 5. Shared-library linker flags.
 # --------------------------------------------------
 
-m4 = patch_once(
+m4 = patch_case_lines(
     m4,
-    "    gnu* | linux* | tpf* | k*bsd*-gnu | kopensolaris*-gnu)",
-    "    prismos* | gnu* | linux* | tpf* | k*bsd*-gnu | kopensolaris*-gnu)",
-    "m4 shared linker flags"
+    r"^([ \t]*)gnu\* \| linux\* \| tpf\* \| k\*bsd\*-gnu \| kopensolaris\*-gnu\)$",
+    r"\1prismos* | gnu* | linux* | tpf* | k*bsd*-gnu | kopensolaris*-gnu)",
+    "prismos* | gnu* | linux* | tpf* | k*bsd*-gnu | kopensolaris*-gnu)",
+    "m4 shared linker flags",
 )
 
-conf = patch_once(
+conf = patch_case_lines(
     conf,
-    "    gnu* | linux* | tpf* | k*bsd*-gnu | kopensolaris*-gnu)",
-    "    prismos* | gnu* | linux* | tpf* | k*bsd*-gnu | kopensolaris*-gnu)",
-    "configure shared linker flags"
+    r"^([ \t]*)gnu\* \| linux\* \| tpf\* \| k\*bsd\*-gnu \| kopensolaris\*-gnu\)$",
+    r"\1prismos* | gnu* | linux* | tpf* | k*bsd*-gnu | kopensolaris*-gnu)",
+    "prismos* | gnu* | linux* | tpf* | k*bsd*-gnu | kopensolaris*-gnu)",
+    "configure shared linker flags",
 )
 
 

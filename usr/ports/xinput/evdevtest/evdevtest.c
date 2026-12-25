@@ -26,6 +26,7 @@
 
 #include <libevdev/libevdev.h>
 #include <mtdev.h>
+#include <mtdev-plumbing.h>
 
 static int checks, passed;
 

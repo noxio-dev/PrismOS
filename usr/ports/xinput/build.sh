@@ -297,6 +297,16 @@ do_mtdev() {
 	[ -f "$SRC/$MD/configure" ] || die "no $SRC/$MD -- run stage fetch first"
 	command -v pkg-config >/dev/null || die "no pkg-config on the host"
 	teach_triplet "$SRC/$MD"
+	# Teach the bundled libtool in configure / aclocal.m4 about the PrismOS
+	# triplet, like ports/xfont does for libXfont2.  The guard keeps the
+	# substitution idempotent on the already patched source tree.
+	for f in "$SRC/$MD/configure" "$SRC/$MD/aclocal.m4"; do
+		[ -f "$f" ] || continue
+		sed -i '/prismos/!s/linux\*)/linux*|prismos*)/g; /prismos/!s/linux\* |/linux* | prismos* |/g' "$f"
+	done
+	# Keep the generated build files newer than the patched m4/configure so
+	# make does not try to run the host's automake (not installed here).
+	touch "$SRC/$MD/aclocal.m4" "$SRC/$MD/configure" "$SRC/$MD/Makefile.in"
 	mkdir -p "$WORK"
 	rm -rf "$WORK/mtdev"
 	mkdir -p "$WORK/mtdev"
@@ -328,10 +338,12 @@ do_mtdev() {
 		> "$WORK/mtdev-configure.log" 2>&1 \
 		|| { tail -n 40 "$WORK/mtdev-configure.log" >&2; die "mtdev configure failed (log: $WORK/mtdev-configure.log, config.log in $WORK/mtdev)"; }
 	say mtdev "make -j$JOBS"
-	make -C "$WORK/mtdev" -j"$JOBS" > "$WORK/mtdev-build.log" 2>&1 \
+	# The test programs are host-side checks the port does not ship and they
+	# link against the shared libmtdev, so build/install only src.
+	make -C "$WORK/mtdev" -j"$JOBS" SUBDIRS=src > "$WORK/mtdev-build.log" 2>&1 \
 		|| { tail -n 40 "$WORK/mtdev-build.log" >&2; die "mtdev build failed (log: $WORK/mtdev-build.log)"; }
 	mkdir -p "$SYSROOT"
-	make -C "$WORK/mtdev" install DESTDIR="$SYSROOT" > "$WORK/mtdev-install.log" 2>&1 \
+	make -C "$WORK/mtdev" install DESTDIR="$SYSROOT" SUBDIRS=src > "$WORK/mtdev-install.log" 2>&1 \
 		|| { tail -n 30 "$WORK/mtdev-install.log" >&2; die "mtdev install failed (log: $WORK/mtdev-install.log)"; }
 	# the test programs are build-time tools, not sysroot content
 	rm -f "$SYSROOT/usr/bin/mtdev-test"
@@ -383,7 +395,7 @@ do_verify() {
 		set -- $spec
 		so=$(ls "$SYSROOT/usr/lib/$1".* 2>/dev/null | head -n 1)
 		[ -n "$so" ] && [ -f "$so" ] || die "verify: no $1.* DSO in $SYSROOT/usr/lib (both libraries expected)"
-		"$re" -dW "$so" | grep -q "SONAME.*$1\$" \
+		"$re" -dW "$so" | grep -q "SONAME.*\[$1\]\$" \
 			|| die "verify: $so has no SONAME $1"
 		"$re" -dW "$so" | grep -q 'NEEDED.*libc\.so' \
 			|| die "verify: $so does not record DT_NEEDED libc.so (the rtld would not find its libc symbols)"

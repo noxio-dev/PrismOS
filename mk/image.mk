@@ -279,6 +279,11 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 	ln -s usr/lib $B/root/lib64
 	touch $@
 
+# Xorg is part of the root only when asked for, the way OpenSSH is: the two
+# trees come from `make xserver` and `make xkbcomp`, and toggling WITH_XORG on
+# the command line re-runs the root.
+WITH_XORG ?= 1
+
 # OpenSSH is part of the root only when asked for (see its block above).
 $B/root.stamp: $(if $(filter 1,$(WITH_OPENSSH)),$B/openssh.stamp)
 $B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xf86-input-evdev.stamp)
@@ -289,10 +294,6 @@ ifeq ($(origin WITH_OPENSSH),command line)
 $B/root.stamp: $B/root.openssh
 endif
 
-# Xorg is part of the root only when asked for, the way OpenSSH is: the two
-# trees come from `make xserver` and `make xkbcomp`, and toggling WITH_XORG on
-# the command line re-runs the root.
-WITH_XORG ?= 1
 $B/root.xorg: FORCE
 	@echo 'WITH_XORG=$(WITH_XORG)' > $@.new; cmp -s $@.new $@ || mv $@.new $@; rm -f $@.new
 $B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xserver.stamp $B/xkbcomp.stamp $B/mesa.stamp $B/libpng.stamp $B/libjpeg.stamp $B/imlib2.stamp $B/feh.stamp $B/xeyes.stamp $B/xclock.stamp $B/xcalc.stamp $B/xsetroot.stamp $B/twm.stamp $B/xterm.stamp $B/xdpyinfo.stamp $B/xauth.stamp $B/xinit.stamp $B/glxgears.stamp)
