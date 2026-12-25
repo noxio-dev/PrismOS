@@ -125,6 +125,9 @@ const MAX_RW_FILE: usize = 256 * 1024;
 /// Shared with the Linux layer's write (linux/user/fd.rs), which uses the
 /// same scratch size for its own paths.
 pub(crate) const CHUNK: usize = 256;
+/// Heap scratch for the bulk paths (file writes, the fill of a file
+/// mapping): every trip through the file system has a fixed cost.
+pub(crate) const BULK: usize = 64 * 1024;
 /// Pipe buffer size (classic 16 KiB, a quarter of Linux's 64 KiB).
 const PIPE_CAPACITY: usize = 16 * 1024;
 /// Longest a blocking read parks before -EAGAIN (see the header).
@@ -562,6 +565,16 @@ pub(crate) fn copy_in(buf: u64, done: usize, into: &mut [u8]) -> bool {
     aspace.read(buf + done as u64, into)
 }
 
+/// A zeroed heap buffer of `len` bytes, at most `BULK`; None when the
+/// kernel heap is exhausted.
+pub(crate) fn bulk_buf(len: usize) -> Option<Vec<u8>> {
+    let n = len.min(BULK);
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).ok()?;
+    v.resize(n, 0);
+    Some(v)
+}
+
 /// The evdev open behind descriptor `fd` of the current process, if it is one.
 pub fn evdev_file_of(fd: usize) -> Option<Rc<crate::input::EvFile>> {
     let d = process::current()?.fds.get(fd)?;
@@ -683,16 +696,18 @@ pub fn sys_read(fd: u64, buf: u64, len: u64) -> i64 {
 }
 
 fn read_vfs(slot: usize, buf: u64, len: usize) -> i64 {
-    let mut chunk = [0u8; CHUNK];
+    let Some(mut chunk) = bulk_buf(len) else { return -12 }; // -ENOMEM
     let mut done = 0usize;
     while done < len {
-        let n = (len - done).min(CHUNK);
+        let n = (len - done).min(chunk.len());
         let got = match crate::fs::fsys::vfs().read(slot, &mut chunk[..n]) {
             Ok(0) => break, // EOF
             Ok(k) => k,
             Err(e) => return if done > 0 { done as i64 } else { -fs_errno(e) },
         };
         if !copy_out(buf, done, &chunk[..got]) {
+            // Nothing of this chunk is reported: its bytes stay unread.
+            let _ = crate::fs::fsys::vfs().seek(slot, Whence::Cur(-(got as i64)));
             return if done > 0 { done as i64 } else { -EFAULT };
         }
         done += got;
@@ -983,7 +998,7 @@ fn read_pipe(pipe: &Rc<RefCell<Pipe>>, desc: &Rc<FileDesc>, buf: u64, len: usize
 /// the SIGPIPE rule when no reader is left (phase 3.1: terminate by
 /// default, -EPIPE with the signal ignored or caught).
 pub fn sys_write(fd: u64, buf: u64, len: u64) -> i64 {
-    let len = len.min(MAX_RW as u64) as usize;
+    let want = len.min(MAX_RW_FILE as u64) as usize;
     let desc = {
         let Some(cur) = process::current() else { return -EFAULT };
         let Some(d) = cur.fds.get(fd as usize) else { return -EBADF };
@@ -992,6 +1007,7 @@ pub fn sys_write(fd: u64, buf: u64, len: u64) -> i64 {
     if desc.flags() & O_WRITE == 0 {
         return -EBADF;
     }
+    let len = if matches!(&desc.kind, Kind::Vfs(_)) { want } else { want.min(MAX_RW) };
     if len == 0 {
         return 0;
     }
@@ -1032,15 +1048,15 @@ pub fn sys_write(fd: u64, buf: u64, len: u64) -> i64 {
 /// PrismOS, linux/user/fd.rs for Linux): chunk the buffer through user
 /// memory onto the open VFS slot.
 pub(crate) fn write_vfs(slot: usize, buf: u64, len: usize) -> i64 {
-    let mut chunk = [0u8; CHUNK];
+    let Some(mut chunk) = bulk_buf(len) else { return -12 }; // -ENOMEM
     let mut done = 0usize;
     while done < len {
-        let n = (len - done).min(CHUNK);
+        let n = (len - done).min(chunk.len());
         if !copy_in(buf, done, &mut chunk[..n]) {
             return if done > 0 { done as i64 } else { -EFAULT };
         }
         // O_APPEND: the VFS slot re-reads the size on every write.
-        let put = match crate::fs::fsys::vfs().write(slot, &chunk[..n]) {
+        let put = match crate::fs::fsys::write_behind(slot, &chunk[..n]) {
             Ok(0) => return if done > 0 { done as i64 } else { -fs_errno(FsError::NoSpace) },
             Ok(k) => k,
             Err(e) => return if done > 0 { done as i64 } else { -fs_errno(e) },

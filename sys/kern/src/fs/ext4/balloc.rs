@@ -130,6 +130,7 @@ impl Ext4 {
         }
         let i = self.gd_off(g) / self.bs;
         self.gdt_dirty.insert(i);
+        self.txn.gdt.insert(i);
     }
 
     // ------------------------------------------------------------- geometry
@@ -336,6 +337,7 @@ impl Ext4 {
             self.gd_finish(g);
             self.free_blocks -= n as u64;
             self.sb_dirty = true;
+            self.txn.sb = true;
             return Ok((self.group_start(g) + i as u64, n));
         }
         Err(if bad { FsError::Corrupt } else { FsError::NoSpace })
@@ -372,6 +374,7 @@ impl Ext4 {
             self.gd_finish(g);
             self.free_blocks += freed as u64;
             self.sb_dirty = true;
+            self.txn.sb = true;
             blk += n as u64;
             left -= n as u64;
         }
@@ -435,6 +438,7 @@ impl Ext4 {
             self.gd_finish(g);
             self.free_inodes -= 1;
             self.sb_dirty = true;
+            self.txn.sb = true;
             return Ok(g * self.g.ipg + i as u32 + 1);
         }
         Err(if bad { FsError::Corrupt } else { FsError::NoSpace })
@@ -484,6 +488,7 @@ impl Ext4 {
             self.gd_finish(g);
             self.free_inodes += 1;
             self.sb_dirty = true;
+            self.txn.sb = true;
         }
         Ok(())
     }

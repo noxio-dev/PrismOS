@@ -372,7 +372,11 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
     // zeros beyond EOF.
     if let Some(slot) = file {
         let vfs = crate::fs::fsys::vfs();
-        let mut chunk = [0u8; 512];
+        let Some(mut chunk) = crate::user::fd::bulk_buf(backed as usize) else {
+            // SAFETY: syscall context, our CR3 is live.
+            unsafe { aspace.unmap(start, backed) };
+            return -ENOMEM;
+        };
         let mut pos = 0u64;
         while pos < backed {
             let n = (backed - pos).min(chunk.len() as u64) as usize;

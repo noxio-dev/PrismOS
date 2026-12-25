@@ -32,6 +32,7 @@ use super::disk::*;
 use super::extent::{map_block, ExtTree};
 use super::Ext4;
 use crate::fs::vfs::{FsError, FsResult};
+use alloc::collections::BTreeSet;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -76,6 +77,8 @@ pub(super) struct Journal {
     /// s_start with sequence s_sequence).
     first_seq: u32,
     pub(super) start: u64,
+    /// The file-system blocks with an image in the pending log.
+    pub(super) logged: BTreeSet<u64>,
     tag_size: usize,
     uuid: [u8; 16],
     /// The original journal superblock image: updates are read-modify-write
@@ -150,7 +153,7 @@ impl Journal {
         // Clean journal: s_sequence is the next sequence to write; dirty:
         // the first one to replay (replay() advances next_seq itself).
         let next_seq = if start == 0 { seq.max(1) } else { seq.max(1) };
-        Some(Ok(Journal { ino, tree, len, head: start.max(1), next_seq, first_seq: seq.max(1), start, tag_size, uuid, sb_img }))
+        Some(Ok(Journal { ino, tree, len, head: start.max(1), next_seq, first_seq: seq.max(1), start, logged: BTreeSet::new(), tag_size, uuid, sb_img }))
     }
 
     fn pblk_of(&self, _fs: &Ext4, lblk: u64) -> FsResult<u64> {
@@ -167,6 +170,29 @@ impl Journal {
         fs.dev.write(p * fs.spb, buf).map_err(FsError::from)
     }
 
+    /// Write consecutive log blocks starting at `lblk` (wrapping around),
+    /// one device write per physically contiguous run.
+    fn write_log_run(&self, fs: &Ext4, lblk: u64, buf: &[u8]) -> FsResult<()> {
+        let bs = fs.bs;
+        let mut pos = lblk;
+        let (mut run_at, mut run_p, mut next_p) = (0usize, 0u64, 0u64);
+        for i in 0..buf.len() / bs {
+            let p = self.pblk_of(fs, pos)?;
+            if i == 0 {
+                run_p = p;
+            } else if p != next_p {
+                fs.dev.write(run_p * fs.spb, &buf[run_at..i * bs])?;
+                (run_at, run_p) = (i * bs, p);
+            }
+            next_p = p + 1;
+            pos = step(pos, self.len);
+        }
+        if run_at < buf.len() {
+            fs.dev.write(run_p * fs.spb, &buf[run_at..])?;
+        }
+        Ok(())
+    }
+
     /// Number of free log blocks between `head` and `start` (circular).
     fn free_blocks(&self) -> u64 {
         if self.start == 0 {
@@ -176,6 +202,11 @@ impl Journal {
         } else {
             self.start - self.head - 1
         }
+    }
+
+    /// Less than a quarter of the log is left.
+    pub(super) fn nearly_full(&self) -> bool {
+        self.free_blocks() < self.len / 4
     }
 
     /// Write the journal superblock: a read-modify-write of the original
@@ -283,7 +314,9 @@ impl Journal {
         self.start = 0;
         self.head = 1;
         self.write_sb(fs)?;
-        fs.dev.flush().map_err(FsError::from)
+        fs.dev.flush().map_err(FsError::from)?;
+        self.logged.clear();
+        Ok(())
     }
 
     // ------------------------------------------------------------ writer
@@ -312,6 +345,10 @@ impl Journal {
         let txn_start = if self.head == 0 { 1 } else { self.head };
         let seq = self.next_seq;
         let mut pos = txn_start;
+
+        // The log image up to the commit block, written in as few device
+        // writes as the journal's layout allows.
+        let mut log: Vec<u8> = Vec::with_capacity((need - 1) * bs);
 
         // Descriptor blocks (several when the tag list overflows).
         let mut idx = 0usize;
@@ -354,20 +391,22 @@ impl Journal {
                     off += 16;
                 }
             }
-            self.write_log(fs, pos, &desc)?;
+            log.extend_from_slice(&desc);
             pos = step(pos, self.len);
             // The data blocks of this descriptor.
             for k in 0..n {
-                let mut data = blocks[idx + k].1.clone();
-                if le32(&data, 0) == JBD2_MAGIC {
+                let data = &blocks[idx + k].1;
+                let at = log.len();
+                log.extend_from_slice(data);
+                if le32(data, 0) == JBD2_MAGIC {
                     // Escaped: the stored image is zeroed in its first word.
-                    put32(&mut data, 0, 0);
+                    put32(&mut log, at, 0);
                 }
-                self.write_log(fs, pos, &data)?;
                 pos = step(pos, self.len);
             }
             idx += n;
         }
+        self.write_log_run(fs, txn_start, &log)?;
 
         // Commit block, then publish: flush the device before the journal
         // superblock claims the transaction.
@@ -380,12 +419,20 @@ impl Journal {
         }
         self.write_log(fs, pos, &commit)?;
         fs.dev.flush().map_err(FsError::from)?;
-        if self.start == 0 {
+        self.logged.extend(blocks.iter().map(|b| b.0));
+        let was_clean = self.start == 0;
+        if was_clean {
             self.start = txn_start;
             self.first_seq = seq;
         }
         self.next_seq = seq + 1;
         self.head = step(pos, self.len);
+        // The superblock names the oldest pending transaction: it changes
+        // only when the log goes from empty to not empty (a replay finds
+        // the later transactions by their sequence numbers).
+        if !was_clean {
+            return Ok(());
+        }
         // The in-memory state only advances when the superblock write
         // really happened; otherwise it must keep matching the disk.
         let published = self.write_sb(fs).and_then(|_| fs.dev.flush().map_err(FsError::from));

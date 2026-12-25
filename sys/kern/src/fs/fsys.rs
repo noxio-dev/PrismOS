@@ -22,6 +22,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 /// Interior-mutable global for state only touched from the (single) shell
 /// context: no IRQ handler and no second CPU ever looks at it.
@@ -520,6 +521,47 @@ fn user_str(ptr: u64) -> Result<String, i64> {
             Err(_) => Err(-22), // a non-utf8 string is not a path
         },
         Err(e) => Err(e),
+    }
+}
+
+/// Longest a program's file write waits for its commit (Linux: 5 s).
+const COMMIT_MS: u64 = 1000;
+/// When the oldest write not committed yet was made (ms, 0 = none).
+static PENDING_SINCE: AtomicU64 = AtomicU64::new(0);
+
+/// A program's file write: committed by `background_commit` at the latest.
+pub fn write_behind(slot: usize, data: &[u8]) -> vfs::FsResult<usize> {
+    let r = vfs().write_behind(slot, data);
+    if PENDING_SINCE.load(Ordering::Relaxed) == 0 {
+        PENDING_SINCE.store(crate::hw::tick::uptime_ms().max(1), Ordering::Relaxed);
+    }
+    r
+}
+
+/// Commit the pending file writes once they are `COMMIT_MS` old.  Called by
+/// the scheduler, interrupts masked: from its idle loop, and by the tick when
+/// it interrupts user code -- no file system operation is under way in either.
+pub fn background_commit() {
+    let since = PENDING_SINCE.load(Ordering::Relaxed);
+    if since == 0 {
+        return;
+    }
+    let age = crate::hw::tick::uptime_ms().saturating_sub(since);
+    if age < COMMIT_MS {
+        // The machine may go idle without a tick: be woken for it.
+        crate::arch::irq::arm_timer_at(crate::arch::clock::now_ns() + (COMMIT_MS - age) * 1_000_000);
+        return;
+    }
+    commit_now();
+}
+
+/// Commit the pending file writes, if any.
+pub fn commit_now() {
+    if PENDING_SINCE.swap(0, Ordering::Relaxed) == 0 {
+        return;
+    }
+    if let Err(e) = vfs().commit_pending() {
+        crate::kprintln!("WARNING: file system commit failed: {}", e.as_str());
     }
 }
 
