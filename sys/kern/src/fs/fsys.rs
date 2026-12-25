@@ -157,17 +157,17 @@ fn module_field_is(field: &[u8], want: &[u8]) -> bool {
     &field[..n] == want
 }
 
+fn rootfs_module(bi: &BootInfo) -> Option<&crate::boot::Module> {
+    bi.modules()
+        .iter()
+        .find(|m| module_field_is(&m.kind, b"rootfs") || module_field_is(&m.name, b"rootfs"))
+}
+
 /// Mount the rootfs module when the loader provided one; returns true on
 /// success.
 fn try_mem_root(bi: Option<&BootInfo>) -> bool {
     let Some(bi) = bi else { return false };
-    let Some(m) = bi
-        .modules()
-        .iter()
-        .find(|m| module_field_is(&m.kind, b"rootfs") || module_field_is(&m.name, b"rootfs"))
-    else {
-        return false;
-    };
+    let Some(m) = rootfs_module(bi) else { return false };
     let sectors = m.size / 512;
     if sectors == 0 {
         crate::kprintln!("WARNING: rootfs module is empty");
@@ -272,6 +272,11 @@ pub fn mount(f: &Found, path: &str, read_only: bool) -> Result<(), FsError> {
 /// read-only (no journal replay, nothing written to a foreign Linux root);
 /// with no match the first volume is used, as before.
 fn pick_root(found: &[Found]) -> Option<Found> {
+    find_system(found).or_else(|| found.first().copied())
+}
+
+/// The first volume of `found` that holds the system.
+fn find_system(found: &[Found]) -> Option<Found> {
     for f in found {
         let Some(dev) = open_dev(f) else { continue };
         let Ok(fs) = Ext4::mount_ro(dev) else { continue };
@@ -284,7 +289,14 @@ fn pick_root(found: &[Found]) -> Option<Found> {
             return Some(*f);
         }
     }
-    found.first().copied()
+    None
+}
+
+/// Can `init` already find the system, on the disks registered so far or in
+/// the loader's rootfs module?  Boot context, before `init`.
+#[cfg(target_arch = "x86_64")]
+pub fn system_present(bi: &BootInfo) -> bool {
+    rootfs_module(bi).is_some() || find_system(&scan()).is_some()
 }
 
 /// Frames below this many free pages are never handed to a tmpfs: the

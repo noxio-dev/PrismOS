@@ -189,10 +189,29 @@ fn wait(ms: u64, mut cond: impl FnMut() -> bool) -> bool {
 }
 
 /// Wait for slot `mask` of disk `d` to complete.  With interrupts on this
-/// is truly interrupt-driven (`irq::wait` sleeps until the MSI lands);
+/// it polls for `POLL_US`, then sleeps until the MSI lands (`irq::wait`);
 /// otherwise (IF=0 context, or after a time-out) it falls back to polling.
 fn wait_slots(d: usize, mask: u32, ms: u64) -> Result<(), BlkError> {
+    let irqs_on = crate::arch::irq::enabled();
+    let r = wait_slots_inner(d, mask, ms, irqs_on);
+    if irqs_on {
+        crate::arch::irq::enable(); // the inner loop may return masked
+    }
+    r
+}
+
+/// Busy-poll window before sleeping: an SSD (or a virtual disk) answers well
+/// within it, which saves the interrupt round trip.
+const POLL_US: u64 = 200;
+
+fn wait_slots_inner(d: usize, mask: u32, ms: u64, irqs_on: bool) -> Result<(), BlkError> {
     let Some(disk) = st().disks[d].as_ref() else { return Err(BlkError::Io) };
+    let poll_until = if crate::arch::clock::precise() {
+        crate::arch::clock::now_ns() + POLL_US * 1000
+    } else {
+        0
+    };
+    let mut masked = false;
     let port = disk.port;
     let deadline = crate::hw::tick::uptime_ms() + ms;
     loop {
@@ -215,7 +234,17 @@ fn wait_slots(d: usize, mask: u32, ms: u64) -> Result<(), BlkError> {
         if crate::hw::tick::uptime_ms() >= deadline {
             return Err(BlkError::Timeout);
         }
-        if crate::arch::irq::enabled() {
+        if irqs_on && !(poll_until != 0 && crate::arch::clock::now_ns() < poll_until) {
+            // Going to sleep: mask interrupts and look at the hardware once
+            // more first.  Checking with interrupts on and then sleeping
+            // loses the wake-up when the MSI lands in between, and the
+            // command then costs a whole timer tick (10 ms).
+            if !masked {
+                crate::arch::irq::disable();
+                masked = true;
+                continue;
+            }
+            masked = false;
             // Truly interrupt-driven: sleep until the MSI (or the tick)
             // lands.  `wait` is enable+sleep with no trailing disable: the
             // interrupt handler's return brings the enabled state back, so
@@ -224,6 +253,7 @@ fn wait_slots(d: usize, mask: u32, ms: u64) -> Result<(), BlkError> {
             // here froze the shell after the first disk access (sleeping
             // with interrupts off).
             crate::arch::irq::wait();
+            crate::arch::irq::enable(); // arm64's `wait` leaves them masked
         } else {
             core::hint::spin_loop();
         }
@@ -384,7 +414,7 @@ pub fn on_irq() {
         return;
     }
     s.pub_irqs.fetch_add(1, Ordering::Relaxed);
-    wr(s.hba + HBA_IS, 0xFFFF_FFFF);
+    let ports = rd(s.hba + HBA_IS);
     for d in s.disks.iter().flatten() {
         let port = d.port;
         let is = prd(port, P_IS);
@@ -415,6 +445,10 @@ pub fn on_irq() {
             }
         }
     }
+    // The controller's summary goes last (AHCI 1.3, 10.7.2.1): a bit cleared
+    // while its port still has PxIS set comes straight back, and with no new
+    // 0 -> 1 edge the next completion would not send an MSI.
+    wr(s.hba + HBA_IS, ports);
 }
 
 // -------------------------------------------------------------------- init

@@ -4,6 +4,8 @@
 // Kernel utilities: line editing, print macros, the kernel log ring (dmesg),
 // the symbol table (kallsyms) and the in-kernel unit test framework.
 
+#[cfg(target_arch = "x86_64")]
+pub mod bootprof;
 pub mod cube;
 pub mod format;
 pub mod kallsyms;

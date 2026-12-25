@@ -294,6 +294,20 @@ pub fn current_cpu() -> usize {
 
 // ------------------------------------------------------------- BSP side
 
+/// Spin until `cond` holds, for `ms` milliseconds at most.
+fn spin_until(ms: u64, cond: impl Fn() -> bool) -> bool {
+    let end = crate::hw::tick::uptime_ms() + ms;
+    loop {
+        if cond() {
+            return true;
+        }
+        if crate::hw::tick::uptime_ms() >= end {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+}
+
 /// Bring up every enabled AP from the MADT.  Returns the number of CPUs
 /// online afterwards (>= 1: the BSP counts).
 pub fn init() -> usize {
@@ -312,6 +326,21 @@ pub fn init() -> usize {
         bsp.online.store(true, Ordering::Release);
     }
     N_ONLINE.store(1, Ordering::Relaxed);
+
+    // INIT to every AP at once: the 10 ms they need afterwards are then
+    // waited for once, not once per CPU.  They sit in wait-for-SIPI until
+    // the loop below starts them one by one (they share the trampoline).
+    let mut sent = false;
+    for e in &a.cpus[..a.n_cpus] {
+        if e.enabled && e.apic_id != bsp_lapic {
+            // SAFETY: privileged LAPIC IPI write from the BSP.
+            unsafe { crate::arch::apic::send_ipi(e.apic_id, 0x500) }; // INIT, edge, assert
+            sent = true;
+        }
+    }
+    if sent {
+        crate::hw::tick::spin_ms(10);
+    }
 
     let mut next = 1usize; // next kernel cpu index to hand out
     for e in &a.cpus[..a.n_cpus] {
@@ -339,21 +368,17 @@ pub fn init() -> usize {
             )
         };
 
-        // INIT-SIPI-SIPI (Intel SDM Vol 3A, chapters 8.4 and 10.4).
+        // INIT-SIPI-SIPI (Intel SDM Vol 3A, chapters 8.4 and 10.4); the INIT
+        // went out above.  The second SIPI is for an AP that missed the
+        // first: one that is up already does not need it.
         // SAFETY: privileged LAPIC IPI writes from the BSP.
-        unsafe {
-            crate::arch::apic::send_ipi(e.apic_id, 0x500); // INIT, edge, assert
-            crate::hw::tick::spin_ms(10);
-            crate::arch::apic::send_ipi(e.apic_id, 0x600 | SIPI_VECTOR as u64); // SIPI
-            crate::hw::tick::spin_ms(1);
-            crate::arch::apic::send_ipi(e.apic_id, 0x600 | SIPI_VECTOR as u64); // SIPI again
-        }
-        // Wait for the AP to come online (a few hundred ms on real hardware,
-        // instant under TCG).
-        let mut waited = 0u64;
-        while !slot.online.load(Ordering::Acquire) && waited < 3000 {
-            crate::hw::tick::spin_ms(1);
-            waited += 1;
+        unsafe { crate::arch::apic::send_ipi(e.apic_id, 0x600 | SIPI_VECTOR as u64) };
+        let online = || slot.online.load(Ordering::Acquire);
+        if !spin_until(2, online) {
+            // SAFETY: as above.
+            unsafe { crate::arch::apic::send_ipi(e.apic_id, 0x600 | SIPI_VECTOR as u64) };
+            // A few hundred ms on real hardware, instant under TCG.
+            spin_until(3000, online);
         }
         if slot.online.load(Ordering::Acquire) {
             next += 1;
@@ -404,8 +429,8 @@ pub fn n_online() -> usize {
     N_ONLINE.load(Ordering::Acquire) as usize
 }
 
-/// Ping every online AP; returns (answered, aps).  The caller waits, then
-/// compares per-CPU IPI counters.
+/// Ping every online AP; returns (answered, aps).  Waits until all of them
+/// answered (their IPI counter moved), 50 ms at most.
 pub fn ipi_ping_all() -> (usize, usize) {
     let mut before = [0u64; acpi::MAX_CPUS];
     let mut after = [0u64; acpi::MAX_CPUS];
@@ -425,7 +450,12 @@ pub fn ipi_ping_all() -> (usize, usize) {
             unsafe { crate::arch::apic::send_ipi(c.lapic, AP_IPI as u64) };
         }
     }
-    crate::hw::tick::spin_ms(50);
+    spin_until(50, || {
+        (0..n).all(|k| {
+            let c = cpu_at(idx[k]);
+            idx[k] == 0 || !c.online.load(Ordering::Acquire) || c.ipis.load(Ordering::Relaxed) > before[k]
+        })
+    });
     let mut answered = 0;
     let mut aps = 0;
     for k in 0..n {
