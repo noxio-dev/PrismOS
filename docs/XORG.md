@@ -1,6 +1,13 @@
 # Xorg roadmap for PrismOS
 
 Status and plan for running an X server (Xorg) on PrismOS.
+
+**Where it stands**: Xorg 21.1.12 runs on PrismOS and starts at multi-user
+boot (`startx.service`) with twm, xclock and three xterm.  Keyboard, mouse,
+MIT-SHM and software GLX (Mesa) work.  Under QEMU/KVM the server starts in
+about 0.3 s, and the three xterm are up about 2 s after the kernel starts.
+What is left is in [section 5](#5-after-xorg).
+
 Basis: analysis of the repository as read (Rust kernel, mlibc port,
 `docs/ROADMAP.md`, `docs/SYSCALLS.md`).
 
@@ -40,7 +47,7 @@ Basis: analysis of the repository as read (Rust kernel, mlibc port,
 - [x] `getrlimit` / `setrlimit` / `prlimit64` (117..119, kernel side: stored and
       reported, **not enforced**; defaults are the real system sizes; mlibc `GetRlimit` / `SetRlimit` wired -- mlibc has no
       prlimit tag, so 119 stays reachable only through `syscall()`)
-- [x] `mlock` / `munlock` (120, 121: a range check, there is no swap; mlibc `Mlock` / `Munlock`
+- [x] `mlock` / `munlock` (120, 121: pins the range against swap; mlibc `Mlock` / `Munlock`
       wired; no `mlockall` tag, no kernel call)
 - [x] `sched_getaffinity` / `sched_setaffinity` (122, 123: one CPU, mask `0x1`);
       `sched_yield` is the existing syscall 4 (`Yield` sysdep already there);
@@ -53,10 +60,10 @@ Basis: analysis of the repository as read (Rust kernel, mlibc port,
 
 ### 2.4b Networking / hardware discovery
 - [ ] `SOCK_DGRAM` / `SOCK_SEQPACKET` on AF_UNIX
-- [ ] `AF_NETLINK` (uevent) -- only if a real libudev/libinput is wanted
-- [ ] `AF_INET` -- optional (`Xorg -nolisten tcp`)
+- [ ] `AF_NETLINK` (uevent) -- not needed so far, only if a real libudev/libinput is wanted
+- [x] `AF_INET` / `AF_INET6` sockets exist (syscalls 90-102); X over TCP is untested
 - [ ] `/sys/bus/pci` (only if a `libpciaccess`-based driver is targeted)
-- [ ] udev: either `-Dudev=false`, or a static fake libudev
+- [x] udev: not needed, the server is built with `-Dudev=false` and `xorg.conf` names the devices
 
 ## 3. Userspace ports
 
@@ -83,9 +90,9 @@ Suggested build order:
         `libpthread-stubs`, `libXau`, `xcb-proto`, `libxcb`, `libX11`.
         Built and validated under PrismOS through working X11 clients
         (`xterm`, `xeyes`) and `xdpyinfo`.
-6b. [ ] `libxkbfile` (`ports/xkbcvtfile`, stage `xkbfile`) -- **after step 6**, a hard `xorg-server` dependency
-7. [ ] `xkbcomp` + `xkeyboard-config` (the server execs `xkbcomp` at start-up to compile keymaps) -- port `ports/xkbcomp`
-        (`make xkbcomp`).  Written; xkb data stage run on the host, `xkbcomp` itself **not run** (see its README)
+6b. [x] `libxkbfile` (`ports/xkbcvtfile`, stage `xkbfile`) -- **after step 6**, a hard `xorg-server` dependency
+7. [x] `xkbcomp` + `xkeyboard-config` (the server execs `xkbcomp` at start-up to compile keymaps) -- port `ports/xkbcomp`
+        (`make xkbcomp`).  Runs under PrismOS at every server start
 8. [x] `xorg-server` -- port `ports/xserver`:
         21.1.12, `prismos` patch, dynamic PIE.
         Built and booted under PrismOS. Xorg creates
@@ -97,25 +104,29 @@ Suggested build order:
         MIT-SHM advertised by the server (M8).
 9. [x] input driver: `xf86-input-evdev`
         Keyboard and mouse validated under PrismOS.
-10. [ ] `xinit` (`xinit` + `startx`), `xauth`, and a test client (see 3.3)
-11. [ ] build tooling: cross `meson` / `ninja`, `pkg-config` (the existing
-        `cross.txt` in `ports/toolchain` is the starting point; the xorg ports each write their own
-        cross file, FreeType's adds `sys_root`)
+10. [x] `xinit` (`xinit` + `startx`, `ports/xinit`), `xauth` (`ports/xauth`)
+11. [x] Mesa 24.3.4 (`ports/mesa`): software GLX (`libGL`, `swrast_dri.so`), `libglx.so` in the server, `glxgears`
+12. [x] window manager and clients: `twm`, `xterm`, `xclock`, `xcalc`, `xeyes`, `xsetroot`, `xdpyinfo`, `feh`
+13. [x] keyboard layouts: `setxkbmap` and `xmodmap` (`ports/xkbtools`), Xlib locale data in `/usr/share/X11/locale`.
+        Dead keys do not compose yet (C locale only)
+14. [ ] build tooling: one shared cross file for `meson` (each xorg port still writes its own)
 
-### 3.1 Target `xorg-server` configuration
+### 3.1 `xorg-server` configuration
+
+The options `ports/xserver/build.sh` passes (the main ones; the script is the
+reference):
 
 ```
-meson setup build \
-  -Dudev=false -Dudev_kms=false \
-  -Dglamor=false -Ddri3=false -Ddri2=false -Dglx=false \
-  -Dsecure-rpc=false -Dsystemd_logind=false \
-  -Dxorg=true -Dxephyr=false -Dxnest=false -Dxvfb=false \
-  -Dxkb_dir=/usr/share/X11/xkb \
-  -Dxkb_output_dir=/var/lib/xkb
+-Dudev=false -Dudev_kms=false -Dpciaccess=false
+-Dglx=true -Dglamor=false -Ddri1=false -Ddri2=false -Ddri3=false
+-Dsecure-rpc=false -Dsystemd_logind=false -Dxdmcp=false
+-Dxorg=true -Dxephyr=false -Dxnest=false -Dxvfb=false -Dxwayland=false
+-Dfallback_input_driver=evdev -Ddefault_font_path=built-ins
+-Dxkb_dir=/usr/share/X11/xkb -Dxkb_output_dir=/var/lib/xkb
 ```
 
 Test launch: `Xorg -nolisten tcp -nohotplug -noreset :0 vt1`
-with a minimal `xorg.conf` (`Driver "modesetting"`, `kmsdev
+with the image's `/etc/X11/xorg.conf` (`Driver "modesetting"`, `kmsdev
 "/dev/dri/card0"`, evdev for input, `AutoAddDevices off`).
 
 ### 3.2 Module loading
@@ -131,48 +142,42 @@ with a minimal `xorg.conf` (`Driver "modesetting"`, `kmsdev
       shaped like an Xorg module (constructor, initialised data, relocated function-pointer table, imports
       from libc **and from the host executable**, a general-dynamic TLS variable); 16 checks, run by
       `boot_test.py`'s userland scenario (`dltest: 16/16 checks passed`).  The stage also asserts the
-      exports and the ELF shape.  `dltest` itself still has to be run under QEMU, but the same shape
-      (dynamic PIE, host-executable imports, TLS) is now proven in production by the boot of `Xorg` (M4).
-- [ ] plan B: build `modesetting`, `fb`, `evdev` statically into the server
+      exports and the ELF shape.  The same shape (dynamic PIE, host-executable imports, TLS) is proven
+      in production by `Xorg` and its modules.
+- plan B (`modesetting`, `fb`, `evdev` built statically into the server) was not needed
 
 ### 3.3 Critical path to `startx`
 
-The shortest road from where the tree is to `startx` bringing up Xorg and one
-client.  Each step unlocks the next; nothing here needs more than the ports
-above plus the few kernel checks at the end.
+**All of it is done**; the table stays as the build order and dependency map
+of the ports.
 
 | # | Step | Needs | Gives |
 |---|------|-------|-------|
 | 1 | steps 1-4 of section 3 (`make xorg libdrm pixman xfont`) | `make mlibc` | `xfont2.pc`, `pixman-1.pc`, `libdrm.pc`, protocol headers |
-| 2 | `libxcvt` (done) | 1 | `libxcvt.pc`, `libxcvt.a` |
-| 3 | `libpthread-stubs`, `libXau`, `xcb-proto`, `libxcb`, `libX11` (`make xcore`) | `xtrans`, `xorgproto` (done) | `x11.pc`: needed by `libxkbfile`, `xkbcomp` and `xinit` |
+| 2 | `libxcvt` | 1 | `libxcvt.pc`, `libxcvt.a` |
+| 3 | `libpthread-stubs`, `libXau`, `xcb-proto`, `libxcb`, `libX11` (`make xcore`) | `xtrans`, `xorgproto` | `x11.pc`: needed by `libxkbfile`, `xkbcomp` and `xinit` |
 | 3b | `libxkbfile` | 3 | `xkbfile.pc` |
 | 4 | `xkbcomp`, `xkeyboard-config` | 3, 3b | keymap compiler + `/usr/share/X11/xkb` |
-| 5 | `xorg-server` (3.1) -- **done (M4)** | 1, 2, 3b, 4 | `Xorg`, `modesetting_drv.so`, `libfb.so`, `libshadow.so`, ... |
+| 5 | `xorg-server` (3.1) | 1, 2, 3b, 4 | `Xorg`, `modesetting_drv.so`, `libfb.so`, `libshadow.so`, ... |
 | 6 | `xf86-input-evdev` (+ `libevdev`, `mtdev`) | 5 | keyboard and mouse on `/dev/input/event0/1` |
 | 7 | `xinit` (`startx`), `xauth`, a test client | 3, 5 | `startx` |
 | 8 | image packaging (`make root`) | all | `/usr/bin/Xorg`, modules, xkb data, `xorg.conf` |
 
-Notes that change the order or the effort:
+Notes on the order:
 
 - **`libX11` is on the path even though the server does not link it**:
   `xkbcomp` and `xinit` do.  Without them the server starts, but nothing
   compiles a keymap and `startx` cannot wait for the server.
-- **A test client of our own is faster than the usual ones.**  `xdpyinfo`,
-  `xev`, `xterm` pull `libXext`, `libXt`, `libXaw`, ... An in-tree `xhello`
-  (like `xfonttest`: opens the display through `libxcb`, maps one window,
-  paints it, exits) reaches M5 and M7 without the toolkit stack; `startx`
-  runs it from `~/.xinitrc`.  The real clients come after.
 - **Fonts need no data files on first boot**: libXfont2's built-in fonts
   (`--enable-builtins`, on by default) provide `fixed` and `cursor`, which
   is what the server insists on.  `xfont2.pc` is therefore the only font
-  requirement, `fonts-misc` can wait.
+  requirement; no `fonts-misc` in the image yet.
 - **`Xorg` is a dynamic PIE linked `--export-dynamic`** (plan A of 3.2):
   `modesetting_drv.so` and the `libfb` / `libshadow` modules are `dlopen`ed
   and bind to the server's own symbols.  `ports/toolchain/dltest` already
   exercises exactly this shape, and the 4 MiB executable cap is gone
   (phase 3, "streams each `PT_LOAD`"), so the server's size is not a
-  constraint.  Plan B (3.2, built-in drivers) stays the fallback.
+  constraint.
 - **Decisions the first `meson setup` of `xorg-server` forces** -- now
   settled by the M4 build; keep the tarball's own `meson_options.txt` as the
   reference rather than this list (`libpciaccess` / PCI probe, SHA-1
@@ -186,14 +191,12 @@ Kernel checks before M4 (a grep of `sys/kern/src` for each, not a boot):
   `EVIOCGBIT`, `/dev/urandom`, `uname`.
 - **absent**: **`iopl` / `ioperm`**.  On x86 the server's `xf86EnableIO`
   asks for I/O port access; with the `modesetting` driver nothing needs the
-  ports, so the cheap fix is a syscall that succeeds without granting
-  anything (to confirm at M4: if the server only warns, nothing to do).
+  ports, and the server starts without them.
   There is also no `/dev/mem`, which is intended: nothing on this path
   should open it.
 - **resolved at M4**: `DRM_IOCTL_SET_MASTER` / `DROP_MASTER` and the dumb
   buffer `MAP_DUMB` + `mmap` of `/dev/dri/card0` are exercised by the boot
-  itself -- `Xorg :0 -retro` runs with the modesetting driver on top of them
-  (also settled: `iopl` / `ioperm` did not block the start-up).
+  itself -- `Xorg :0 -retro` runs with the modesetting driver on top of them.
 
 ## 4. Validation milestones
 
@@ -204,15 +207,19 @@ Kernel checks before M4 (a grep of `sys/kern/src` for each, not a boot):
 | M3 | `libdrm`: `drmModeGetResources()` returns the virtual connector -- **done** (`drmtest` PASS) |
 | M3b | `xfonttest`: `xfonttest: N/N checks passed` (zlib, FreeType, libfontenc, libXfont2 linked and running) -- **done, 9/9** |
 | M4 | `Xorg :0` starts and shows a gray background (modesetting, shadow fb) -- **done**: `Xorg :0 -retro` boots, gray root, socket `/tmp/.X11-unix/X0` created |
-| M5 | a client connects through `/tmp/.X11-unix/X0` (socket exists, client still to run; `xcoretest` / `xhello`) |
-| M6 | keyboard and mouse respond (`xev`) |
-| M7 | `xterm` or `xclock` shows a window |
-| M8 | MIT-SHM active (`xdpyinfo` lists `MIT-SHM`) |
-| M9 | `startx` from a login shell: `Xorg` up on vt1, `~/.xinitrc` client visible, clean exit back to the shell |
+| M5 | a client connects through `/tmp/.X11-unix/X0` -- **done** (`xterm`, `xeyes`, `xdpyinfo`) |
+| M6 | keyboard and mouse respond -- **done** |
+| M7 | `xterm` or `xclock` shows a window -- **done** |
+| M8 | MIT-SHM active (`xdpyinfo` lists `MIT-SHM`) -- **done** |
+| M9 | `startx` brings up `Xorg` and the `xinitrc` clients -- **done** at boot (`startx.service`); still to check: started from a login shell, with a clean exit back to it |
 
 ## 5. After Xorg
 
-- [ ] C++ (phase 4.3) for Mesa (llvmpipe/softpipe), then XFCE
-- [ ] Mesa + DRI3 + `memfd` / PRIME
-- [ ] a light window manager (`twm`, `openbox`) before XFCE
-- [ ] a real GPU driver (virtio-gpu) to move off the firmware framebuffer
+- [x] C++ (phase 4.3) and Mesa with software rendering
+- [x] a light window manager (`twm`)
+- [ ] dead keys and UTF-8 input (needs more than the C locale)
+- [ ] XFCE.  Ports written: GLib (`ports/glib`) and GTK3's dependencies (`ports/gtk-deps`: D-Bus, Fontconfig,
+      HarfBuzz, Cairo, Pango...); neither is in the image yet.  Then GTK3 itself, then XFCE
+- [ ] faster client start: `mmap` copies the whole file for every process, a page cache would load only the
+      pages used and share them (Mesa's `libgallium` alone is 16.5 MB)
+- [ ] a real GPU driver (virtio-gpu) to move off the firmware framebuffer, then DRI3 + `memfd` / PRIME
