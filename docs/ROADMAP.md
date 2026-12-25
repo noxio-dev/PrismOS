@@ -146,7 +146,7 @@ Beyond (nice to have)
 - [ ] other file systems: FAT32 R/W in the kernel
 - [ ] graphics: framebuffer userspace API, a minimal window system
 - [x] desktop, first step: Xorg (`docs/XORG.md`) on DRM/KMS with evdev input, Mesa software GLX, `startx` / `xinit`, started at multi-user boot with twm, xterm and xclock; also xcalc, xeyes, feh, glxgears; keyboard layouts through `setxkbmap` and `xmodmap`, dead keys, copy and paste (`xterm`, `xclip`)
-- [ ] desktop, next: XFCE (GLib and the GTK3 dependencies work: `make glib`, `make gtk-deps`; GTK3 itself is not ported), then a real GPU driver
+- [ ] desktop, next: XFCE (GTK3 works: `make gtk3`; xfwm4 and the rest are not ported), then a real GPU driver
 - [x] start-up time: kernel boot from 8.2 s to about 0.1 s (`bootprof` on the kernel command line prints where the time goes), Xorg from 4.4 s to about 0.3 s, both under QEMU/KVM
 - [ ] known gaps: `timeout` ends late (no `sigsuspend` in the libc), futex timed waits stop at 10 s, sshd refuses connections (no `chroot`)
 - [ ] AArch64 port of the kernel and loader (started: `docs/ARM64.md`)

@@ -271,6 +271,11 @@ cross_pkg() {
 		$extra "$@" \
 		> "$WORK/$p-configure.log" 2>&1 \
 		|| { tail -n 40 "$WORK/$p-configure.log" >&2; die "$p configure failed (log: $WORK/$p-configure.log, config.log in $WORK/$p)"; }
+	# prism-cc links --whole-archive after the archives, where it does nothing:
+	# libX11.so lost what only its libxkb.la, libxcms.la... define (125
+	# functions, XkbGetControls among them).  Without the flag libtool
+	# unpacks these archives and links their objects.
+	sed -i 's/^whole_archive_flag_spec=.*/whole_archive_flag_spec=""/' libtool
 	say "$p" "make -j$JOBS"
 	make -j"$JOBS" > "$WORK/$p-build.log" 2>&1 \
 		|| { tail -n 40 "$WORK/$p-build.log" >&2; die "$p build failed (log: $WORK/$p-build.log)"; }

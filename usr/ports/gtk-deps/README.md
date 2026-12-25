@@ -14,7 +14,8 @@ libraries, and installs into `build/xorg-native/sysroot`:
 
 Once built, `make` puts the libraries, the D-Bus programs, their configuration
 and `/etc/fonts` in the image (`mk/image.mk`).  The only font is `yudit.ttf`,
-the one feh comes with; it lacks letters such as `à` and `ê`, which show as boxes.
+the one feh comes with; it lacks letters such as `à` and `ê`, which show as
+boxes.  `make gtk3` brings DejaVu instead.
 
 ## Test
 
