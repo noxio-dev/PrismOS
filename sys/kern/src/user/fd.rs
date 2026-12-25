@@ -829,6 +829,7 @@ fn console_deliver(buf: u64, chunk: &[u8], got: usize) -> i64 {
 fn read_tty(which: tty::Term, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 {
     let nonblock = desc.flags() & O_NONBLOCK != 0;
     let mut start = uptime_ms();
+    let entered = start;
     let want = len.min(CHUNK);
     let mut chunk = [0u8; CHUNK];
     let wname = match which {
@@ -882,6 +883,13 @@ fn read_tty(which: tty::Term, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 
                 tty::set_reader(which, 0);
                 return -EIO;
             }
+        }
+        // VMIN = 0: a dry terminal answers 0, before O_NONBLOCK has its say
+        // when there is nothing to wait for (Linux's n_tty_read order).
+        let dry = tty::dry_wait(which);
+        if dry.is_some_and(|t| t == 0 || (!nonblock && uptime_ms() - entered >= t)) {
+            tty::set_reader(which, 0);
+            return 0;
         }
         if !nonblock && signal::interrupt_pending() {
             // A deliverable signal came in: hand the wait back (the
