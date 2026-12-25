@@ -16,7 +16,10 @@ Drivers: `sys/kern/src/hw/{nvme,xhci,usbhid,usbmsc,disk,hal}.rs`.
   software models (`tests/hw_host`: `uhci`, `ohci`, `ehci`), not real hardware yet.
 * Enumeration uses short timeouts (0.6-1 s) and a busy-poll window before `hlt`,
   so a dead port no longer stalls boot for seconds.
-* Command line: `nvme=off`, `xhci=off`, `usb=off`, `ehci=off`, `ohci=off`, `uhci=off`. Shell: `disks`, `usb`, `usb rescan`.
+* Command line: `nvme=off`, `xhci=off`, `usb=off`, `ehci=off`, `ohci=off`, `uhci=off`,
+  `usbwait=<ms>` (how long to wait for a slow USB device before mounting "/":
+  500 when an internal disk holds the system, 6000 when none does, no wait
+  without a USB controller). Boot timings: `bootprof`. Shell: `disks`, `usb`, `usb rescan`.
 
 QEMU:
 

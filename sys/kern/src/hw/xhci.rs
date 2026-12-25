@@ -1286,6 +1286,11 @@ pub fn rescan() -> usize {
     attached
 }
 
+/// Is at least one controller running?
+pub fn any() -> bool {
+    ANY.load(Ordering::Acquire)
+}
+
 /// Did the controller report a port change since the last `rescan`?
 pub fn port_event_pending() -> bool {
     PORT_EVENT.load(Ordering::Acquire)

@@ -51,6 +51,8 @@ use arch::{acpi, apic, clock, hpet, pic, pit, serial, smp};
 use boot::BootInfo;
 use fs::fsys;
 #[cfg(target_arch = "x86_64")]
+use lib::bootprof;
+#[cfg(target_arch = "x86_64")]
 use hw::{ahci, blk, disk, kbd, nvme, pci, xhci};
 use mem::{heap, pmm, vmm};
 use user::process;
@@ -88,10 +90,12 @@ macro_rules! vprintln {
 pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     // The loader enters with interrupts masked; make it explicit.
     arch::irq::disable();
+    bootprof::start();
 
     // SAFETY: the pointer comes straight from the loader.
     let bi = unsafe { BootInfo::from_ptr(boot_info) };
     console::init(bi);
+    bootprof::mark("console");
     // Kernel log ring (dmesg): timestamps come from the tick once the PIT
     // is up; before that they read as 0.
     crate::lib::klog::init(hw::tick::uptime_ms);
@@ -131,6 +135,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
 
     vprintln!();
 
+    bootprof::mark("banner + splash");
     console::splash_progress(8);
     // --- CPU / VM detection -----------------------------------------------
     let cpu = cpu::Cpu::detect();
@@ -161,6 +166,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         None => vprintln!("Hypervisor: none (bare metal)"),
     }
 
+    bootprof::mark("cpu / hypervisor detection");
     console::splash_progress(16);
     // --- Interrupt infrastructure -------------------------------------------
     gdt::init();
@@ -204,6 +210,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     intr::register_irq(pic::IRQ_KBD, |_f| kbd::on_irq());
     intr::register_irq(pic::IRQ_MOUSE, |_f| kbd::on_irq12());
 
+    bootprof::mark("gdt, idt, pic, pit, serial");
     console::splash_progress(26);
     // --- Memory management ----------------------------------------------------
     let Some(bi) = bi else {
@@ -211,6 +218,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         arch::irq::park()
     };
     let ps = pmm::init(bi);
+    bootprof::mark("physical memory (pmm)");
     vprintln!(
         "Probing physical memory: {} MiB in {} pages ({} free), bitmap ok.",
         (ps.top - ps.base) >> 20,
@@ -226,9 +234,11 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     } else {
         kprintln!("WARNING: vmm table build failed -- running on loader tables");
     }
+    bootprof::mark("page tables (vmm)");
     if console::enable_backbuffer() {
         vprintln!("Enabling back buffer: text and graphics are double-buffered.");
     }
+    bootprof::mark("console back buffer");
     if heap::init() {
         vprintln!(
             "Setting up kernel heap: {} KiB at {:#x} (buddy 4 KiB..4 MiB + slab 32..1024).",
@@ -239,6 +249,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         kprintln!("WARNING: heap init failed (no memory for the region)");
     }
 
+    bootprof::mark("kernel heap");
     console::splash_progress(40);
     // --- DRM / KMS on the firmware framebuffer ------------------------------
     // Needs the heap (object tables) and the console's back buffer (the
@@ -251,6 +262,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         }
     }
 
+    bootprof::mark("drm");
     console::splash_progress(50);
     // --- Ring 3 / processes (phase 2) ---------------------------------------
     // Needs the GDT (selector layout), the heap (process stacks) and the
@@ -268,6 +280,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         process::KSTACK_SIZE >> 10
     );
 
+    bootprof::mark("ring 3 + process table");
     console::splash_progress(58);
     // --- ACPI / APIC ------------------------------------------------------------
     // Needs the direct map (tables above 4 GiB) so it comes after the VMM.
@@ -285,6 +298,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     } else {
         vprintln!("ACPI: no usable tables, staying on the 8259.");
     }
+    bootprof::mark("acpi");
     console::splash_progress(66);
     // --- Clock (phase 3.5.1) -----------------------------------------------------
     // The nanosecond clock: the TSC measured against the HPET (or PIT channel
@@ -298,7 +312,9 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         _ => {}
     }
     let clock_src = clock::init();
+    bootprof::mark("clock calibration");
     random::init(); // CSPRNG seed: RDSEED / RDRAND + TSC jitter (phase 3.5.2)
+    bootprof::mark("random seed");
     vprintln!("Setting up harvesting: RDSEED,RDRAND,TSC_JITTER");
     vprintln!("Feeding entropy: .");
     if apic::init() {
@@ -317,6 +333,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         pic::unmask(pic::IRQ_TIMER);
         pic::unmask(pic::IRQ_COM1);
     }
+    bootprof::mark("apic + timer calibration");
     match clock_src {
         clock::Source::Tsc => vprintln!(
             "Calibrating clock: tsc {}.{:03} MHz (measured on {}, {}{}), nanosecond resolution.",
@@ -341,6 +358,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     console::splash_progress(74);
     // --- Keyboard ------------------------------------------------------------
     let ks = kbd::init();
+    bootprof::mark("ps/2 keyboard + mouse");
     if ks.present {
         vprintln!(
             "Probing keyboard: i8042 {}{}, scancode set {}, layout {}.",
@@ -375,6 +393,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     // Bring the application processors up through the LAPIC: they run their
     // own timer, answer IPIs and idle; the scheduler stays on this CPU.
     let ncpu = smp::init();
+    bootprof::mark("smp: start the APs");
     if ncpu > 1 {
         let (answered, aps) = smp::ipi_ping_all();
         vprintln!(
@@ -388,13 +407,16 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         vprintln!("SMP: single cpu (no AP in the MADT or APIC unavailable).");
     }
 
+    bootprof::mark("smp: ipi check");
     console::splash_progress(86);
     // --- PCI / storage (needs the system tick for command time-outs) ----------
     // Run the init *outside* the macro: its arguments are not evaluated
     // when verbose is off.
     let npci = hw::pci::init();
+    bootprof::mark("pci scan");
     vprintln!("Scanning PCI bus: {} function(s) found.", npci);
     let ndisks = ahci::init();
+    bootprof::mark("ahci");
     match ahci::controller() {
         Some(c) => vprintln!(
             "Attaching ahci: controller {:02x}:{:02x}.{} AHCI {}.{}, {} port(s), {} slot(s), {} disk(s).",
@@ -429,16 +451,19 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         let n = nvme::init();
         vprintln!("Attaching nvme: {} namespace(s).", n);
     }
+    bootprof::mark("nvme");
     if !opt("xhci=off") {
         let n = xhci::init();
         vprintln!("Attaching xhci: {} controller(s).", n);
     }
+    bootprof::mark("xhci");
     // Classic USB controllers (EHCI, OHCI, UHCI): `usb=off` skips all three,
     // `ehci=off` / `ohci=off` / `uhci=off` one each.
     if !opt("usb=off") {
         let n = hw::usbhc::init(!opt("ehci=off"), !opt("ohci=off"), !opt("uhci=off"));
         vprintln!("Attaching usb: {} EHCI/OHCI/UHCI controller(s).", n);
     }
+    bootprof::mark("ehci / ohci / uhci");
     // Network: virtio-net, static address (`nonet` on the command line skips it).
     if !opt("nonet") && hw::virtio_net::init() && net::init(bi.cmdline()) {
         if let Some((_, ip, mask, gw)) = net::config() {
@@ -448,13 +473,25 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
             );
         }
     }
+    bootprof::mark("network");
     disk::rescan();
+    bootprof::mark("disk registry");
     // A USB stick often shows up (or finishes spinning up) well after the
     // controller started: with no USB disk yet, keep rescanning for a few
-    // seconds before the root filesystem is looked for.  `usbwait=0` skips.
-    if !opt("usb=off") && !opt("usbwait=0") && !disk::iter_has_usb() {
+    // seconds before the root filesystem is looked for.  That long wait is
+    // only worth it when the stick may hold the root: when an internal disk
+    // (or the loader's rootfs module) already does, it comes first in any
+    // case, and a short wait is enough to pick up slow keyboards -- nothing
+    // rescans the ports after boot.  Without a USB controller there is
+    // nothing to wait for.  `usbwait=<ms>` overrides, `usbwait=0` skips.
+    if !opt("usb=off") && (hw::xhci::any() || hw::usbhc::any()) && !disk::iter_has_usb() {
+        let limit = bi
+            .cmdline()
+            .split_whitespace()
+            .find_map(|o| o.strip_prefix("usbwait=")?.parse::<u64>().ok())
+            .unwrap_or_else(|| if fsys::system_present(bi) { 500 } else { 6000 });
         let mut waited = 0;
-        while waited < 6000 && !disk::iter_has_usb() {
+        while waited < limit && !disk::iter_has_usb() {
             hw::hal::delay_ms(250);
             waited += 250;
             hw::xhci::rescan();
@@ -462,6 +499,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
             disk::rescan();
         }
     }
+    bootprof::mark("usb wait");
     vprintln!("Probing disks: {} found.", disk::count());
     for i in 0..disk::count() {
         if let Some(d) = disk::get(i) {
@@ -479,12 +517,14 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     console::splash_progress(94);
     // --- VFS / ext4 (phase 1.4) ---------------------------------------------
     fsys::init(Some(bi));
+    bootprof::mark("root file system");
     // --- swap (phase 6) ------------------------------------------------------
     // One "PrismOS swap" GPT partition (mkimage builds it into the boot
     // disk) becomes secondary memory: reclaim evicts anonymous pages to it
     // under pressure, the demand service reads them back, and the OOM
     // killer only fires when even the swap cannot absorb the load.
     crate::mem::swap::init_autodetect();
+    bootprof::mark("swap");
     vprintln!("Mounting local filesystems:.");
     user::ident::init();
 
@@ -507,6 +547,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     // /usr/bin/init) as pid 1 instead of the kernel shell, which stays
     // as the rescue mode: `kernel_options="init=kshell"` in loader.conf
     // boots it, and a missing or crashed init falls back to it.
+    bootprof::mark("users, procfs");
     let cmdline = bi.cmdline();
     crate::lib::uts::apply_cmdline(cmdline);
     vprintln!("Setting hostname: {}.", hostname());
@@ -523,9 +564,12 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
             }
         }
     }
+    bootprof::mark("splash end");
     if !rescue {
         match spawn_init(init) {
             Ok(pid) => {
+                bootprof::mark("load init");
+                bootprof::report(cmdline);
                 vprintln!("Starting init: {} as pid {}.", init, pid);
                 // This is the idle loop of the session era: init waits, the
                 // shell parks on its reads, commands come and go, and this
@@ -539,6 +583,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
             }
         }
     } else {
+        bootprof::report(cmdline);
         vprintln!("Rescue mode: init= is kshell.");
     }
 
