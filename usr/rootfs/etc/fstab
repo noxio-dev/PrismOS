@@ -1,0 +1,3 @@
+# device	dir	type	options	dump pass
+# The kernel mounts everything itself; programs such as btop read this list.
+/dev/root	/	ext4	rw	0 1

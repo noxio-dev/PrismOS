@@ -328,8 +328,8 @@ unsafe fn feed(which: Term, mut b: u8) {
             tty.lines.push_back(core::mem::take(&mut tty.canon));
         }
     } else {
-        // Raw mode: bytes go through as they come (VMIN / VTIME are not
-        // modelled -- a read answers what is there, parks when dry).
+        // Raw mode: bytes go through as they come; a read answers what is
+        // there (VMIN above 1 counts as 1), and `dry_wait` when it is dry.
         tty.raw.push_back(b);
     }
     if tty.lflag & ECHO != 0 {
@@ -539,6 +539,22 @@ pub fn readable(which: Term) -> bool {
     // SAFETY: as cli_save.
     unsafe { crate::arch::irq::restore(flags) };
     r
+}
+
+/// How long a read of the empty terminal waits, in ms: `None` until a byte
+/// comes, `Some(t)` for a program that asked for VMIN = 0 in raw mode -- the
+/// read then answers 0 after VTIME tenths of a second, at once when VTIME is
+/// 0 too (btop empties the keyboard queue this way).
+pub fn dry_wait(which: Term) -> Option<u64> {
+    // SAFETY: a read-only look, from the read path as `queue_depths`.
+    unsafe {
+        let tty = tty_of(which);
+        if tty.lflag & ICANON != 0 || tty.cc[VMIN] != 0 {
+            None
+        } else {
+            Some(tty.cc[VTIME] as u64 * 100)
+        }
+    }
 }
 
 /// Queue depths for diagnostics: (raw bytes still in the discipline's
