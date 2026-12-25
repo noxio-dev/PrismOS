@@ -69,7 +69,7 @@ do_app() {
 	rm -rf "$OUT"
 	mkdir -p "$WORK/$p" "$OUT"
 	cd "$WORK/$p"
-	sed -i 's/linux\*)/linux*|prismos*)/g; s/linux\* |/linux* | prismos* |/g' "$sd/configure"
+	sed -i '/prismos/!s/linux\*)/linux*|prismos*)/g; /prismos/!s/linux\* |/linux* | prismos* |/g' "$sd/configure"
 	BUILD=$(sh "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
 	X11_STACK="-lXcursor -lXrender -lXfixes -lXmu -lXt -lSM -lICE -lXext -lX11 -lxcb -lXau"
 

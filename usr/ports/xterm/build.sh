@@ -296,6 +296,8 @@ do_build() {
         export PATH="$TOOLCHAIN_BIN:$PATH"
     fi
 
+    export PRISM_PREFIX="$B/toolchain/usr"
+    export PRISM_PORTSYS="$SYSROOT"
     export CC="$DYNCC"
     export AR="${TARGET}-ar"
     export RANLIB="${TARGET}-ranlib"

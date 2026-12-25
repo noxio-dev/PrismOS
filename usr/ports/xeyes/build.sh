@@ -95,7 +95,8 @@ cross_lib() {
 	shift 2
 	mkdir -p "$WORK/$p" "$SYSROOT"
 	cd "$WORK/$p"
-	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; s/linux\*)/linux*|prismos*)/g; s/linux\* |/linux* | prismos* |/g' "$sd/configure"
+	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; /prismos/!s/linux\*)/linux*|prismos*)/g; /prismos/!s/linux\* |/linux* | prismos* |/g' "$sd/configure"
+	find "$sd" -maxdepth 3 \( -name aclocal.m4 -o -name configure -o -name Makefile.in \) -exec touch {} + 2>/dev/null || true
 	BUILD=$(sh "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
 	say "$p" "configure --host=$TARGET --enable-shared --enable-static"
 	env CC="$DYNCC" \
@@ -107,7 +108,6 @@ cross_lib() {
 	    CFLAGS="-O2 -fPIC" \
 	    CPPFLAGS="-I$SYSROOT/usr/include" \
 	    LDFLAGS="-L$SYSROOT/usr/lib" \
-	    LIBS="-lSM -lICE -lxcb -lXau" \
 	    PKG_CONFIG=pkg-config \
 	    PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/share/pkgconfig" \
 	    PKG_CONFIG_SYSROOT_DIR="$SYSROOT" \

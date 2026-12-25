@@ -155,8 +155,9 @@ def insert_m4_dynamic_branch(text):
     section = text[start:end]
     pattern = re.compile(
         r"(?m)^(?P<indent>[ \t]*)"
+        r"(?:prismos\* \| )?"
         r"linux\* \| k\*bsd\*-gnu \| kopensolaris\*-gnu \| gnu\*\)"
-        r"\n(?P=indent)[ \t]*version_type=linux"
+        r"\n[ \t]*version_type=linux(?:[ \t]+#.*)?$"
     )
     matches = list(pattern.finditer(section))
     if len(matches) != 1:
@@ -174,7 +175,7 @@ def insert_configure_dynamic_branch(text):
         r"(?m)^(?P<indent>[ \t]*)"
         r"(?:prismos\* \| )?"
         r"linux\* \| k\*bsd\*-gnu \| kopensolaris\*-gnu \| gnu\*\)"
-        r"\n(?P=indent)[ \t]*version_type=linux(?:[ \t]+#.*)?$"
+        r"\n[ \t]*version_type=linux(?:[ \t]+#.*)?$"
     )
     matches = list(pattern.finditer(text))
     if len(matches) != 1:
@@ -210,6 +211,13 @@ def patch_pattern_all(text, regex_str, replacement, description):
     return "".join(out)
 
 def patch_target(text, name, is_m4):
+    # Normalise lines previously touched by generic sed-based ports:
+    # "linux* | prismos* | ..." -> "linux* | ...".
+    text = re.sub(
+        r"linux\* \| (?:prismos\* \| )+",
+        "linux* | ",
+        text,
+    )
     text = remove_wrong_dynamic_branch(text, name)
     text = insert_m4_dynamic_branch(text) if is_m4 else insert_configure_dynamic_branch(text)
 

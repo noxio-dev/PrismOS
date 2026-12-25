@@ -36,7 +36,7 @@
 # link shared objects only (a DSO must not weld archive code).
 set -e
 
-REPO=$(cd "$(dirname "$0")/../.." && pwd)
+REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 PREFIX=${PRISM_PREFIX:-$REPO/build/toolchain/usr}
 SYSROOT=$PREFIX/x86_64-prismos
 PORTSYS=${PRISM_PORTSYS:-$REPO/build/xorg-native/sysroot}

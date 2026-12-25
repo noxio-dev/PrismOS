@@ -67,7 +67,7 @@ do_build() {
 	sd="$SRC/libXcursor-${XCURSOR_VER}"
 	mkdir -p "$WORK/$p" "$SYSROOT"
 	cd "$WORK/$p"
-	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; s/linux\*)/linux*|prismos*)/g; s/linux\* |/linux* | prismos* |/g' "$sd/configure"
+	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; /prismos/!s/linux\*)/linux*|prismos*)/g; /prismos/!s/linux\* |/linux* | prismos* |/g' "$sd/configure"
 	BUILD=$(sh "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
 
 	say "$p" "configure --host=$TARGET --enable-shared --enable-static"

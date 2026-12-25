@@ -217,8 +217,8 @@ make_clean_tree() { # dst src-dir
 teach_libtool() { # configure
 	sed -i \
 		-e 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g' \
-		-e 's/linux\*)/linux*|prismos*)/g' \
-		-e 's/linux\* |/linux* | prismos* |/g' \
+		-e '/prismos/!s/linux\*)/linux*|prismos*)/g' \
+		-e '/prismos/!s/linux\* |/linux* | prismos* |/g' \
 		"$1"
 }
 

@@ -74,7 +74,7 @@ build_xtst() {
 	[ -f "$sd/configure" ] || die "missing $sd/configure"
 	[ -d "$SYSROOT/usr/include/X11" ] || die "X11 headers missing: $SYSROOT"
 
-	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; s/linux\*)/linux*|prismos*)/g; s/linux\* |/linux* | prismos* |/g' "$sd/configure"
+	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; /prismos/!s/linux\*)/linux*|prismos*)/g; /prismos/!s/linux\* |/linux* | prismos* |/g' "$sd/configure"
 
 	rm -rf "$WORK/libXtst"
 	mkdir -p "$WORK/libXtst" "$SYSROOT"
@@ -83,6 +83,8 @@ build_xtst() {
 	BUILD=$(sh "$sd/config.guess")
 	say libXtst "configure --host=$TARGET"
 	env \
+		PRISM_PREFIX="$PREFIX" \
+		PRISM_PORTSYS="$SYSROOT" \
 		CC="$DYNCC" \
 		AR="$PREFIX/bin/$TARGET-ar" \
 		RANLIB="$PREFIX/bin/$TARGET-ranlib" \
@@ -125,6 +127,8 @@ build_xdpyinfo() {
 	BUILD=$(sh "$sd/config.guess")
 	say xdpyinfo "configure --host=$TARGET"
 	env \
+		PRISM_PREFIX="$PREFIX" \
+		PRISM_PORTSYS="$SYSROOT" \
 		CC="$DYNCC" \
 		AR="$PREFIX/bin/$TARGET-ar" \
 		RANLIB="$PREFIX/bin/$TARGET-ranlib" \

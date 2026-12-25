@@ -431,7 +431,7 @@ $B/xinput.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(XINPUT_PORT_FILES)
 XF86_INPUT_EVDEV_PORT_FILES := $(shell find usr/ports/xf86-input-evdev -type f | sort) usr/ports/libdrm/prism-cc
 
 xf86-input-evdev: $B/xf86-input-evdev.stamp
-$B/xf86-input-evdev.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xserver.stamp $(XF86_INPUT_EVDEV_PORT_FILES)
+$B/xf86-input-evdev.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xserver.stamp $B/xinput.stamp $(XF86_INPUT_EVDEV_PORT_FILES)
 	@mkdir -p $(@D)
 	sh usr/ports/xf86-input-evdev/build.sh
 	@touch $@

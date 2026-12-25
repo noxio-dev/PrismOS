@@ -186,7 +186,7 @@ build_autotools_lib() {
 	# libtool's configure probe cannot detect our custom linker as a
 	# shared-library linker; force it on, as ports/xdpyinfo does for
 	# libXtst, and let prismos match the linux patterns.
-	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; s/linux\*)/linux*|prismos*)/g; s/linux\* |/linux* | prismos* |/g' "$sd/configure"
+	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; /prismos/!s/linux\*)/linux*|prismos*)/g; /prismos/!s/linux\* |/linux* | prismos* |/g' "$sd/configure"
 	rm -rf "$WORK/$name"
 	mkdir -p "$WORK/$name"
 	cd "$WORK/$name"
