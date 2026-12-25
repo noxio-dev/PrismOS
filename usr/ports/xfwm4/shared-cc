@@ -1,0 +1,22 @@
+#!/bin/sh
+#-
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 noxio-dev
+#
+# shared-cc -- ports/xserver/prism-dyncc for programs that must share their
+# libraries.  prism-dyncc turns -lNAME into libNAME.a when there is one: a GTK
+# program would get its own GLib besides the one of libgtk-3.so.  Here every
+# -lNAME that the port sysroot has as a shared library becomes that file.
+set -e
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+LIB=${PRISM_PORTSYS:?}/usr/lib
+n=$#
+while [ "$n" -gt 0 ]; do
+	a=$1; shift; n=$((n - 1))
+	case "$a" in
+	-l?*) [ ! -f "$LIB/lib${a#-l}.so" ] || a=$LIB/lib${a#-l}.so ;;
+	esac
+	set -- "$@" "$a"
+done
+exec "$HERE/../xserver/prism-dyncc" "$@"

@@ -338,7 +338,7 @@ $B/xfont.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $(XFONT_
 #
 #   make glib         fetch, compat, libffi, pcre2, glib, verify, build glibtest
 
-GLIB_PORT_FILES := $(shell find usr/ports/glib -type f | sort) \
+GLIB_PORT_FILES := $(shell find usr/ports/glib -type f ! -name '*.md' | sort) \
 	usr/ports/libdrm/prism-cc usr/ports/xserver/prism-dyncc
 
 glib: $B/glib.stamp
@@ -356,7 +356,7 @@ $B/glib.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xfont.stamp $(GLIB_P
 #
 #   make gtk-deps     every stage, and gtkdeps-test
 
-GTKDEPS_PORT_FILES := $(shell find usr/ports/gtk-deps -type f | sort) \
+GTKDEPS_PORT_FILES := $(shell find usr/ports/gtk-deps -type f ! -name '*.md' | sort) \
 	usr/ports/libdrm/prism-cc usr/ports/xserver/prism-dyncc usr/ports/mesa/prism-cc
 
 gtk-deps: $B/gtk-deps.stamp
@@ -372,13 +372,29 @@ $B/gtk-deps.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xfont.stamp $B/x
 #
 #   make gtk3         every stage, and gtktest
 
-GTK3_PORT_FILES := $(shell find usr/ports/gtk3 -type f | sort) \
+GTK3_PORT_FILES := $(shell find usr/ports/gtk3 -type f ! -name '*.md' | sort) \
 	usr/ports/xserver/prism-dyncc usr/ports/mesa/prism-cc
 
 gtk3: $B/gtk3.stamp
 $B/gtk3.stamp: $B/gtk-deps.stamp $B/libpng.stamp $B/libjpeg.stamp $B/libxcursor.stamp $B/xcalc.stamp $B/xdpyinfo.stamp $(GTK3_PORT_FILES)
 	@mkdir -p $(@D)
 	sh usr/ports/gtk3/build.sh
+	@touch $@
+
+# ---- xfwm4 --------------------------------------------------------------------
+# usr/ports/xfwm4 cross-builds XFCE's window manager and what it needs
+# (libxfce4util, xfconf, libxfce4ui, libwnck).  Optional too: once it is built,
+# the image starts X with it, on a D-Bus session bus, instead of twm.
+#
+#   make xfwm4        every stage
+
+XFWM4_PORT_FILES := $(shell find usr/ports/xfwm4 -type f ! -name '*.md' | sort) \
+	usr/ports/xserver/prism-dyncc
+
+xfwm4: $B/xfwm4.stamp
+$B/xfwm4.stamp: $B/gtk3.stamp $(XFWM4_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xfwm4/build.sh
 	@touch $@
 
 # ---- Xorg, step 2: libxcvt, libxkbfile ---------------------------------------

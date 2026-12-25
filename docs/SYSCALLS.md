@@ -280,10 +280,10 @@ Implemented in `user/sysc.rs`; the limit table and its rules are in
 Differences from Linux:
 
 * limits are stored, reported and copied by `fork` / `clone`, but **not
-  enforced**: lowering RLIMIT_NOFILE does not stop `open` before 64 descriptors,
+  enforced**: lowering RLIMIT_NOFILE does not stop `open` before 1024 descriptors,
   RLIMIT_AS does not stop `mmap`. The defaults are the real system sizes
   rather than Linux's: RLIMIT_STACK 16 KiB (the fixed user stack),
-  RLIMIT_NOFILE 64 (`MAX_FDS`), RLIMIT_CORE 0 soft / unlimited hard, the rest
+  RLIMIT_NOFILE 1024 (`MAX_FDS`), RLIMIT_CORE 0 soft / unlimited hard, the rest
   unlimited;
 * `mlock` / `munlock` have no effect on residency (nothing is ever swapped);
 * user processes run on one CPU, so the affinity mask is always `0x1`;

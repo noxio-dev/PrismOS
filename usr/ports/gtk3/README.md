@@ -20,8 +20,9 @@ In an xterm of the desktop:
 
     dbus-run-session gtk3-widget-factory
 
-twm shows the outline of a new window: click where it should go.  Without
-`dbus-run-session` it works too.
+With xfwm4 (`make xfwm4`) the session has its bus already: just
+`gtk3-widget-factory`.  twm shows the outline of a new window: click where it
+should go.
 
 ## Test
 
