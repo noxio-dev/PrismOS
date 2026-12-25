@@ -51,11 +51,11 @@
 //   34 link (19 stat lives in user/sysc.rs, next to brk / mmap), and
 //   phase 3.3 adds 48 statfs -- the mount a path sits on.
 //
-// Blocking: a pipe read on an empty buffer (writers alive) and a console
-// read with no completed line park the process -- 20 ms at a time,
-// re-checked on every wake -- for at most 10 s, then -EAGAIN (the caller
-// re-reads; a shell prompt idles for hours that way, ten seconds at a
-// time).  O_NONBLOCK (3.1) turns both would-block paths into an
+// Blocking: a pipe read on an empty buffer (writers alive), a pipe write on
+// a full one and a console read with no completed line park the process,
+// re-checked on every wake, until there is something to do.  The other end
+// of a pipe wakes them at once (unix::notify); a read returns what is there.
+// O_NONBLOCK (3.1) turns both would-block paths into an
 // immediate -EAGAIN, and a full pipe write ditto.  Phase 3.3 makes every
 // one of those waits *interruptible*: a deliverable signal pending after
 // a park answers -EINTR (a partial count still goes home first), so a
@@ -301,8 +301,15 @@ impl Drop for FileDesc {
             Kind::Vfs(slot) => {
                 let _ = crate::fs::fsys::vfs().close(*slot);
             }
-            Kind::PipeRead(p) => p.borrow_mut().readers -= 1,
-            Kind::PipeWrite(p) => p.borrow_mut().writers -= 1,
+            // The peer may be parked: it has an EOF or an EPIPE to see.
+            Kind::PipeRead(p) => {
+                p.borrow_mut().readers -= 1;
+                unix::notify();
+            }
+            Kind::PipeWrite(p) => {
+                p.borrow_mut().writers -= 1;
+                unix::notify();
+            }
             Kind::PtyMaster(n) => tty::pty_close_master(*n),
             Kind::PtySlave(n) => tty::pty_close_slave(*n),
             _ => {}
@@ -921,7 +928,6 @@ fn read_pty_master(n: usize, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 {
 
 fn read_pipe(pipe: &Rc<RefCell<Pipe>>, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 {
     let nonblock = desc.flags() & O_NONBLOCK != 0;
-    let start = uptime_ms();
     let mut chunk = [0u8; CHUNK];
     let mut done = 0usize;
     loop {
@@ -939,27 +945,31 @@ fn read_pipe(pipe: &Rc<RefCell<Pipe>>, desc: &Rc<FileDesc>, buf: u64, len: usize
             if !copy_out(buf, done, &chunk[..take]) {
                 return if done > 0 { done as i64 } else { -EFAULT };
             }
+            if buffered == PIPE_CAPACITY {
+                unix::notify(); // a writer may be waiting for room
+            }
             done += take;
             if done == len {
                 return done as i64;
             }
             continue; // the buffer may hold more than a chunk
         }
+        // Drained: whatever was there goes home now, short count or not.
+        if done > 0 {
+            return done as i64;
+        }
         // Empty: EOF when no writer is left, otherwise wait for one.
         if pipe.borrow().writers == 0 {
-            return done as i64; // 0 when nothing was read: the EOF itself
+            return 0;
         }
         if signal::interrupt_pending() {
-            // A deliverable signal came in: a partial count still goes
-            // home first, nothing read answers -EINTR (phase 3.3).
-            return if done > 0 { done as i64 } else { -EINTR };
+            return -EINTR;
         }
         if nonblock {
-            return if done > 0 { done as i64 } else { -EAGAIN };
+            return -EAGAIN;
         }
-        if uptime_ms() - start >= WAIT_MAX_MS {
-            return if done > 0 { done as i64 } else { -EAGAIN };
-        }
+        // For as long as it takes: a blocking read has no -EAGAIN to give,
+        // the caller would take it for an error (`curl ... | sha256sum`).
         park_once();
     }
 }
@@ -968,7 +978,7 @@ fn read_pipe(pipe: &Rc<RefCell<Pipe>>, desc: &Rc<FileDesc>, buf: u64, len: usize
 
 /// `write(fd, buf, len)` (syscall 1): same shape as read.  Console writes
 /// are sanitised (no terminal escapes from ring 3); /dev/null and /dev/zero
-/// swallow after validating the buffer; a pipe write blocks (bounded) when
+/// swallow after validating the buffer; a pipe write blocks when
 /// the buffer is full, answers -EAGAIN at once with O_NONBLOCK, and meets
 /// the SIGPIPE rule when no reader is left (phase 3.1: terminate by
 /// default, -EPIPE with the signal ignored or caught).
@@ -1173,11 +1183,10 @@ pub(crate) fn write_sink(buf: u64, len: usize) -> i64 {
     done as i64
 }
 
-/// The pipe-write primitive behind both ABIs' `write` (blocking, bounded,
+/// The pipe-write primitive behind both ABIs' `write` (blocking, interruptible,
 /// the SIGPIPE rule inside).
 pub(crate) fn write_pipe(pipe: &Rc<RefCell<Pipe>>, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i64 {
     let nonblock = desc.flags() & O_NONBLOCK != 0;
-    let start = uptime_ms();
     let mut chunk = [0u8; CHUNK];
     let mut done = 0usize;
     loop {
@@ -1199,11 +1208,14 @@ pub(crate) fn write_pipe(pipe: &Rc<RefCell<Pipe>>, desc: &Rc<FileDesc>, buf: u64
             if !copy_in(buf, done, &mut chunk[..take]) {
                 return if done > 0 { done as i64 } else { -EFAULT };
             }
-            {
+            let was_empty = {
                 let mut p = pipe.borrow_mut();
-                for i in 0..take {
-                    p.buf.push_back(chunk[i]);
-                }
+                let was_empty = p.buf.is_empty();
+                p.buf.extend(&chunk[..take]);
+                was_empty
+            };
+            if was_empty {
+                unix::notify(); // a reader may be waiting
             }
             done += take;
             if done == len {
@@ -1214,8 +1226,8 @@ pub(crate) fn write_pipe(pipe: &Rc<RefCell<Pipe>>, desc: &Rc<FileDesc>, buf: u64
         if nonblock {
             return if done > 0 { done as i64 } else { -EAGAIN };
         }
-        if uptime_ms() - start >= WAIT_MAX_MS {
-            return if done > 0 { done as i64 } else { -EAGAIN };
+        if signal::interrupt_pending() {
+            return if done > 0 { done as i64 } else { -EINTR };
         }
         park_once();
     }

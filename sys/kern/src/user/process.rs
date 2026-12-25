@@ -2394,6 +2394,7 @@ pub fn run_until_idle() {
                 None => {
                     if table.iter().any(|p| p.state == State::Sleeping) {
                         // Only sleepers left: let the tick wake one up.
+                        crate::net::background_pump();
                         crate::arch::irq::idle_wait();
                     } else if table.iter().any(|p| p.state == State::Waiting) {
                         // Waiters whose children can never die for them
@@ -2471,6 +2472,10 @@ pub fn on_tick(from_user: bool) {
         // ru_utime, kernel ones ru_stime, exactly the shape wait4 reports.
         if from_user {
             (*cur).user_used += 1;
+            // The idle loop never runs while something computes: keep DHCP,
+            // router advertisements and pings going from here.  Ring 3 was
+            // interrupted, so no kernel lock is held.
+            crate::net::background_pump();
         } else {
             (*cur).sys_used += 1;
         }

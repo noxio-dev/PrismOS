@@ -18,6 +18,52 @@ use alloc::vec::Vec;
 pub type Mac = [u8; 6];
 pub type Ip4 = [u8; 4];
 
+/// An address of either family: what TCP, the sockets and the glue carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ip {
+    V4(Ip4),
+    V6([u8; 16]),
+}
+
+impl From<Ip4> for Ip {
+    fn from(a: Ip4) -> Ip {
+        Ip::V4(a)
+    }
+}
+
+impl From<[u8; 16]> for Ip {
+    fn from(a: [u8; 16]) -> Ip {
+        Ip::V6(a)
+    }
+}
+
+impl Ip {
+    pub fn is_v6(&self) -> bool {
+        matches!(self, Ip::V6(_))
+    }
+
+    /// 0.0.0.0 or `::`.
+    pub fn is_unspecified(&self) -> bool {
+        matches!(self, Ip::V4([0, 0, 0, 0])) || *self == Ip::V6([0; 16])
+    }
+}
+
+/// An ICMP / ICMPv6 error about a packet we sent: what the quoted headers
+/// say, and what is wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Icmp {
+    pub dst: Ip,
+    pub proto: u8,
+    pub sport: u16,
+    pub dport: u16,
+    /// The TCP sequence number of the quoted segment (UDP: length, checksum).
+    pub seq: u32,
+    /// "Packet too big": the MTU of the path.  None: unreachable.
+    pub mtu: Option<usize>,
+    /// The port is closed, as opposed to the host being out of reach.
+    pub refused: bool,
+}
+
 pub const BROADCAST_MAC: Mac = [0xff; 6];
 pub const ETH_HDR: usize = 14;
 pub const ETH_MIN: usize = 60; // without the FCS: shorter frames are padded
@@ -27,6 +73,7 @@ pub const PROTO_ICMP: u8 = 1;
 pub const PROTO_TCP: u8 = 6;
 pub const PROTO_UDP: u8 = 17;
 pub const ICMP_ECHO_REPLY: u8 = 0;
+pub const ICMP_UNREACH: u8 = 3;
 pub const ICMP_ECHO_REQUEST: u8 = 8;
 pub const ARP_REQUEST: u16 = 1;
 pub const ARP_REPLY: u16 = 2;
@@ -36,7 +83,7 @@ const ARP_CACHE_MAX: usize = 32;
 
 // ------------------------------------------------------------------ helpers
 
-fn be16(b: &[u8], o: usize) -> u16 {
+pub fn be16(b: &[u8], o: usize) -> u16 {
     u16::from_be_bytes([b[o], b[o + 1]])
 }
 
@@ -63,6 +110,17 @@ pub fn checksum_parts(parts: &[&[u8]]) -> u16 {
         sum = (sum & 0xFFFF) + (sum >> 16);
     }
     !(sum as u16)
+}
+
+/// The checksum of a TCP, UDP or ICMPv6 message with the pseudo-header of its
+/// family; 0 when `seg` carries a correct one.
+pub fn pseudo_checksum(src: Ip, dst: Ip, proto: u8, seg: &[u8]) -> u16 {
+    let tail = [0, proto, (seg.len() >> 8) as u8, seg.len() as u8];
+    match (src, dst) {
+        (Ip::V4(s), Ip::V4(d)) => checksum_parts(&[&s, &d, &tail, seg]),
+        (Ip::V6(s), Ip::V6(d)) => checksum_parts(&[&s, &d, &tail, seg]),
+        _ => 1, // no such packet: never verifies
+    }
 }
 
 // ----------------------------------------------------------------- ethernet
@@ -207,14 +265,12 @@ pub fn parse_icmp(m: &[u8]) -> Option<(u8, u8, u16, u16, &[u8])> {
 
 // --------------------------------------------------------------------- udp
 
-fn udp_checksum(src: Ip4, dst: Ip4, seg: &[u8]) -> u16 {
-    let len = (seg.len() as u16).to_be_bytes();
-    let pseudo = [src[0], src[1], src[2], src[3], dst[0], dst[1], dst[2], dst[3], 0, PROTO_UDP, len[0], len[1]];
-    let c = checksum_parts(&[&pseudo, seg]);
+fn udp_checksum(src: Ip, dst: Ip, seg: &[u8]) -> u16 {
+    let c = pseudo_checksum(src, dst, PROTO_UDP, seg);
     if c == 0 { 0xFFFF } else { c } // 0 means "no checksum" on the wire
 }
 
-pub fn build_udp(src: Ip4, dst: Ip4, sport: u16, dport: u16, data: &[u8]) -> Vec<u8> {
+pub fn build_udp(src: impl Into<Ip>, dst: impl Into<Ip>, sport: u16, dport: u16, data: &[u8]) -> Vec<u8> {
     let len = 8 + data.len();
     let mut s = Vec::with_capacity(len);
     s.extend_from_slice(&sport.to_be_bytes());
@@ -222,14 +278,15 @@ pub fn build_udp(src: Ip4, dst: Ip4, sport: u16, dport: u16, data: &[u8]) -> Vec
     s.extend_from_slice(&(len as u16).to_be_bytes());
     s.extend_from_slice(&[0, 0]);
     s.extend_from_slice(data);
-    let c = udp_checksum(src, dst, &s);
+    let c = udp_checksum(src.into(), dst.into(), &s);
     s[6..8].copy_from_slice(&c.to_be_bytes());
     s
 }
 
 /// (source port, destination port, data) of a UDP datagram.  A zero checksum
-/// field is accepted (the sender skipped it); a non-zero one must verify.
-pub fn parse_udp(src: Ip4, dst: Ip4, s: &[u8]) -> Option<(u16, u16, &[u8])> {
+/// field is accepted over IPv4 (the sender skipped it); any other must verify.
+pub fn parse_udp(src: impl Into<Ip>, dst: impl Into<Ip>, s: &[u8]) -> Option<(u16, u16, &[u8])> {
+    let (src, dst) = (src.into(), dst.into());
     if s.len() < 8 {
         return None;
     }
@@ -238,12 +295,8 @@ pub fn parse_udp(src: Ip4, dst: Ip4, s: &[u8]) -> Option<(u16, u16, &[u8])> {
         return None;
     }
     let s = &s[..len];
-    if be16(s, 6) != 0 {
-        let len_be = (len as u16).to_be_bytes();
-        let pseudo = [src[0], src[1], src[2], src[3], dst[0], dst[1], dst[2], dst[3], 0, PROTO_UDP, len_be[0], len_be[1]];
-        if checksum_parts(&[&pseudo, s]) != 0 {
-            return None;
-        }
+    if (be16(s, 6) != 0 || src.is_v6()) && pseudo_checksum(src, dst, PROTO_UDP, s) != 0 {
+        return None;
     }
     Some((be16(s, 0), be16(s, 2), &s[8..]))
 }
@@ -257,6 +310,7 @@ pub enum Event {
     /// A TCP segment (header and data) for the layer above; `to` is the address it was sent to.
     Tcp { from: Ip4, to: Ip4, data: Vec<u8> },
     Udp { from: Ip4, sport: u16, dport: u16, data: Vec<u8> },
+    Error(Icmp),
 }
 
 /// Why `send_*` produced no data frame.
@@ -266,6 +320,8 @@ pub enum SendError {
     /// once the reply came in.
     NeedArp(Vec<u8>),
     TooBig,
+    /// No router and not on the link.
+    NoRoute,
 }
 
 #[derive(Default)]
@@ -293,6 +349,10 @@ impl Stack {
 
     pub fn arp_lookup(&self, ip: Ip4) -> Option<Mac> {
         self.arp.iter().find(|(a, _)| *a == ip).map(|(_, m)| *m)
+    }
+
+    pub fn neighbours(&self) -> impl Iterator<Item = (Ip4, &Mac)> + '_ {
+        self.arp.iter().map(|(a, m)| (*a, m))
     }
 
     fn arp_learn(&mut self, ip: Ip4, mac: Mac) {
@@ -381,13 +441,15 @@ impl Stack {
                 }
                 match ip.proto {
                     PROTO_ICMP => {
-                        let Some((ty, _code, id, seq, data)) = parse_icmp(ip.payload) else { return out };
+                        let Some((ty, code, id, seq, data)) = parse_icmp(ip.payload) else { return out };
                         if ty == ICMP_ECHO_REQUEST && !broadcast {
                             let m = build_icmp_echo(ICMP_ECHO_REPLY, id, seq, data);
                             let pkt = build_ipv4(PROTO_ICMP, self.ip, ip.src, self.next_id(), &m);
                             out.frames.push(build_eth(src, self.mac, ETHERTYPE_IPV4, &pkt));
                         } else if ty == ICMP_ECHO_REPLY {
                             out.event = Some(Event::EchoReply { from: ip.src, id, seq, data: data.to_vec() });
+                        } else if ty == ICMP_UNREACH {
+                            out.event = self.unreachable(code, seq, data).map(Event::Error);
                         }
                     }
                     PROTO_UDP => {
@@ -404,6 +466,26 @@ impl Stack {
             _ => {}
         }
         out
+    }
+
+    /// A "destination unreachable" quoting `p`, the start of a packet we sent;
+    /// `mtu` is what code 4 (fragmentation needed) carries.
+    fn unreachable(&self, code: u8, mtu: u16, p: &[u8]) -> Option<Icmp> {
+        let hlen = (*p.first()? & 0xF) as usize * 4;
+        if hlen < 20 || p.len() < hlen + 8 || p[12..16] != self.ip {
+            return None;
+        }
+        let t = &p[hlen..];
+        Some(Icmp {
+            dst: Ip::V4([p[16], p[17], p[18], p[19]]),
+            proto: p[9],
+            sport: be16(t, 0),
+            dport: be16(t, 2),
+            seq: u32::from_be_bytes([t[4], t[5], t[6], t[7]]),
+            // A router that does not say (0): the smallest anybody uses.
+            mtu: if code == 4 { Some(if mtu == 0 { 576 } else { (mtu as usize).clamp(576, 1500) }) } else { None },
+            refused: code == 2 || code == 3,
+        })
     }
 
     fn next_id(&mut self) -> u16 {

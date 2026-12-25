@@ -35,6 +35,8 @@ $B/root.wad: FORCE
 	@echo '$(DOOM_WAD)' > $@.new; cmp -s $@.new $@ || mv $@.new $@; rm -f $@.new
 # The OpenSSH opt-in is recorded the same way: toggling WITH_OPENSSH must
 # re-run the root, not keep whatever the previous run happened to copy.
+$B/root.curl: FORCE
+	@echo 'WITH_CURL=$(WITH_CURL)' > $@.new; cmp -s $@.new $@ || mv $@.new $@; rm -f $@.new
 $B/root.openssh: FORCE
 	@echo 'WITH_OPENSSH=$(WITH_OPENSSH)' > $@.new; cmp -s $@.new $@ || mv $@.new $@; rm -f $@.new
 .PHONY: FORCE
@@ -208,6 +210,11 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		echo 'sshd:x:74:' >> $B/root/etc/group; \
 		echo "  ssh    OpenSSH in /usr/{bin,sbin,libexec}, sshd user 74"; \
 	fi
+	# curl and the CA certificates (/usr/bin/curl, /etc/ssl), see mk/ports.mk.
+	if [ "$(WITH_CURL)" = 1 ]; then \
+		cp -a $B/curl-out/root/. $B/root/; \
+		echo "  curl   /usr/bin/curl, /etc/ssl/certs/ca-certificates.crt"; \
+	fi
 	# Xorg (opt-in, make WITH_XORG=1 root): the server, its modules, libdrm.so.2
 	# and xorg.conf from build/xserver-out/root, xkbcomp and the xkb data from
 	# build/xkbcomp-out/root.  The server execs xkbcomp at start-up and writes
@@ -286,12 +293,16 @@ WITH_XORG ?= 1
 
 # OpenSSH is part of the root only when asked for (see its block above).
 $B/root.stamp: $(if $(filter 1,$(WITH_OPENSSH)),$B/openssh.stamp)
+$B/root.stamp: $(if $(filter 1,$(WITH_CURL)),$B/curl.stamp)
 $B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xf86-input-evdev.stamp)
 # ... and only an explicit WITH_OPENSSH=... on the command line re-runs the
 # root when the value changes: a plain `make run` keeps the root it booted
 # last time instead of silently dropping (or adding) ssh.
 ifeq ($(origin WITH_OPENSSH),command line)
 $B/root.stamp: $B/root.openssh
+endif
+ifeq ($(origin WITH_CURL),command line)
+$B/root.stamp: $B/root.curl
 endif
 
 $B/root.xorg: FORCE

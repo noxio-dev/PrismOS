@@ -11,6 +11,6 @@ sources = ["src/main.c"]
 path = "/usr/bin/ifconfig"
 
 [verify]
-# 1 write, 15 close, 29 ioctl, 90 socket.
-syscalls = [1, 15, 29, 90]
+# 1 write, 13 read, 14 open (/proc/if_inet6), 15 close, 29 ioctl, 90 socket.
+syscalls = [1, 13, 14, 15, 29, 90]
 symbols = ["printf", "ioctl", "socket"]

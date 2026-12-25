@@ -54,6 +54,9 @@ const ROUTE: u64 = 10;
 const RESOLV: u64 = 11;
 const STAT: u64 = 12;
 const LOADAVG: u64 = 13;
+const IF_INET6: u64 = 14;
+const IPV6_ROUTE: u64 = 15;
+const NEIGH: u64 = 16;
 
 /// First inode of a pid's block: `pid_base(pid) + n`, n = 0 the directory,
 /// 1 cmdline, 2 stat, 3 status, 4 exe, 5 cwd, 6 the fd directory,
@@ -299,6 +302,9 @@ fn content(ino: u64) -> Option<String> {
         PCI => pci_str(),
         ROUTE => crate::net::route_str(),
         RESOLV => crate::net::resolv_conf_str(),
+        IF_INET6 => crate::net::if_inet6_str(),
+        IPV6_ROUTE => crate::net::route6_str(),
+        NEIGH => crate::net::neigh_str(),
         _ => return pid_content(ino),
     })
 }
@@ -488,7 +494,7 @@ impl FileSystem for ProcFs {
         match ino {
             ROOT => Ok(stat_of(ROOT, FileType::Dir)),
             VERSION | UPTIME | MEMINFO | CPUINFO | CMDLINE | MOUNTS | PCI | ROUTE | RESOLV
-            | STAT | LOADAVG => Ok(stat_of(ino, FileType::Regular)),
+            | STAT | LOADAVG | IF_INET6 | IPV6_ROUTE | NEIGH => Ok(stat_of(ino, FileType::Regular)),
             SELF => Ok(stat_of(SELF, FileType::Symlink)),
             _ => {
                 let pid = Self::pid_of(ino).ok_or(FsError::NotFound)?;
@@ -517,6 +523,9 @@ impl FileSystem for ProcFs {
                 "pci" => Ok(PCI),
                 "route" => Ok(ROUTE),
                 "resolv.conf" => Ok(RESOLV),
+                "if_inet6" => Ok(IF_INET6),
+                "ipv6_route" => Ok(IPV6_ROUTE),
+                "neigh" => Ok(NEIGH),
                 "cmdline" => Ok(CMDLINE),
                 "mounts" => Ok(MOUNTS),
                 "self" => Ok(SELF),
@@ -573,6 +582,9 @@ impl FileSystem for ProcFs {
                 ("pci", PCI, FileType::Regular),
                 ("route", ROUTE, FileType::Regular),
                 ("resolv.conf", RESOLV, FileType::Regular),
+                ("if_inet6", IF_INET6, FileType::Regular),
+                ("ipv6_route", IPV6_ROUTE, FileType::Regular),
+                ("neigh", NEIGH, FileType::Regular),
                 ("cmdline", CMDLINE, FileType::Regular),
                 ("mounts", MOUNTS, FileType::Regular),
                 ("self", SELF, FileType::Symlink),

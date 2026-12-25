@@ -72,6 +72,30 @@ static const char *ip_str(const struct sockaddr_in *a, char *buf, size_t n)
     return inet_ntop(AF_INET, &a->sin_addr, buf, n);
 }
 
+/* The IPv6 addresses, from /proc/if_inet6 (the ioctls only know IPv4). */
+static void show_inet6(const char *name)
+{
+    FILE *f = fopen("/proc/if_inet6", "r");
+    char line[128], h[40], dev[16], text[INET6_ADDRSTRLEN];
+    unsigned idx, plen, scope, fl, v;
+    unsigned char a[16];
+
+    if (!f)
+        return;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "%32s %x %x %x %x %15s", h, &idx, &plen, &scope, &fl, dev) != 6 || strcmp(dev, name))
+            continue;
+        for (int i = 0; i < 16; i++) {
+            v = 0;
+            sscanf(h + 2 * i, "%2x", &v);
+            a[i] = (unsigned char)v;
+        }
+        printf("        inet6 %s  prefixlen %u%s\n", inet_ntop(AF_INET6, a, text, sizeof text), plen,
+               fl & 0x40 ? "  tentative" : "");
+    }
+    fclose(f);
+}
+
 static void show(const char *name)
 {
     struct pifreq r;
@@ -110,6 +134,7 @@ static void show(const char *name)
             printf("  broadcast %s", ip_str(&r.u.addr, a, sizeof a));
         printf("\n");
     }
+    show_inet6(name);
     if (query(PSIOCGIFHWADDR, name, &r) == 0 && !(flags & PIFF_LOOPBACK)) {
         const unsigned char *m = (const unsigned char *)r.u.hw.sa_data;
         printf("        ether %02x:%02x:%02x:%02x:%02x:%02x  (Ethernet)\n",

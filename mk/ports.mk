@@ -692,6 +692,25 @@ $B/openssh.stamp: $B/openssl.stamp $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/
 	OPENSSH_NO_CHROOT=$(OPENSSH_NO_CHROOT) sh usr/ports/openssh/build.sh
 	@touch $@
 
+# ---- curl: HTTPS from the command line ---------------------------------------
+# usr/ports/curl builds curl as a static PIE on usr/ports/openssl's libssl,
+# and stages Mozilla's CA certificates with it.  Sources are fetched at build
+# time and checksummed.
+#
+#   make curl                     build/curl-out/root, verified (runs openssl)
+#   make WITH_CURL=0 root         the image without it
+
+CURL_PORT_FILES := $(shell find usr/ports/curl -type f | sort)
+
+.PHONY: curl
+WITH_CURL ?= 1
+
+curl: $B/curl.stamp
+$B/curl.stamp: $B/openssl.stamp $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(CURL_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/curl/build.sh
+	@touch $@
+
 # ---- rustc: a cross Rust compiler targeting x86_64-unknown-prismos ----------
 # usr/ports/rustc patches Rust 1.100.1 with a new tier-3 target and builds
 # std for it on mlibc.  Simple port, never run -- see usr/ports/rustc/README.md.

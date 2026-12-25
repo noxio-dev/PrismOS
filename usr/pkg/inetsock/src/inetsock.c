@@ -4,7 +4,7 @@
  * /usr/bin/inetsock -- AF_INET sockets, end to end (syscalls 90..102,
  * sys/kern/src/user/fd/inet.rs).  Everything runs over the loopback
  * interface (127.0.0.1), so it needs no NIC.  One line per scenario and a
- * summary ("inetsock: all 9 passed") for `make test`.  The protocol
+ * summary ("inetsock: all 10 passed") for `make test`.  The protocol
  * machines under it are host-tested (tests/net_host.rs); this checks the
  * part that needs a kernel: descriptors, blocking, fork, poll, errno.
  *
@@ -20,7 +20,9 @@
  *   icmp      an echo to 127.0.0.1 over a ping socket
  *   ifconf    SIOCGIFCONF / SIOCGIFADDR / SIOCGIFFLAGS for lo
  *   opts      SO_TYPE, SO_ERROR, boolean options, SO_RCVTIMEO, FIONREAD
- *   errors    AF_INET6, SOCK_RAW, EADDRINUSE, EISCONN, EADDRNOTAVAIL,
+ *   ip6       over ::1: TCP, UDP with MSG_PEEK, a ping socket; an IPv4 client
+ *             on a dual-stack listener (mapped address), IPV6_V6ONLY
+ *   errors    SOCK_RAW, EADDRINUSE, EISCONN, EADDRNOTAVAIL,
  *             EDESTADDRREQ, ENOTCONN
  *
  * `inetsock net` runs one more scenario that needs the NIC: an echo to
@@ -513,7 +515,6 @@ static int sc_errors(void)
         struct sockaddr_in a, other;
         char b[4], d[128];
 
-        bad += !expect(ec(socket(AF_INET6, SOCK_STREAM, 0)), -EAFNOSUPPORT);
         bad += ec(socket(AF_INET, SOCK_RAW, IPPROTO_ICMP)) >= 0; /* no raw sockets: any refusal will do */
         s = tcp_pair(&c, &l);
         if (s < 0) {
@@ -535,8 +536,103 @@ static int sc_errors(void)
         close(l);
         close(t);
         close(u);
-        fmt(d, sizeof d, "%d failed: AF_INET6, SOCK_RAW, EISCONN, EADDRINUSE, EADDRNOTAVAIL, EDESTADDRREQ, ENOTCONN", bad);
+        fmt(d, sizeof d, "%d failed: SOCK_RAW, EISCONN, EADDRINUSE, EADDRNOTAVAIL, EDESTADDRREQ, ENOTCONN", bad);
         check("errors", bad == 0, d);
+        return bad;
+}
+
+/* ---- ip6 ---------------------------------------------------------------- */
+
+static struct sockaddr_in6 lo6(int port)
+{
+        struct sockaddr_in6 a;
+
+        memset(&a, 0, sizeof a);
+        a.sin6_family = AF_INET6;
+        a.sin6_port = htons(port);
+        a.sin6_addr.s6_addr[15] = 1;
+        return a;
+}
+
+static int port6_of(int fd)
+{
+        struct sockaddr_in6 a;
+        socklen_t l = sizeof a;
+
+        return getsockname(fd, (struct sockaddr *)&a, &l) < 0 || l != sizeof a ? -1 : ntohs(a.sin6_port);
+}
+
+static int sc_ip6(void)
+{
+        static const unsigned char mapped[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1 };
+        int bad = 0, on = 1, l, c, s, u, v, o;
+        struct sockaddr_in6 a = lo6(0), from;
+        struct sockaddr_in a4;
+        socklen_t fl = sizeof from;
+        struct timeval tv = { 2, 0 };
+        unsigned char m[16] = { 128, 0, 0, 0, 0x12, 0x34, 0, 1 };
+        char b[16], d[128];
+
+        /* a dual-stack listener: one IPv6 client, one IPv4 client */
+        l = socket(AF_INET6, SOCK_STREAM, 0);
+        a.sin6_addr = in6addr_any;
+        bad += !expect(ec(bind(l, (struct sockaddr *)&a, sizeof a)), 0);
+        bad += !expect(ec(listen(l, 4)), 0);
+        a = lo6(port6_of(l));
+        c = socket(AF_INET6, SOCK_STREAM, 0);
+        bad += !expect(ec(connect(c, (struct sockaddr *)&a, sizeof a)), 0);
+        s = accept(l, (struct sockaddr *)&from, &fl);
+        bad += s < 0 || fl != sizeof from || memcmp(&from.sin6_addr, &a.sin6_addr, 16) || ntohs(from.sin6_port) != port6_of(c);
+        bad += !expect(ec(send(c, "six", 3, 0)), 3);
+        bad += recv(s, b, sizeof b, MSG_PEEK) != 3 || recv(s, b, sizeof b, 0) != 3 || memcmp(b, "six", 3);
+        close(c);
+        close(s);
+        a4 = lo(port6_of(l));
+        c = socket(AF_INET, SOCK_STREAM, 0);
+        bad += !expect(ec(connect(c, (struct sockaddr *)&a4, sizeof a4)), 0);
+        fl = sizeof from;
+        s = accept(l, (struct sockaddr *)&from, &fl);
+        bad += s < 0 || from.sin6_family != AF_INET6 || memcmp(&from.sin6_addr, mapped, 16);
+        close(c);
+        close(s);
+
+        /* with IPV6_V6ONLY the IPv4 port stays free for another socket */
+        o = socket(AF_INET6, SOCK_STREAM, 0);
+        v = socket(AF_INET, SOCK_STREAM, 0);
+        bad += !expect(ec(setsockopt(o, IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof on)), 0);
+        a = lo6(0);
+        a.sin6_addr = in6addr_any;
+        bad += !expect(ec(bind(o, (struct sockaddr *)&a, sizeof a)), 0);
+        a4 = lo(port6_of(o));
+        bad += !expect(ec(bind(v, (struct sockaddr *)&a4, sizeof a4)), 0);
+        close(o);
+        close(v);
+        close(l);
+
+        /* UDP, peeking first */
+        u = socket(AF_INET6, SOCK_DGRAM, 0);
+        v = socket(AF_INET6, SOCK_DGRAM, 0);
+        setsockopt(u, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        a = lo6(0);
+        bad += !expect(ec(bind(u, (struct sockaddr *)&a, sizeof a)), 0);
+        a = lo6(port6_of(u));
+        bad += !expect(ec(sendto(v, "dgram", 5, 0, (struct sockaddr *)&a, sizeof a)), 5);
+        bad += recv(u, b, sizeof b, MSG_PEEK) != 5;
+        fl = sizeof from;
+        bad += recvfrom(u, b, sizeof b, 0, (struct sockaddr *)&from, &fl) != 5 || ntohs(from.sin6_port) != port6_of(v);
+        close(u);
+        close(v);
+
+        /* an echo to ::1 */
+        u = socket(AF_INET6, SOCK_DGRAM, 58);
+        setsockopt(u, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        a = lo6(0);
+        bad += !expect(ec(sendto(u, m, sizeof m, 0, (struct sockaddr *)&a, sizeof a)), sizeof m);
+        bad += recv(u, b, sizeof b, 0) != sizeof m || (unsigned char)b[0] != 129;
+        close(u);
+
+        fmt(d, sizeof d, "%d failed: ::1 TCP / UDP / echo, mapped IPv4 client, V6ONLY, MSG_PEEK", bad);
+        check("ip6", bad == 0, d);
         return bad;
 }
 
@@ -564,11 +660,12 @@ int main(int argc, char **argv)
         sc_icmp();
         sc_ifconf();
         sc_opts();
+        sc_ip6();
         sc_errors();
         if (with_net)
                 sc_net();
         if (fails == 0)
-                printf("inetsock: all %d passed\n", 9 + with_net);
+                printf("inetsock: all %d passed\n", 10 + with_net);
         else
                 printf("inetsock: %d failure(s), FAILURES\n", fails);
         return fails ? 1 : 0;

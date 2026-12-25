@@ -858,3 +858,894 @@ index 7e586f2f..94bf5ddd 100644
  	return 0;
  }
  
+diff --git a/options/posix/generic/lookup.cpp b/options/posix/generic/lookup.cpp
+index 7febd687..670890a2 100644
+--- a/options/posix/generic/lookup.cpp
++++ b/options/posix/generic/lookup.cpp
+@@ -17,383 +17,397 @@
+ #include <frg/scope_exit.hpp>
+ #include <mlibc/all-sysdeps.hpp>
+ #include <time.h>
++#include <strings.h>
++#include <utility>
+ 
+ namespace mlibc {
+ 
+ namespace {
+-	constexpr unsigned short RETURN_NOERROR [[maybe_unused]] = 0x0;
+-	constexpr unsigned short RETURN_NXDOMAIN = 0x3;
++	constexpr int RCODE_NOERROR = 0;
++	constexpr int RCODE_NXDOMAIN = 3;
+ 
+-	constexpr unsigned int RECORD_A = 1;
+-	constexpr unsigned int RECORD_CNAME = 5;
+-	constexpr unsigned int RECORD_PTR = 12;
+-	constexpr unsigned int RECORD_AAAA = 28;
++	constexpr uint16_t RECORD_A = 1;
++	constexpr uint16_t RECORD_CNAME = 5;
++	constexpr uint16_t RECORD_PTR = 12;
++	constexpr uint16_t RECORD_AAAA = 28;
+ 
+-	int get_poll_timeout(struct timespec *original_time) {
+-		struct timespec current_time;
+-		if (int e = mlibc::sysdep<ClockGet>(CLOCK_MONOTONIC, &current_time.tv_sec, &current_time.tv_nsec); e)
+-			mlibc::panicLogger() << "mlibc: sys_clock_get() failed with error code: " << e << frg::endlog;
+-
+-		current_time.tv_sec -= original_time->tv_sec;
+-		current_time.tv_nsec -= original_time->tv_nsec;
+-		if (current_time.tv_nsec < 0) {
+-			--current_time.tv_sec;
+-			current_time.tv_nsec = 1000000000 + current_time.tv_nsec;
+-		}
+-
+-		// poll timeout unit is msec
+-		// default timeout is 5 seconds
+-		// TODO resolv.conf can specify a timeout and we ignore it currently.
+-		return frg::max(5000l - (current_time.tv_sec * 1000 + current_time.tv_nsec / 1000000), time_t{0});
+-	}
+-} // namespace
+-
+-static frg::string<MemoryAllocator> read_dns_name(char *buf, char *&it) {
+-	frg::string<MemoryAllocator> res{getAllocator()};
+-	while (true) {
+-		char code = *it++;
+-		if ((code & 0xC0) == 0xC0) {
+-			// pointer
+-			uint16_t offset = (static_cast<uint8_t>(code & 0x3F) << 8) | static_cast<uint8_t>(*it++);
+-			auto offset_it = buf + offset;
+-			return res + read_dns_name(buf, offset_it);
+-		} else if (!(code & 0xC0)) {
+-			if (!code)
+-				break;
+-
+-			for (int i = 0; i < code; i++)
+-				res += (*it++);
+-
+-			if (*it)
+-				res += '.';
+-		} else {
+-			break;
+-		}
+-	}
+-
+-	return res;
+-}
+-
+-int lookup_name_dns(struct lookup_result &buf, const char *name,
+-		frg::string<MemoryAllocator> &canon_name, int family) {
+-	frg::string<MemoryAllocator> request{getAllocator()};
+-
+-	int num_q = 1;
+-	struct dns_header header;
+-	header.identification = htons(123);
+-	header.flags = htons(0x100);
+-	header.no_q = htons(num_q);
+-	header.no_ans = htons(0);
+-	header.no_auths = htons(0);
+-	header.no_additional = htons(0);
+-
+-	request.resize(sizeof(header));
+-	memcpy(request.data(), &header, sizeof(header));
+-
+-	const char *end = name;
+-	while (*end != '\0') {
+-		end = strchrnul(name, '.');
+-		size_t length = end - name;
+-		frg::string_view substring{name, length};
+-		name += length + 1;
+-		request += char(length);
+-		request += substring;
+-	}
++	// How long one server gets, and how often the list is gone through.
++	constexpr int64_t DNS_TIMEOUT_MS = 2500;
++	constexpr int DNS_ROUNDS = 2;
+ 
+-	request += char(0);
+-	// set question type to fetch A or AAAA records
+-	uint16_t qtype = RECORD_A;
+-	if (family == AF_INET6)
+-		qtype = RECORD_AAAA;
+-
+-	request += qtype >> 8;
+-	request += qtype & 0xFF;
+-	// set CLASS to IN
+-	request += 0;
+-	request += 1;
+-
+-	mlibc::service_result serv_buf{getAllocator()};
+-	int serv_count = mlibc::lookup_serv_by_name(serv_buf, "domain", IPPROTO_UDP, SOCK_DGRAM, 0);
+-	if (serv_count < 0) {
+-		mlibc::infoLogger() << "mlibc: could not resolve DNS service" << frg::endlog;
+-		return -EAI_SERVICE;
++	int64_t now_ms() {
++		struct timespec ts;
++		if (int e = mlibc::sysdep<ClockGet>(CLOCK_MONOTONIC, &ts.tv_sec, &ts.tv_nsec); e)
++			mlibc::panicLogger() << "mlibc: sys_clock_get() failed with error code: " << e << frg::endlog;
++		return int64_t{ts.tv_sec} * 1000 + ts.tv_nsec / 1000000;
+ 	}
+ 
+-	struct sockaddr_in sin = {};
+-	sin.sin_family = AF_INET;
+-	sin.sin_port = htons(serv_buf[0].port);
++	// A received message.  Nothing in it is trusted: every read is bounded.
++	struct dns_message {
++		const uint8_t *data;
++		size_t size;
+ 
+-	auto nameserver = get_nameserver();
+-	if (!inet_aton(nameserver ? nameserver->name.data() : "127.0.0.1", &sin.sin_addr)) {
+-		mlibc::infoLogger() << "lookup_name_dns(): inet_aton() failed!" << frg::endlog;
+-		return -EAI_SYSTEM;
+-	}
++		bool u16(size_t pos, uint16_t &v) const {
++			if (pos + 2 > size)
++				return false;
++			v = (uint16_t{data[pos]} << 8) | data[pos + 1];
++			return true;
++		}
+ 
+-	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+-	if (fd < 0) {
+-		mlibc::infoLogger() << "lookup_name_dns(): socket() failed" << frg::endlog;
+-		return -EAI_SYSTEM;
++		// Read (or, without `out`, skip) the name at `pos` and step past it.
++		bool name(size_t &pos, frg::string<MemoryAllocator> *out) const {
++			size_t at = pos;
++			bool jumped = false;
++			int jumps = 0;
++			size_t total = 0;
++			while (true) {
++				if (at >= size)
++					return false;
++				uint8_t len = data[at];
++				if ((len & 0xC0) == 0xC0) {
++					if (at + 2 > size || ++jumps > 32)
++						return false;
++					if (!jumped)
++						pos = at + 2;
++					jumped = true;
++					at = (size_t{len & 0x3Fu} << 8) | data[at + 1];
++					continue;
++				}
++				if (len & 0xC0)
++					return false;
++				at++;
++				if (!len)
++					break;
++				total += len + 1;
++				if (at + len > size || total > 255)
++					return false;
++				if (out) {
++					if (out->size())
++						*out += '.';
++					*out += frg::string_view{reinterpret_cast<const char *>(data + at), len};
++				}
++				at += len;
++			}
++			if (!jumped)
++				pos = at;
++			return true;
++		}
++	};
++
++	struct dns_question {
++		uint16_t type = 0;
++		uint16_t id = 0;
++		bool answered = false;
++		int rcode = -1;
++		size_t size = 0;
++		uint8_t packet[12 + 256 + 4];
++	};
++
++	bool build_question(dns_question &q, const char *name, uint16_t type) {
++		q.type = type;
++		if (getentropy(&q.id, sizeof(q.id)))
++			q.id = static_cast<uint16_t>(now_ms());
++		const uint8_t header[12] = {
++			static_cast<uint8_t>(q.id >> 8), static_cast<uint8_t>(q.id),
++			1, 0, // recursion desired
++			0, 1, // one question
++		};
++		memcpy(q.packet, header, sizeof(header));
++		size_t at = sizeof(header);
++		while (*name) {
++			const char *end = strchrnul(name, '.');
++			size_t length = end - name;
++			// 255 bytes for the whole name, 63 for a label; no empty ones.
++			if (!length || length > 63 || at + length + 2 > sizeof(header) + 255)
++				return false;
++			q.packet[at++] = length;
++			memcpy(q.packet + at, name, length);
++			at += length;
++			name = *end ? end + 1 : end;
++		}
++		if (at == sizeof(header))
++			return false;
++		const uint8_t tail[5] = {0, static_cast<uint8_t>(type >> 8), static_cast<uint8_t>(type), 0, 1};
++		memcpy(q.packet + at, tail, sizeof(tail));
++		q.size = at + sizeof(tail);
++		return true;
+ 	}
+ 
+-	frg::scope_exit close_fd{[&] {
+-		close(fd);
+-	}};
+-
+-	size_t sent = sendto(fd, request.data(), request.size(), 0,
+-			(struct sockaddr*)&sin, sizeof(sin));
+-	if (sent != request.size()) {
+-		mlibc::infoLogger() << "lookup_name_dns(): sendto() failed to send everything" << frg::endlog;
+-		return -EAI_SYSTEM;
++	bool server_address(const char *name, struct sockaddr_storage &ss, socklen_t &len) {
++		memset(&ss, 0, sizeof(ss));
++		auto sin = reinterpret_cast<struct sockaddr_in *>(&ss);
++		auto sin6 = reinterpret_cast<struct sockaddr_in6 *>(&ss);
++		if (inet_pton(AF_INET, name, &sin->sin_addr) == 1) {
++			sin->sin_family = AF_INET;
++			sin->sin_port = htons(53);
++			len = sizeof(*sin);
++			return true;
++		}
++		if (inet_pton(AF_INET6, name, &sin6->sin6_addr) == 1) {
++			sin6->sin6_family = AF_INET6;
++			sin6->sin6_port = htons(53);
++			len = sizeof(*sin6);
++			return true;
++		}
++		return false;
+ 	}
+ 
+-	char response[512];
+-	int num_ans = 0;
+-	int fds_ready;
+-	struct timespec start_time;
+-
+-	struct pollfd pollfd;
+-	pollfd.fd = fd;
+-	pollfd.events = POLLIN;
+-
+-	if (int e = mlibc::sysdep<ClockGet>(CLOCK_MONOTONIC, &start_time.tv_sec, &start_time.tv_nsec); e)
+-		mlibc::panicLogger() << "mlibc: sys_clock_get() failed with error code: " << e << frg::endlog;
+-
+-	while ((fds_ready = poll(&pollfd, 1, get_poll_timeout(&start_time))) > 0) {
+-		ssize_t rlen = recvfrom(fd, response, sizeof(response), 0, nullptr, nullptr);
+-		if (rlen < 0) {
+-			mlibc::infoLogger() << "lookup_name_dns(): recvfrom() failed" << frg::endlog;
+-			return -EAI_SYSTEM;
++	// The question a message answers, if it is one of ours still open.
++	dns_question *match_answer(const dns_message &m, frg::span<dns_question> qs) {
++		uint16_t id, flags, count, type;
++		if (!m.u16(0, id) || !m.u16(2, flags) || !m.u16(4, count) || !(flags & 0x8000) || count != 1)
++			return nullptr;
++		size_t pos = 12;
++		if (!m.name(pos, nullptr) || !m.u16(pos, type))
++			return nullptr;
++		for (auto &q : qs) {
++			// The question comes back as sent (the case of letters aside).
++			if (q.answered || q.id != id || q.type != type || pos + 4 != q.size)
++				continue;
++			if (!strncasecmp(reinterpret_cast<const char *>(m.data) + 12,
++					reinterpret_cast<const char *>(q.packet) + 12, q.size - 12))
++				return &q;
+ 		}
++		return nullptr;
++	}
+ 
+-		if ((size_t)rlen < sizeof(struct dns_header))
+-			continue;
+-
+-		auto response_header = reinterpret_cast<struct dns_header*>(response);
+-		if (response_header->identification != header.identification)
+-			return -EAI_FAIL;
+-
+-		if ((ntohs(response_header->flags) & 0xF) == RETURN_NXDOMAIN)
+-			return -EAI_NONAME;
+-
+-		auto it = response + sizeof(struct dns_header);
+-		for (int i = 0; i < ntohs(response_header->no_q); i++) {
+-			auto dns_name = read_dns_name(response, it);
+-			(void) dns_name;
+-			it += 4;
++	// Send every question to the servers in turn until all are answered.
++	// `record` gets each record of the answers: (message, type, position and
++	// length of its data, owner name).  Returns 0 or a negative EAI_*.
++	template<typename F>
++	int dns_ask(frg::span<dns_question> qs, F record) {
++		auto servers = get_nameservers();
++		if (servers.empty()) {
++			struct nameserver_data ns;
++			ns.name = frg::string<MemoryAllocator>{"127.0.0.1", getAllocator()};
++			servers.push_back(std::move(ns));
+ 		}
+ 
+-		for (int i = 0; i < ntohs(response_header->no_ans); i++) {
+-			struct dns_addr_buf buffer;
+-			auto dns_name = read_dns_name(response, it);
+-
+-			uint16_t rr_type = (static_cast<uint8_t>(it[0]) << 8) | static_cast<uint8_t>(it[1]);
+-			uint16_t rr_class = (static_cast<uint8_t>(it[2]) << 8) | static_cast<uint8_t>(it[3]);
+-			uint16_t rr_length = (static_cast<uint8_t>(it[8]) << 8) | static_cast<uint8_t>(it[9]);
+-			it += 10;
+-			(void)rr_class;
+-
+-			switch (rr_type) {
+-				case RECORD_A:
+-					if (family != AF_UNSPEC && family != AF_INET) {
+-						it += rr_length;
++		auto pending = [&] {
++			for (auto &q : qs)
++				if (!q.answered)
++					return true;
++			return false;
++		};
++
++		for (int round = 0; round < DNS_ROUNDS; round++) {
++			for (size_t i = 0; i < servers.size() && pending(); i++) {
++				struct sockaddr_storage ss;
++				socklen_t ss_len;
++				if (!server_address(servers[i].name.data(), ss, ss_len))
++					continue;
++				int fd = socket(ss.ss_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++				if (fd < 0)
++					continue;
++				frg::scope_exit close_fd{[&] { close(fd); }};
++				// Connected: only this server is heard, and a closed port shows.
++				if (connect(fd, reinterpret_cast<struct sockaddr *>(&ss), ss_len))
++					continue;
++				size_t waiting = 0;
++				for (auto &q : qs)
++					if (!q.answered && send(fd, q.packet, q.size, 0) == static_cast<ssize_t>(q.size))
++						waiting++;
++
++				int64_t deadline = now_ms() + DNS_TIMEOUT_MS;
++				while (waiting) {
++					struct pollfd pfd{};
++					pfd.fd = fd;
++					pfd.events = POLLIN;
++					int64_t left = deadline - now_ms();
++					if (left <= 0)
++						break;
++					int ready = poll(&pfd, 1, static_cast<int>(left));
++					if (ready < 0 && errno == EINTR)
+ 						continue;
++					if (ready <= 0)
++						break;
++					uint8_t buffer[1500];
++					ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
++					if (got < 0)
++						break; // refused: on to the next server
++					dns_message m{buffer, static_cast<size_t>(got)};
++					auto q = match_answer(m, qs);
++					if (!q)
++						continue; // not an answer to us
++					waiting--;
++					q->rcode = buffer[3] & 0xF;
++					if (q->rcode != RCODE_NOERROR && q->rcode != RCODE_NXDOMAIN)
++						continue; // this server cannot help, maybe another
++					q->answered = true;
++					uint16_t count = 0;
++					m.u16(6, count);
++					size_t pos = q->size;
++					while (count--) {
++						frg::string<MemoryAllocator> owner{getAllocator()};
++						uint16_t type, length;
++						if (!m.name(pos, &owner) || !m.u16(pos, type) || !m.u16(pos + 8, length)
++								|| pos + 10 + length > m.size)
++							break;
++						record(m, type, pos + 10, length, owner);
++						pos += 10 + length;
+ 					}
+-
+-					memcpy(buffer.addr, it, rr_length);
+-					it += rr_length;
+-					buffer.family = AF_INET;
+-					buffer.name = std::move(dns_name);
+-					buf.buf.push(std::move(buffer));
+-					break;
+-				case RECORD_AAAA:
+-					if (family != AF_UNSPEC && family != AF_INET6) {
+-						it += rr_length;
+-						continue;
+-					}
+-
+-					memcpy(buffer.addr, it, rr_length);
+-					it += rr_length;
+-					buffer.family = AF_INET6;
+-					buffer.name = std::move(dns_name);
+-					buf.buf.push(std::move(buffer));
+-					break;
+-				case RECORD_CNAME:
+-					canon_name = read_dns_name(response, it);
+-					buf.aliases.push(std::move(dns_name));
+-					break;
+-				default:
+-					mlibc::infoLogger() << "lookup_name_dns: unknown rr type "
+-						<< rr_type << frg::endlog;
+-					it += rr_length;
+-					break;
++				}
+ 			}
+ 		}
+-		num_ans += ntohs(response_header->no_ans);
+ 
+-		if (num_ans >= num_q)
+-			break;
++		for (auto &q : qs)
++			if (q.answered)
++				return 0;
++		return -EAI_AGAIN;
+ 	}
++} // namespace
+ 
+-	if (fds_ready == 0)
+-		return -EAI_AGAIN;
++int lookup_name_dns(struct lookup_result &buf, const char *name,
++		frg::string<MemoryAllocator> &canon_name, int family) {
++	// Both families are asked at once: waiting for one answer after the
++	// other would double the time of every lookup.
++	dns_question qs[2];
++	size_t n = 0;
++	if (family != AF_INET && !build_question(qs[n++], name, RECORD_AAAA))
++		return -EAI_NONAME;
++	if (family != AF_INET6 && !build_question(qs[n++], name, RECORD_A))
++		return -EAI_NONAME;
+ 
++	int e = dns_ask({qs, n}, [&](const dns_message &m, uint16_t type, size_t pos,
++			uint16_t length, frg::string<MemoryAllocator> &owner) {
++		if ((type == RECORD_A && length == 4) || (type == RECORD_AAAA && length == 16)) {
++			struct dns_addr_buf buffer;
++			memcpy(buffer.addr, m.data + pos, length);
++			buffer.family = type == RECORD_A ? AF_INET : AF_INET6;
++			buffer.name = std::move(owner);
++			buf.buf.push(std::move(buffer));
++		} else if (type == RECORD_CNAME) {
++			frg::string<MemoryAllocator> target{getAllocator()};
++			if (m.name(pos, &target))
++				canon_name = std::move(target);
++			for (auto &alias : buf.aliases)
++				if (alias == owner)
++					return; // seen in the other family's answer
++			buf.aliases.push(std::move(owner));
++		}
++	});
++	if (e)
++		return e;
++	if (buf.buf.empty())
++		return -EAI_NONAME;
+ 	return buf.buf.size();
+ }
+ 
+ int lookup_addr_dns(frg::span<char> name, frg::array<uint8_t, 16> &addr, int family) {
+-	frg::string<MemoryAllocator> request{getAllocator()};
+-
+-	int num_q = 1;
+-	struct dns_header header;
+-	header.identification = htons(123);
+-	header.flags = htons(0x100);
+-	header.no_q = htons(num_q);
+-	header.no_ans = htons(0);
+-	header.no_auths = htons(0);
+-	header.no_additional = htons(0);
+-
+-	request.resize(sizeof(header));
+-	memcpy(request.data(), &header, sizeof(header));
+-
+-	char addr_str[64];
+-	if(!inet_ntop(family, addr.data(), addr_str, sizeof(addr_str))) {
+-		switch(errno) {
+-			case EAFNOSUPPORT:
+-				return -EAI_FAMILY;
+-			case ENOSPC:
+-				return -EAI_OVERFLOW;
+-			default:
+-				return -EAI_FAIL;
++	char reverse[80];
++	size_t at = 0;
++	if (family == AF_INET) {
++		snprintf(reverse, sizeof(reverse), "%u.%u.%u.%u.in-addr.arpa", addr[3], addr[2], addr[1], addr[0]);
++	} else if (family == AF_INET6) {
++		for (int i = 15; i >= 0; i--) {
++			reverse[at++] = "0123456789abcdef"[addr[i] & 0xF];
++			reverse[at++] = '.';
++			reverse[at++] = "0123456789abcdef"[addr[i] >> 4];
++			reverse[at++] = '.';
+ 		}
++		strcpy(reverse + at, "ip6.arpa");
++	} else {
++		return -EAI_FAMILY;
+ 	}
+-	frg::string<MemoryAllocator> req_str{getAllocator(), addr_str};
+-	req_str += ".in-addr.arpa";
+-
+-	frg::string_view req_view{req_str.data(), req_str.size()};
+-	size_t ptr = 0;
+-	do {
+-		size_t next = req_view.find_first('.', ptr);
+-		size_t length = next != (size_t)-1 ? next - ptr : req_view.size() - ptr;
+-		frg::string_view substring = req_view.sub_string(ptr, length);
+-		request += char(length);
+-		request += substring;
+-		ptr = next + 1;
+-	} while(ptr != 0);
+-
+-	request += char(0);
+-	// set question type to fetch PTR records
+-	request += 0;
+-	request += 12;
+-	// set CLASS to IN
+-	request += 0;
+-	request += 1;
+-
+-	mlibc::service_result serv_buf{getAllocator()};
+-	int serv_count = mlibc::lookup_serv_by_name(serv_buf, "domain", IPPROTO_UDP, SOCK_DGRAM, 0);
+-	if (serv_count < 0) {
+-		mlibc::infoLogger() << "mlibc: could not resolve DNS service" << frg::endlog;
+-		return -EAI_SERVICE;
+-	}
+-
+-	struct sockaddr_in sin = {};
+-	sin.sin_family = AF_INET;
+-	sin.sin_port = htons(serv_buf[0].port);
+-
+-	auto nameserver = get_nameserver();
+-	if (!inet_aton(nameserver ? nameserver->name.data() : "127.0.0.1", &sin.sin_addr)) {
+-		mlibc::infoLogger() << "lookup_name_dns(): inet_aton() failed!" << frg::endlog;
+-		return -EAI_SYSTEM;
+-	}
+-
+-	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+-	if (fd < 0) {
+-		mlibc::infoLogger() << "lookup_name_dns(): socket() failed" << frg::endlog;
+-		return -EAI_SYSTEM;
+-	}
+-
+-	frg::scope_exit close_fd{[&] {
+-		close(fd);
+-	}};
+-
+-	size_t sent = sendto(fd, request.data(), request.size(), 0,
+-			(struct sockaddr*)&sin, sizeof(sin));
+-
+-	if (sent != request.size()) {
+-		mlibc::infoLogger() << "lookup_name_dns(): sendto() failed to send everything" << frg::endlog;
+-		return -EAI_SYSTEM;
+-	}
+-
+-	char response[256];
+-	int num_ans = 0;
+-	int fds_ready;
+-	struct timespec start_time;
+-
+-	struct pollfd pollfd;
+-	pollfd.fd = fd;
+-	pollfd.events = POLLIN;
+-
+-	if (int e = mlibc::sysdep<ClockGet>(CLOCK_MONOTONIC, &start_time.tv_sec, &start_time.tv_nsec); e)
+-		mlibc::panicLogger() << "mlibc: sys_clock_get() failed with error code: " << e << frg::endlog;
+ 
+-	while ((fds_ready = poll(&pollfd, 1, get_poll_timeout(&start_time))) > 0) {
+-		ssize_t rlen = recvfrom(fd, response, 256, 0, nullptr, nullptr);
+-		if (rlen < 0) {
+-			mlibc::infoLogger() << "lookup_name_dns(): recvfrom() failed" << frg::endlog;
+-			return -EAI_SYSTEM;
++	dns_question q;
++	if (!build_question(q, reverse, RECORD_PTR))
++		return -EAI_FAIL;
++	int found = 0;
++	int e = dns_ask({&q, 1}, [&](const dns_message &m, uint16_t type, size_t pos,
++			uint16_t, frg::string<MemoryAllocator> &) {
++		frg::string<MemoryAllocator> target{getAllocator()};
++		if (type != RECORD_PTR || found || !m.name(pos, &target))
++			return;
++		if (target.size() >= name.size()) {
++			found = -EAI_OVERFLOW;
++			return;
+ 		}
++		memcpy(name.data(), target.data(), target.size());
++		name.data()[target.size()] = '\0';
++		found = 1;
++	});
++	return e ? e : found;
++}
+ 
+-		if ((size_t)rlen < sizeof(struct dns_header))
+-			continue;
+-
+-		auto response_header = reinterpret_cast<struct dns_header*>(response);
+-		if (response_header->identification != header.identification)
+-			return -EAI_FAIL;
+-
+-		auto it = response + sizeof(struct dns_header);
+-		for (int i = 0; i < ntohs(response_header->no_q); i++) {
+-			auto dns_name = read_dns_name(response, it);
+-			(void) dns_name;
+-			it += 4;
++namespace {
++	// The policy table of RFC 6724, reduced to what tells addresses apart.
++	struct addr_policy {
++		int scope;
++		int label;
++		int precedence;
++	};
++
++	addr_policy policy_of(int family, const uint8_t *a) {
++		if (family == AF_INET) {
++			bool local = a[0] == 127 || (a[0] == 169 && a[1] == 254);
++			return {local ? 2 : 14, 4, 35};
+ 		}
++		auto in6 = reinterpret_cast<const struct in6_addr *>(a);
++		if (IN6_IS_ADDR_LOOPBACK(in6))
++			return {2, 0, 50};
++		if (IN6_IS_ADDR_V4MAPPED(in6))
++			return {14, 4, 35};
++		if (a[0] == 0xFE && (a[1] & 0xC0) == 0x80)
++			return {2, 1, 40};
++		if (a[0] == 0xFE && (a[1] & 0xC0) == 0xC0)
++			return {5, 11, 1};
++		if ((a[0] & 0xFE) == 0xFC)
++			return {14, 13, 3};
++		return {14, 1, 40};
++	}
+ 
+-		for (int i = 0; i < ntohs(response_header->no_ans); i++) {
+-			struct dns_addr_buf buffer;
+-			auto dns_name = read_dns_name(response, it);
+-
+-			uint16_t rr_type = (static_cast<uint8_t>(it[0]) << 8) | static_cast<uint8_t>(it[1]);
+-			uint16_t rr_class = (static_cast<uint8_t>(it[2]) << 8) | static_cast<uint8_t>(it[3]);
+-			uint16_t rr_length = (static_cast<uint8_t>(it[8]) << 8) | static_cast<uint8_t>(it[9]);
+-			it += 10;
+-			(void)rr_class;
+-
+-			(void)dns_name;
+-
+-			switch (rr_type) {
+-				case RECORD_PTR: {
+-					auto ptr_name = read_dns_name(response, it);
+-					if (ptr_name.size() >= name.size())
+-						return -EAI_OVERFLOW;
+-					std::copy(ptr_name.begin(), ptr_name.end(), name.data());
+-					name.data()[ptr_name.size()] = '\0';
+-					return 1;
+-				}
+-				default:
+-					mlibc::infoLogger() << "lookup_addr_dns: unknown rr type "
+-						<< rr_type << frg::endlog;
+-					it += rr_length;
+-					break;
+-			}
+-			num_ans += ntohs(response_header->no_ans);
+-
+-			if (num_ans >= num_q)
+-				break;
++	// How good a destination is: a route exists, the source the kernel would
++	// use has its scope, then its label, then the precedence of the table.
++	int rank(const struct dns_addr_buf &d) {
++		struct sockaddr_storage ss;
++		memset(&ss, 0, sizeof(ss));
++		socklen_t len;
++		if (d.family == AF_INET) {
++			auto sin = reinterpret_cast<struct sockaddr_in *>(&ss);
++			sin->sin_family = AF_INET;
++			sin->sin_port = htons(53);
++			memcpy(&sin->sin_addr, d.addr, 4);
++			len = sizeof(*sin);
++		} else {
++			auto sin6 = reinterpret_cast<struct sockaddr_in6 *>(&ss);
++			sin6->sin6_family = AF_INET6;
++			sin6->sin6_port = htons(53);
++			memcpy(&sin6->sin6_addr, d.addr, 16);
++			len = sizeof(*sin6);
+ 		}
++		auto dst = policy_of(d.family, d.addr);
++		int fd = socket(d.family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++		if (fd < 0)
++			return 0;
++		frg::scope_exit close_fd{[&] { close(fd); }};
++		// Connecting a datagram socket sends nothing: it looks up the route.
++		if (connect(fd, reinterpret_cast<struct sockaddr *>(&ss), len))
++			return 0;
++		len = sizeof(ss);
++		if (getsockname(fd, reinterpret_cast<struct sockaddr *>(&ss), &len))
++			return 0;
++		auto src = d.family == AF_INET
++			? policy_of(AF_INET, reinterpret_cast<uint8_t *>(&reinterpret_cast<struct sockaddr_in *>(&ss)->sin_addr))
++			: policy_of(AF_INET6, reinterpret_cast<uint8_t *>(&reinterpret_cast<struct sockaddr_in6 *>(&ss)->sin6_addr));
++		return 1000 + (src.scope == dst.scope ? 400 : 0) + (src.label == dst.label ? 200 : 0) + dst.precedence;
+ 	}
++} // namespace
+ 
+-	if (fds_ready == 0)
+-		return -EAI_AGAIN;
+-
+-	return 0;
++void sort_addresses(struct lookup_result &buf) {
++	size_t n = buf.buf.size();
++	if (n < 2)
++		return;
++	frg::vector<int, MemoryAllocator> ranks{getAllocator()};
++	for (size_t i = 0; i < n; i++)
++		ranks.push_back(rank(buf.buf[i]));
++	// Insertion sort: short lists, and the server's order is kept among equals.
++	for (size_t i = 1; i < n; i++) {
++		for (size_t j = i; j > 0 && ranks[j - 1] < ranks[j]; j--) {
++			std::swap(ranks[j - 1], ranks[j]);
++			std::swap(buf.buf[j - 1], buf.buf[j]);
++		}
++	}
+ }
+ 
+ int lookup_name_hosts(struct lookup_result &buf, const char *name,
+@@ -542,7 +556,7 @@ int lookup_name_null(struct lookup_result &buf, int flags, int family) {
+ 			struct dns_addr_buf addr_buf;
+ 			addr_buf.family = AF_INET;
+ 
+-			in_addr_t addr = INADDR_LOOPBACK;
++			in_addr_t addr = htonl(INADDR_LOOPBACK);
+ 			memcpy(&addr_buf.addr, &addr, 4);
+ 
+ 			buf.buf.push_back(addr_buf);
+diff --git a/options/posix/generic/netdb.cpp b/options/posix/generic/netdb.cpp
+index 198b2adb..11092e5d 100644
+--- a/options/posix/generic/netdb.cpp
++++ b/options/posix/generic/netdb.cpp
+@@ -211,6 +211,19 @@ void freeaddrinfo(struct addrinfo *ptr) {
+ }
+ 
+ const char *gai_strerror(int code) {
++	switch (code) {
++		case 0: return "Success";
++		case EAI_AGAIN: return "Temporary failure in name resolution";
++		case EAI_BADFLAGS: return "Bad value for ai_flags";
++		case EAI_FAIL: return "Non-recoverable failure in name resolution";
++		case EAI_FAMILY: return "Address family not supported";
++		case EAI_MEMORY: return "Memory allocation failure";
++		case EAI_NONAME: return "Name or service not known";
++		case EAI_SERVICE: return "Service not supported for socket type";
++		case EAI_SOCKTYPE: return "Socket type not supported";
++		case EAI_SYSTEM: return "System error";
++		case EAI_OVERFLOW: return "Argument buffer overflow";
++	}
+ 	static thread_local char buffer[128];
+ 	snprintf(buffer, sizeof(buffer), "Unknown error (%d)", code);
+ 	return buffer;
+@@ -281,6 +294,7 @@ int getaddrinfo(const char *__restrict node, const char *__restrict service,
+ 			return -addr_count;
+ 		if (!addr_count)
+ 			return EAI_NONAME;
++		mlibc::sort_addresses(addr_buf);
+ 	} else {
+ 		/* There is no node specified */
+ 		if (flags & AI_NUMERICHOST)
+@@ -361,7 +375,6 @@ int getnameinfo(const struct sockaddr *__restrict addr, socklen_t addr_len,
+ 			break;
+ 		}
+ 		case AF_INET6: {
+-			mlibc::infoLogger() << "getnameinfo(): ipv6 is not fully supported in this function" << frg::endlog;
+ 			if (addr_len < sizeof(struct sockaddr_in6))
+ 				return EAI_FAMILY;
+ 			auto sockaddr = reinterpret_cast<const struct sockaddr_in6*>(addr);
+diff --git a/options/posix/generic/resolv_conf.cpp b/options/posix/generic/resolv_conf.cpp
+index a5c3aa7c..625b0396 100644
+--- a/options/posix/generic/resolv_conf.cpp
++++ b/options/posix/generic/resolv_conf.cpp
+@@ -5,14 +5,15 @@
+ 
+ namespace mlibc {
+ 
+-frg::optional<struct nameserver_data> get_nameserver() {
++frg::vector<struct nameserver_data, MemoryAllocator> get_nameservers() {
++	frg::vector<struct nameserver_data, MemoryAllocator> ret{getAllocator()};
+ 	auto file = fopen("/etc/resolv.conf", "r");
+ 	if (!file)
+-		return frg::null_opt;
++		return ret;
+ 
+ 	char line[128];
+-	struct nameserver_data ret;
+-	while (fgets(line, 128, file)) {
++	// Three at most, like everybody else.
++	while (ret.size() < 3 && fgets(line, 128, file)) {
+ 		char *pos;
+ 		if (!strchr(line, '\n') && !feof(file)) {
+ 			// skip truncated lines
+@@ -20,22 +21,20 @@ frg::optional<struct nameserver_data> get_nameserver() {
+ 			continue;
+ 		}
+ 
+-		// TODO(geert): resolv.conf can actually have multiple nameservers
+-		// but we just pick the first one for now
+ 		if (!strncmp(line, "nameserver", 10) && isspace(line[10])) {
+ 			char *end;
+ 			for (pos = line + 11; isspace(*pos); pos++);
+ 			for (end = pos; *end && !isspace(*end); end++);
+-			*end = '\0';
+-			ret.name = frg::string<MemoryAllocator>(
++			if (end == pos)
++				continue;
++			struct nameserver_data ns;
++			ns.name = frg::string<MemoryAllocator>(
+ 					pos, end - pos, getAllocator());
+-			break;
++			ret.push_back(std::move(ns));
+ 		}
+ 	}
+ 
+ 	fclose(file);
+-	if(ret.name.empty())
+-		return frg::null_opt;
+ 	return ret;
+ }
+ 
+diff --git a/options/posix/include/mlibc/lookup.hpp b/options/posix/include/mlibc/lookup.hpp
+index a64805a6..b02dbc0e 100644
+--- a/options/posix/include/mlibc/lookup.hpp
++++ b/options/posix/include/mlibc/lookup.hpp
+@@ -27,15 +27,6 @@ struct lookup_result {
+ 	frg::vector<frg::string<MemoryAllocator>, MemoryAllocator> aliases;
+ };
+ 
+-struct dns_header {
+-	uint16_t identification;
+-	uint16_t flags;
+-	uint16_t no_q;
+-	uint16_t no_ans;
+-	uint16_t no_auths;
+-	uint16_t no_additional;
+-};
+-
+ struct ai_buf {
+ 	struct addrinfo ai;
+ 	union sa {
+@@ -44,6 +35,8 @@ struct ai_buf {
+ 	} sa;
+ };
+ 
++// Order the addresses as RFC 6724 wants them tried.
++void sort_addresses(struct lookup_result &buf);
+ int lookup_name_dns(struct lookup_result &buf, const char *name,
+ 		frg::string<MemoryAllocator> &canon_name, int family);
+ int lookup_addr_dns(frg::span<char> name, frg::array<uint8_t, 16> &addr, int family);
+diff --git a/options/posix/include/mlibc/resolv_conf.hpp b/options/posix/include/mlibc/resolv_conf.hpp
+index 2a349c78..094e55f2 100644
+--- a/options/posix/include/mlibc/resolv_conf.hpp
++++ b/options/posix/include/mlibc/resolv_conf.hpp
+@@ -2,7 +2,7 @@
+ #define _MLIBC_RESOLV_CONF
+ 
+ #include <frg/string.hpp>
+-#include <frg/optional.hpp>
++#include <frg/vector.hpp>
+ #include <mlibc/allocator.hpp>
+ 
+ namespace mlibc {
+@@ -14,7 +14,8 @@ struct nameserver_data {
+ 	// for in the future we can also store options here
+ };
+ 
+-frg::optional<struct nameserver_data> get_nameserver();
++// The servers of /etc/resolv.conf in order, at most three.
++frg::vector<struct nameserver_data, MemoryAllocator> get_nameservers();
+ 
+ } // namespace mlibc
+ 

@@ -55,7 +55,7 @@ const VRING_DESC_F_WRITE: u16 = 2;
 const NET_HDR: usize = 10;
 /// One receive buffer: header plus a full Ethernet frame, rounded to half a page.
 const RX_BUF: usize = 2048;
-const RX_BUFS: usize = 32;
+const RX_BUFS: usize = 256; // a full TCP window arrives in one burst
 const T_TX_MS: u64 = 1_000;
 
 // ------------------------------------------------------------------ virtqueue

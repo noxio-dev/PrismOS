@@ -1,31 +1,25 @@
-# curl — port plan (not built yet)
+# curl
 
-What the kernel now offers for it: AF_INET `SOCK_STREAM` / `SOCK_DGRAM`,
-non-blocking `connect` + `poll` + `getsockopt(SO_ERROR)`, `setsockopt`
-(`TCP_NODELAY`, `SO_KEEPALIVE`, timeouts), `getsockname/getpeername`,
-`/etc/hosts`, `/etc/resolv.conf` (the DHCP lease's DNS, via `/proc/resolv.conf`), `/etc/services`, `/etc/protocols`.
-No IPv6, no `socketpair` over INET, no raw sockets, no TLS library.
+curl 8.24.0, a static PIE on `usr/ports/openssl`'s libssl, with Mozilla's CA
+certificates.  `make curl` builds and verifies it (`make WITH_CURL=0 root`
+leaves it out of the image).
 
-## Recipe (same shape as ports/nano/build.sh: prism-cc, static first)
+| Path | What |
+|------|------|
+| `/usr/bin/curl` | the program |
+| `/etc/ssl/certs/ca-certificates.crt` | the CA bundle published by curl.se |
+| `/etc/ssl/cert.pem` | the same, under OpenSSL's default name |
 
-    ./configure --host=x86_64-prismos --prefix=/usr \
-      --disable-shared --enable-static \
-      --without-ssl --without-libpsl --without-zlib --without-brotli \
-      --without-zstd --without-nghttp2 --without-libidn2 \
-      --disable-ipv6 --disable-threaded-resolver --disable-ldap \
-      --disable-manual --disable-docs --disable-ntlm-wb \
-      --disable-unix-sockets --disable-pthreads --with-pic=no \
-      ac_cv_func_fork=yes
-    make -C lib && make -C src curl
+Both downloads are pinned by SHA-256 in `build.sh`.  The CA bundle has a date
+in its name: refresh it from <https://curl.se/docs/caextract.html> now and
+then (new URL and checksum), old roots expire.
 
-Notes:
-- `--disable-threaded-resolver`: use the plain `getaddrinfo` path (no threads
-  needed). mlibc's resolver reads `/etc/hosts` and queries `nameserver` over
-  UDP: **untested here**; if it fails, build curl with `--with-ares` or pass
-  numeric hosts / use `--resolve host:port:ip` while debugging.
-- curl uses `poll` (41), `getsockopt`, `fcntl(O_NONBLOCK)`, `getsockname`,
-  `setsockopt(SO_KEEPALIVE/TCP_NODELAY)`: all present.
-- HTTPS needs a TLS library port first (mbedTLS or BearSSL, plus a CA bundle
-  in `/etc/ssl`) and a wall clock; start with plain `http://`.
-- First test: `curl -v http://10.0.2.2:PORT/` against `python3 -m http.server`
-  on the QEMU host, then a name through `nslookup`'s resolver.
+    curl "https://www.google.com/search?q=prismos"
+    curl -6 https://www.google.com/          # IPv6 only; -4 for IPv4
+
+- **Protocols**: http, https, ftp, ftps, ws, wss, file.
+- **Left out**: HTTP/2 and HTTP/3, compression (zlib, brotli, zstd), IDN,
+  libpsl, LDAP, the manual.
+- Certificates are checked against the wall clock (the RTC): a machine with a
+  wrong date rejects every site.
+- `/tmp` is a 16 MiB tmpfs: a bigger download there ends with error 23.
