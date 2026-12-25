@@ -1,0 +1,9 @@
+#!/bin/sh
+# The X session with xfwm4: the window manager, a clock and three terminals.
+# It ends with the "login" terminal, like the twm one.  Without xfwm4 the
+# windows would have neither borders nor focus: twm takes over if it fails.
+(xfwm4 || exec twm) &
+xclock -geometry 50x50-1+1 &
+xterm -geometry 80x50+494+51 &
+xterm -geometry 80x20+494-0 &
+exec xterm -geometry 80x66+0+0 -name login

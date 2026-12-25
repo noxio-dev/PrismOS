@@ -3,7 +3,7 @@
 Status and plan for running an X server (Xorg) on PrismOS.
 
 **Where it stands**: Xorg 21.1.12 runs on PrismOS and starts at multi-user
-boot (`startx.service`) with twm, xclock and three xterm.  Keyboard, mouse,
+boot (`startx.service`) with xfwm4 (twm in an image without `make xfwm4`), xclock and three xterm.  Keyboard, mouse,
 MIT-SHM and software GLX (Mesa) work.  Under QEMU/KVM the server starts in
 about 0.3 s, and the three xterm are up about 2 s after the kernel starts.
 What is left is in [section 5](#5-after-xorg).
@@ -224,7 +224,8 @@ Kernel checks before M4 (a grep of `sys/kern/src` for each, not a boot):
 - [x] GTK3's base: GLib (`make glib`) and its other dependencies (`make gtk-deps`: D-Bus, Fontconfig, HarfBuzz,
       Cairo, Pango...).  Optional; in the image once built.  Tests: `glibtest`, `gtkdeps-test`
 - [x] GTK3 (`make gtk3`), X11 only, with the DejaVu fonts; optional too.  Try `gtk3-widget-factory`.  Test: `gtktest`
-- [ ] XFCE: xfconf and its libraries, xfwm4, then the desktop
+- [x] XFCE, first part: xfconf and its libraries, xfwm4 in place of twm (`make xfwm4`)
+- [ ] XFCE, the rest: settings daemon, panel, desktop, session
 - [ ] faster client start: `mmap` copies the whole file for every process, a page cache would load only the
       pages used and share them (Mesa's `libgallium` alone is 16.5 MB)
 - [ ] a real GPU driver (virtio-gpu) to move off the firmware framebuffer, then DRI3 + `memfd` / PRIME

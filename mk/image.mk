@@ -269,6 +269,17 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 				cp $B/xorg-native/sysroot/usr/bin/$$p $B/root/usr/bin/ || exit 1; \
 			done; \
 		fi; \
+		: "from make xfwm4, when built: its programs, xfconfd, the themes (above) and the session"; \
+		if [ -f $B/xfwm4.stamp ]; then \
+			for p in xfwm4 xfwm4-settings xfwm4-tweaks-settings xfwm4-workspace-settings xfconf-query; do \
+				cp $B/xorg-native/sysroot/usr/bin/$$p $B/root/usr/bin/ || exit 1; \
+			done; \
+			mkdir -p $B/root/etc/xdg; \
+			cp -a $B/xorg-native/sysroot/etc/xdg/xfce4 $B/root/etc/xdg/ || exit 1; \
+			cp -a $B/xorg-native/sysroot/usr/lib/xfce4 $B/root/usr/lib/ || exit 1; \
+			cp -a $B/xorg-native/sysroot/usr/share/xfwm4 $B/root/usr/share/ || exit 1; \
+			cp -a usr/ports/xfwm4/root/. $B/root/ || exit 1; \
+		fi; \
 		for f in $B/openssl-out/sysroot/usr/lib/*.so*; do \
 			[ -e "$$f" ] && cp -a "$$f" $B/root/usr/lib/; \
 		done; \
@@ -336,7 +347,7 @@ $B/root.stamp: $(if $(filter 1,$(WITH_OPENSSH)),$B/openssh.stamp)
 $B/root.stamp: $(if $(filter 1,$(WITH_CURL)),$B/curl.stamp)
 $B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xf86-input-evdev.stamp)
 # GLib and GTK3's dependencies are optional: in the image once they are built
-$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$(wildcard $B/glib.stamp $B/gtk-deps.stamp $B/gtk3.stamp))
+$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$(wildcard $B/glib.stamp $B/gtk-deps.stamp $B/gtk3.stamp $B/xfwm4.stamp))
 # ... and only an explicit WITH_OPENSSH=... on the command line re-runs the
 # root when the value changes: a plain `make run` keeps the root it booted
 # last time instead of silently dropping (or adding) ssh.
@@ -366,13 +377,13 @@ $B/$(NAME).img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root.sta
 # /usr/lib/gcc/x86_64-prismos/<ver>, so that on the target the sysroot is
 # simply "/" -- what a native gcc (phase 5.2) is configured with.  It is a
 # separate image on purpose: the sysroot is tens of MiB the everyday image
-# does not need, and its root partition is DEV_ROOT_SIZE instead of 96.
+# does not need, and its root partition has its own size, DEV_ROOT_SIZE (MiB).
 #
 #   make devroot   build/root-dev, the root tree plus the sysroot (verified)
 #   make dev       build/prismos-dev.img, boot it with `make run-dev`
 #   make devtest   QEMU: the embedded sysroot is there and complete
 
-DEV_ROOT_SIZE ?= 1024
+DEV_ROOT_SIZE ?= 2048
 DEVROOT_SCRIPT := usr/ports/toolchain/devroot.sh
 
 devroot: $B/root-dev.stamp
@@ -393,7 +404,7 @@ run-dev-kvm: $B/$(NAME)-dev.img $(DATA_IMG)
 	$(QEMU) $(QEMUFLAGS) $(QEMU_DISPLAY_FLAGS) -enable-kvm $(call qemu_boot_drive,$<) -serial stdio
 	
 devtest: $B/$(NAME)-dev.img
-	$(PYTHON) -u tests/dev_test.py $< "$(QEMU)"
+	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/dev_test.py $< "$(QEMU)"
 
 .PHONY: run-dev devtest
 

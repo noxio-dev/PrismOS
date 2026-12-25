@@ -60,14 +60,14 @@ const NEIGH: u64 = 16;
 
 /// First inode of a pid's block: `pid_base(pid) + n`, n = 0 the directory,
 /// 1 cmdline, 2 stat, 3 status, 4 exe, 5 cwd, 6 the fd directory,
-/// 7 + N the fd/N symlink.  The stride leaves room for every descriptor
-/// number (64 = MAX_FDS) inside the block.
+/// FD_LINKS + N the fd/N symlink.  The stride leaves room for every
+/// descriptor number (MAX_FDS) inside the block.
 fn pid_base(pid: u64) -> u64 {
-    0x1000 + pid * 0x100
+    0x1000 + pid * PID_STRIDE
 }
 
-/// The per-pid files, in readdir order.  Offsets 7..70 are the fd/N
-/// symlinks inside the fd directory, so the other files live above that.
+/// The per-pid files, in readdir order.  FD_LINKS and up are the fd/N
+/// symlinks inside the fd directory, so these files live below that.
 const PID_FILES: [(&str, u64, FileType); 9] = [
     ("cmdline", 1, FileType::Regular),
     ("stat", 2, FileType::Regular),
@@ -75,13 +75,17 @@ const PID_FILES: [(&str, u64, FileType); 9] = [
     ("exe", 4, FileType::Symlink),
     ("cwd", 5, FileType::Symlink),
     ("fd", 6, FileType::Dir),
-    ("statm", 71, FileType::Regular),
-    ("comm", 72, FileType::Regular),
-    ("maps", 73, FileType::Regular),
+    ("statm", 7, FileType::Regular),
+    ("comm", 8, FileType::Regular),
+    ("maps", 9, FileType::Regular),
 ];
 
-/// The largest fd number a block has symlinks for (MAX_FDS, fd.rs).
-const MAX_FD_ENTRIES: u64 = 64;
+/// How many fd numbers a block has symlinks for, and the first one's offset.
+const MAX_FD_ENTRIES: u64 = crate::user::fd::MAX_FDS as u64;
+const FD_LINKS: u64 = 16;
+/// Inodes per pid.
+const PID_STRIDE: u64 = 0x1000;
+const _: () = assert!(FD_LINKS + MAX_FD_ENTRIES <= PID_STRIDE);
 
 // ------------------------------------------------------- the boot snapshot
 
@@ -311,8 +315,8 @@ fn content(ino: u64) -> Option<String> {
 
 /// The per-pid files.
 fn pid_content(ino: u64) -> Option<String> {
-    let pid = (ino - 0x1000) / 0x100;
-    let n = (ino - 0x1000) % 0x100;
+    let pid = (ino - 0x1000) / PID_STRIDE;
+    let n = (ino - 0x1000) % PID_STRIDE;
     let p = process::snapshot_table().into_iter().find(|p| p.pid == pid)?;
     Some(match n {
         1 => {
@@ -370,12 +374,12 @@ fn pid_content(ino: u64) -> Option<String> {
                 p.fault_maj
             )
         }
-        71 => {
+        7 => {
             // statm: size resident shared text lib data dt, in pages.
             format!("{} {} 0 0 0 {} 0\n", p.vm_pages, p.rss_pages, p.rss_pages)
         }
-        72 => format!("{}\n", p.name),
-        73 => maps_str(p.pid)?,
+        8 => format!("{}\n", p.name),
+        9 => maps_str(p.pid)?,
         _ => return None,
     })
 }
@@ -459,7 +463,7 @@ impl ProcFs {
         if ino < pid_base(0) {
             return None;
         }
-        let pid = (ino - 0x1000) / 0x100;
+        let pid = (ino - 0x1000) / PID_STRIDE;
         process::snapshot_table().iter().any(|p| p.pid == pid).then_some(pid)
     }
 }
@@ -498,11 +502,11 @@ impl FileSystem for ProcFs {
             SELF => Ok(stat_of(SELF, FileType::Symlink)),
             _ => {
                 let pid = Self::pid_of(ino).ok_or(FsError::NotFound)?;
-                match (ino - pid_base(pid)) % 0x100 {
+                match (ino - pid_base(pid)) % PID_STRIDE {
                     0 | 6 => Ok(stat_of(ino, FileType::Dir)),
-                    1 | 2 | 3 | 71 | 72 | 73 => Ok(stat_of(ino, FileType::Regular)),
+                    1 | 2 | 3 | 7 | 8 | 9 => Ok(stat_of(ino, FileType::Regular)),
                     4 | 5 => Ok(stat_of(ino, FileType::Symlink)),
-                    n if (7..7 + MAX_FD_ENTRIES).contains(&n) => {
+                    n if (FD_LINKS..FD_LINKS + MAX_FD_ENTRIES).contains(&n) => {
                         Ok(stat_of(ino, FileType::Symlink))
                     }
                     _ => Err(FsError::NotFound),
@@ -560,7 +564,7 @@ impl FileSystem for ProcFs {
                 _ => return Err(FsError::NotFound),
             };
             if crate::user::fd::fd_names(pid).iter().any(|(n, _)| *n as u64 == fd) {
-                return Ok(pid_base(pid) + 7 + fd);
+                return Ok(pid_base(pid) + FD_LINKS + fd);
             }
             return Err(FsError::NotFound);
         }
@@ -617,7 +621,7 @@ impl FileSystem for ProcFs {
             out.push(DirEntry { ino: pid_base(pid), ftype: FileType::Dir, name: String::from("..") });
             for (n, _) in crate::user::fd::fd_names(pid) {
                 out.push(DirEntry {
-                    ino: pid_base(pid) + 7 + n as u64,
+                    ino: pid_base(pid) + FD_LINKS + n as u64,
                     ftype: FileType::Symlink,
                     name: n.to_string(),
                 });
@@ -658,7 +662,7 @@ impl FileSystem for ProcFs {
             SELF => Ok(process::tgid().to_string()),
             _ => {
                 let pid = Self::pid_of(ino).ok_or(FsError::Invalid)?;
-                let n = (ino - pid_base(pid)) % 0x100;
+                let n = (ino - pid_base(pid)) % PID_STRIDE;
                 if n == 4 {
                     let p = process::snapshot_table().into_iter().find(|p| p.pid == pid);
                     match p {
@@ -671,8 +675,8 @@ impl FileSystem for ProcFs {
                         Some(p) if !p.cwd.is_empty() => Ok(p.cwd),
                         _ => Ok(String::from("/")),
                     }
-                } else if (7..7 + MAX_FD_ENTRIES).contains(&n) {
-                    let fd = n - 7;
+                } else if (FD_LINKS..FD_LINKS + MAX_FD_ENTRIES).contains(&n) {
+                    let fd = n - FD_LINKS;
                     match crate::user::fd::fd_names(pid).into_iter().find(|(k, _)| *k as u64 == fd) {
                         Some((_, name)) => Ok(name),
                         None => Err(FsError::NotFound), // closed between the look and the read

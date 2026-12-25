@@ -29,6 +29,6 @@ through the session bus.  Without a display or a bus these parts are skipped.
 
 ## Limits
 
-- `dbus-daemon` warns that it cannot raise its file limit: the kernel allows 64
-  open files per process, so about 50 programs on one bus.
-- The session bus puts its socket in `/tmp`; no bus is started with X yet.
+- `dbus-daemon` warns that it cannot raise its file limit: the kernel allows
+  1024 open files per process, and it asks for more.
+- The session bus puts its socket in `/tmp`.  X has one with `make xfwm4`.

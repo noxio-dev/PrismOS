@@ -114,7 +114,7 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     build = os.path.dirname(os.path.abspath(sys.argv[1]))
-    image = verbose_variant(build, int(os.environ.get("DEV_ROOT_SIZE", "256")))
+    image = verbose_variant(build, int(os.environ.get("DEV_ROOT_SIZE", "2048")))
     qemu = sys.argv[2] if len(sys.argv) > 2 else "qemu-system-x86_64"
     tmp = tempfile.mkdtemp()
     disk = os.path.join(tmp, "disk.img")

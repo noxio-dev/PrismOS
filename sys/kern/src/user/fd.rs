@@ -111,8 +111,9 @@ pub(crate) mod at;
 
 // ------------------------------------------------------------- limits
 
-/// Descriptors per process (fd 0..63); one more open is -EMFILE.
-pub const MAX_FDS: usize = 64;
+/// Descriptors per process; one more open is -EMFILE.  1024 is what select's
+/// fd_set and MAX_POLLFDS hold; the table itself grows with its use.
+pub const MAX_FDS: usize = 1024;
 /// Most one read/write/getdents call moves: the rest needs another call.
 const MAX_RW: usize = 4096;
 /// Most one read() of a regular file moves.  Short reads are legal, but gcc's
