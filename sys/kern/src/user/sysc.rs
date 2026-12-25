@@ -1355,6 +1355,25 @@ pub fn sys_gettimeofday(tv_p: u64, _tz_p: u64) -> i64 {
     0
 }
 
+/// `sleep(ms)` (syscall 5), what mlibc's sleep() is built on.  One park is
+/// bounded (`MAX_SLEEP_MS`), the call is not: it parks again until the time is
+/// up.  A signal that is going to act ends it early, still with 0 -- this call
+/// has no way to report the time left (nanosleep does).
+pub fn sys_sleep(ms: u64) -> i64 {
+    if ms == 0 {
+        process::yield_current();
+        return 0;
+    }
+    let deadline = crate::arch::clock::now_ns().saturating_add(ms.saturating_mul(1_000_000));
+    loop {
+        let now = crate::arch::clock::now_ns();
+        if now >= deadline || crate::user::signal::sleep_should_end() {
+            return 0;
+        }
+        process::sleep_current_ns(deadline - now);
+    }
+}
+
 /// `nanosleep(req, rem)` (syscall 54): sleep until the requested span has
 /// elapsed on the system clock.  Phase 3.5.1 made it honest on both counts
 /// it used to fudge: the span is nanoseconds (the wake-up is a clock
