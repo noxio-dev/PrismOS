@@ -2758,15 +2758,14 @@ fn desc_ready(desc: &Rc<FileDesc>) -> Ready {
     }
 }
 
-/// The common deadline: `timeout_ms` (poll's int; negative = forever) or a
-/// `struct timeval` at `tv_p` (select; NULL = forever), house-capped like
-/// every bounded blocker here (WAIT_MAX_MS): the shell is blocked while
-/// its children run, so nothing may wait forever.
+/// poll's deadline.  A given timeout is honoured in full, however long:
+/// expiring early would be a lie to the caller (a signal still ends the
+/// wait).  Negative = forever: WAIT_MAX_MS at a time, re-armed by the caller.
 fn wait_deadline(timeout_ms: u64, start: u64) -> u64 {
     if timeout_ms as i64 >= 0 {
-        start + timeout_ms.min(WAIT_MAX_MS)
+        start.saturating_add(timeout_ms)
     } else {
-        start + WAIT_MAX_MS // negative = "forever", by the house rule
+        start + WAIT_MAX_MS
     }
 }
 
@@ -2963,7 +2962,8 @@ pub fn sys_select(nfds: u64, r_p: u64, w_p: u64, e_p: u64, tv_p: u64) -> i64 {
             }
         }
     }
-    // The deadline: a timeval (NULL = forever), house-capped like above.
+    // The deadline: a timeval, honoured in full (coreutils' `sleep` waits
+    // here), or NULL = forever, re-armed below.
     let start = uptime_ms();
     let mut deadline = if tv_p == 0 {
         start + WAIT_MAX_MS
@@ -2984,7 +2984,7 @@ pub fn sys_select(nfds: u64, r_p: u64, w_p: u64, e_p: u64, tv_p: u64) -> i64 {
             Ok(ms.max(0) as u64)
         };
         match got {
-            Ok(ms) => start + ms.min(WAIT_MAX_MS),
+            Ok(ms) => start.saturating_add(ms),
             Err(e) => return e,
         }
     };

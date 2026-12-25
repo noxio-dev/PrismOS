@@ -36,7 +36,7 @@ Linux-like, x86-64 `syscall` instruction:
 | 0 | `exit(code)` | |
 | 2 | `getpid()` | thread-group id (all threads of a process share it) |
 | 4 | `yield()` | hands the CPU to a process of the same priority level or better |
-| 5 | `sleep(ms)` | parks the process for at least `ms`, capped at 10 s |
+| 5 | `sleep(ms)` | parks the process for at least `ms`; a signal ends it early |
 | 6 | `setprio(level)` | levels 0 (best) to 3; can only lower the priority; returns the previous level, `-EINVAL` out of range, `-EPERM` if it would raise it |
 | 7 | `execve(path, argv, envp)` | new address space and System V stack; pid, priority, CPU budget and fds are kept |
 | 8 | `fork()` | copy-on-write; child resumes with `rax = 0` |
@@ -169,8 +169,8 @@ Differences from Linux:
   `EPOLLET` reports the bits that turned on since the *previous wait*: a rise
   and fall between two waits is not seen, and a second write to an already
   readable pipe is not a new edge;
-* a timeout above 10 s is capped like every bounded wait here (`poll` does the
-  same), and a negative timeout re-arms the cap and waits for an event;
+* a timeout is honoured in full, like `poll` and `select`; a negative one waits
+  for an event;
 * `epoll_pwait` swaps the blocked mask for the call. When a signal ends the
   wait (`-EINTR`) the temporary mask stays until the handler has run and
   `sigreturn` restores the caller's own (`SignalState::saved_mask`); the

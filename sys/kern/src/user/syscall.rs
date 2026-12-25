@@ -358,10 +358,7 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
             process::yield_current();
             0
         }
-        5 => {
-            process::sleep_current(a0);
-            0
-        }
+        5 => sysc::sys_sleep(a0),
         6 => process::setprio_current(a0),
         7 => sys_execve(frame, a0, a1, a2),
         // ---- phase 2.5 --------------------------------------------------

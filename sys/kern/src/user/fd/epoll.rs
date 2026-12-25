@@ -15,9 +15,9 @@
 // open, and an entry whose description is gone vanishes by itself.
 //
 // Waiting follows the house rule of poll: re-probe, park (a socket event
-// wakes the parked process at once), bounded by WAIT_MAX_MS and
-// interruptible (-EINTR).  A negative timeout means "until an event" and
-// re-arms the cap.
+// wakes the parked process at once), for as long as the timeout says and
+// interruptible (-EINTR).  A negative timeout means "until an event":
+// WAIT_MAX_MS at a time, re-armed.
 //
 // Not here (answered honestly): epoll_pwait with a signal mask, EPOLLEXCLUSIVE
 // and EPOLLWAKEUP (accepted, no effect), regular files and directories
@@ -215,7 +215,7 @@ pub fn sys_epoll_wait(epfd: u64, ev_p: u64, max: u64, timeout: u64) -> i64 {
     // int timeout: sign-extended or not, the low 32 bits decide.
     let t = timeout as i32 as i64;
     let start = uptime_ms();
-    let mut deadline = start + if t < 0 { WAIT_MAX_MS } else { (t as u64).min(WAIT_MAX_MS) };
+    let mut deadline = start + if t < 0 { WAIT_MAX_MS } else { t as u64 };
     loop {
         let got = match set.try_borrow_mut() {
             Ok(mut s) => s.collect(max, probe),
