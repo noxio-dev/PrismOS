@@ -63,7 +63,7 @@ compile() {
 # meson's probes hand the driver a .c (compile and link in one command);
 # its link rules hand it objects and archives.  Both end in the same link.
 link() {
-	out= objs= archives= libs= ldirs= srcs= tmpobjs= wflags= ldflags=
+	out= objs= archives= libs= ldirs= srcs= tmpobjs= wflags= ldflags= probe_flags=
 	mode=static
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -77,7 +77,9 @@ link() {
 				wflags="$wflags $w"
 		            done
 		            IFS=$oifs; shift ;;
-		-I*|-D*|-U*|-g*|-O*|-f*|-W*|-m*|-pedantic*|-std*|-c|-pthread)
+		-I*|-D*|-U*|-std=*| -include)
+		            probe_flags="$probe_flags $1"; shift ;;
+		-g*|-O*|-f*|-W*|-m*|-pedantic*|-c|-pthread)
 		            shift ;;
 		-L)         ldirs="$ldirs $2"; shift 2 ;;
 		-L*)        ldirs="$ldirs ${1#-L}"; shift ;;
@@ -86,6 +88,7 @@ link() {
 		*.lo)       objs="$objs ${1%.lo}.o"; shift ;;
 		*.o)        objs="$objs $1"; shift ;;
 		*.a)        archives="$archives $1"; shift ;;
+		*.so|*.so.*) archives="$archives $1"; shift ;;
 		*.c)        srcs="$srcs $1"; shift ;;
 		*)          shift ;;
 		esac
@@ -128,7 +131,7 @@ link() {
 	for f in $srcs; do
 		o=$(mktemp "${TMPDIR:-/tmp}/prism-cc.XXXXXX")
 		if ! "$CCRAW" $BASE -nostdinc -isystem "$GCCINC" \
-				-isystem "$SYSROOT/usr/include" -c -x c "$f" -o "$o"; then
+				-isystem "$SYSROOT/usr/include" $probe_flags -c -x c "$f" -o "$o"; then
 			rm -f "$o" $tmpobjs
 			exit 1
 		fi
@@ -193,7 +196,7 @@ link() {
 		if "$LD" -m elf_x86_64 -shared -z max-page-size=4096 \
 			-z separate-code -z noexecstack -z norelro \
 			-soname "$soname" -o "$out" \
-			$objs $archives $resolved "$LIBGCC" $ldflags; then
+			$objs $archives $resolved "$SYSROOT/usr/lib/libc.so" "$LIBGCC" $ldflags; then
 			rc=0
 		else
 			rc=$?

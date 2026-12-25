@@ -1,0 +1,10 @@
+prefix=/usr
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: intl
+Description: GNU gettext runtime (PrismOS compat shim)
+Version: 0.22.5
+Libs: -L${libdir} -lintl
+Cflags: -I${includedir}

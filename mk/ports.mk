@@ -326,6 +326,27 @@ $B/xfont.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $(XFONT_
 	sh usr/ports/xfont/build.sh
 	@touch $@
 
+# ---- GLib/GIO: the foundation of the GTK3/XFCE chain -------------------------
+# usr/ports/glib cross-builds GLib 2.82.4 (GLib, GObject, GIO, GModule, GThread,
+# GIRepository) for x86_64-prismos, static + shared, through
+# usr/ports/xserver/prism-dyncc.  The port first installs minimal iconv and
+# libintl shims (mlibc has neither), then libffi 3.4.7 and PCRE2 10.45 (8-bit,
+# no JIT) with autotools, then GLib with the meson cross file.  Everything
+# installs with --prefix=/usr into the shared port sysroot,
+# build/xorg-native/sysroot (on top of zlib from `make xfont`).  The shared
+# libraries are copied into the image's /usr/lib by image.mk when WITH_XORG=1.
+#
+#   make glib         fetch, compat, libffi, pcre2, glib, verify, build glibtest
+
+GLIB_PORT_FILES := $(shell find usr/ports/glib -type f | sort) \
+	usr/ports/libdrm/prism-cc usr/ports/xserver/prism-dyncc
+
+glib: $B/glib.stamp
+$B/glib.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xfont.stamp $(GLIB_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/glib/build.sh
+	@touch $@
+
 # ---- Xorg, step 2: libxcvt, libxkbfile ---------------------------------------
 # usr/ports/xkbcvtfile cross-builds libxcvt (meson) and libxkbfile
 # (autotools, --host=x86_64-prismos) against xorgproto and the mlibc
