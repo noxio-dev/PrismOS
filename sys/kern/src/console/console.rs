@@ -365,7 +365,50 @@ fn feed_screen(ch: char) {
 /// program cannot garble the screens with half-formed sequences.
 /// Incomplete multi-byte sequences are decoded across the chunk
 /// boundaries the callers copy with.
-pub fn write_bytes(mut b: &[u8]) {
+pub fn write_bytes(b: &[u8]) {
+    static mut CARRY: Carry = Carry::new();
+    // SAFETY: single CPU; output paths are serialized by the callers.
+    decode(unsafe { &mut *addr_of_mut!(CARRY) }, b, |ch| {
+        serial_tee(ch);
+        feed_screen(ch);
+    });
+}
+
+/// The start of a UTF-8 character whose end the next write will bring.
+struct Carry {
+    buf: [u8; 4],
+    len: usize,
+}
+
+impl Carry {
+    const fn new() -> Carry {
+        Carry { buf: [0; 4], len: 0 }
+    }
+}
+
+/// Feed the characters of `b` to `put`; an invalid sequence prints '?'.  A
+/// character cut by the end of `b` (a full-screen program flushes its buffer
+/// anywhere) waits in `carry`.
+fn decode(carry: &mut Carry, mut b: &[u8], mut put: impl FnMut(char)) {
+    while carry.len > 0 && !b.is_empty() {
+        carry.buf[carry.len] = b[0];
+        match core::str::from_utf8(&carry.buf[..carry.len + 1]) {
+            Ok(s) => {
+                s.chars().for_each(&mut put);
+                carry.len = 0;
+                b = &b[1..];
+            }
+            // Four bytes are always a character or an error, never "more".
+            Err(e) if e.error_len().is_none() => {
+                carry.len += 1;
+                b = &b[1..];
+            }
+            Err(_) => {
+                screen_char('?');
+                carry.len = 0; // b[0] starts afresh below
+            }
+        }
+    }
     while !b.is_empty() {
         let (valid, skip, bad) = match core::str::from_utf8(b) {
             Ok(s) => (s, b.len(), false),
@@ -373,17 +416,22 @@ pub fn write_bytes(mut b: &[u8]) {
                 let v = e.valid_up_to();
                 // SAFETY: from_utf8 vouches for the prefix.
                 let s = unsafe { core::str::from_utf8_unchecked(&b[..v]) };
-                (s, v + e.error_len().unwrap_or(b.len() - v), true)
+                match e.error_len() {
+                    Some(n) => (s, v + n, true),
+                    None => {
+                        let tail = &b[v..]; // at most three bytes
+                        carry.buf[..tail.len()].copy_from_slice(tail);
+                        carry.len = tail.len();
+                        (s, b.len(), false)
+                    }
+                }
             }
         };
-        for ch in valid.chars() {
-            serial_tee(ch);
-            feed_screen(ch);
-        }
+        valid.chars().for_each(&mut put);
         if bad {
             screen_char('?');
         }
-        b = &b[skip.min(b.len())..];
+        b = &b[skip..];
     }
 }
 
@@ -392,25 +440,10 @@ pub fn write_bytes(mut b: &[u8]) {
 /// is what keeps a console session's prompt off ttyS0 (the serial session
 /// is busy answering the same keystrokes there itself).  Same rules as
 /// write_bytes otherwise: escapes become operations, stray controls '?'.
-pub fn write_local(mut b: &[u8]) {
-    while !b.is_empty() {
-        let (valid, skip, bad) = match core::str::from_utf8(b) {
-            Ok(s) => (s, b.len(), false),
-            Err(e) => {
-                let v = e.valid_up_to();
-                // SAFETY: from_utf8 vouches for the prefix.
-                let s = unsafe { core::str::from_utf8_unchecked(&b[..v]) };
-                (s, v + e.error_len().unwrap_or(b.len() - v), true)
-            }
-        };
-        for ch in valid.chars() {
-            feed_screen(ch);
-        }
-        if bad {
-            screen_char('?');
-        }
-        b = &b[skip.min(b.len())..];
-    }
+pub fn write_local(b: &[u8]) {
+    static mut CARRY: Carry = Carry::new();
+    // SAFETY: single CPU; output paths are serialized by the callers.
+    decode(unsafe { &mut *addr_of_mut!(CARRY) }, b, feed_screen);
 }
 
 impl Default for LogBuf {

@@ -24,12 +24,16 @@ The patch is deliberately minimal:
   `Config::strings` lacks `freq_mode` and `Config::getS("freq_mode")` throws
   `unordered_map::at` in `Shared::init()`.
 
+- `src/btop.cpp`: no "No UTF-8 locale detected!" exit (see below).
+- `src/btop_config.cpp`: graphs drawn with blocks by default, our fonts have
+  no braille.
+
 PrismOS procfs supplies `/proc/stat`, `/proc/meminfo`, `/proc/loadavg` and
 `/proc/<pid>/{stat,statm,comm,cmdline,...}` in the Linux layout btop parses;
 the mlibc port supplies `getloadavg()` and a (currently empty) `getifaddrs()`
 so btop's collectors do not emit missing-sysdep warnings.
 
 `make btop` stages `build/btop-out/btop`; `make root` installs it into
-`/usr/bin/btop`.  On a non-UTF-8 tty (the serial console), start it with
-`--force-utf`; btop requires a non-zero terminal size (`stty rows 24 cols 80`
+`/usr/bin/btop`.  mlibc's "C" locale is
+UTF-8, so the patch drops btop's search for a UTF-8 locale.  btop requires a non-zero terminal size (`stty rows 24 cols 80`
 on ttyS0, or the real console tty0).

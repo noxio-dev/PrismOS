@@ -504,7 +504,7 @@ pub fn sys_accept(fd: u64, addr: u64, lenp: u64, flags: u64) -> i64 {
             }
             Some(None) => {}
         }
-        if signal::interrupt_pending() {
+        if !nonblock && signal::interrupt_pending() {
             return -EINTR;
         }
         if nonblock || uptime_ms() - start >= WAIT_MAX_MS {
@@ -580,7 +580,7 @@ pub fn sys_connect(fd: u64, addr: u64, len: u64) -> i64 {
         if Rc::strong_count(&target) == 1 {
             return -ECONNREFUSED;
         }
-        if signal::interrupt_pending() {
+        if !nonblock && signal::interrupt_pending() {
             return -EINTR;
         }
         if nonblock || uptime_ms() - start >= WAIT_MAX_MS {
@@ -635,7 +635,7 @@ fn send_data(s: &Rc<RefCell<UnixSock>>, data: &[u8], rights: Option<Vec<Rc<FileD
             return 0;
         }
         // Channel full.
-        if signal::interrupt_pending() {
+        if !nonblock && signal::interrupt_pending() {
             return if done > 0 { done as i64 } else { -EINTR };
         }
         if nonblock || uptime_ms() - start >= WAIT_MAX_MS {
@@ -684,7 +684,7 @@ fn recv_data(s: &Rc<RefCell<UnixSock>>, max: usize, take_rights: bool, peek: boo
             }
             return Ok(Received { data, rights, ctrunc });
         }
-        if signal::interrupt_pending() {
+        if !nonblock && signal::interrupt_pending() {
             return Err(-EINTR);
         }
         if nonblock {

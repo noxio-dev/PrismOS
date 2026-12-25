@@ -232,7 +232,7 @@ impl Wait {
 
     /// One round of waiting: Ok to look again, Err(errno) to give up.
     fn round(&self) -> Result<(), i64> {
-        if signal::interrupt_pending() {
+        if !self.nonblock && signal::interrupt_pending() {
             return Err(-EINTR);
         }
         if self.nonblock {

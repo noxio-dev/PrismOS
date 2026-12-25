@@ -95,7 +95,7 @@ pub(super) fn read(c: &Counter, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i6
                 return 8;
             }
             Err(_) => {
-                if signal::interrupt_pending() {
+                if !nonblock && signal::interrupt_pending() {
                     return -EINTR;
                 }
                 if nonblock || uptime_ms() - start >= WAIT_MAX_MS {
@@ -129,7 +129,7 @@ pub(crate) fn write(c: &Counter, desc: &Rc<FileDesc>, buf: u64, len: usize) -> i
                 return 8;
             }
             Err(e) if e == -EAGAIN => {
-                if signal::interrupt_pending() {
+                if !nonblock && signal::interrupt_pending() {
                     return -EINTR;
                 }
                 if nonblock || uptime_ms() - start >= WAIT_MAX_MS {

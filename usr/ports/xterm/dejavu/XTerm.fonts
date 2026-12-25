@@ -1,0 +1,7 @@
+
+! PrismOS: a font with frames and blocks (btop, htop); 10 pixels gives the
+! same 6-pixel wide cells as "fixed"
+*VT100.font: -misc-dejavu sans mono-medium-r-normal--10-0-0-0-c-0-iso10646-1
+*VT100.boldFont: -misc-dejavu sans mono-bold-r-normal--10-0-0-0-c-0-iso10646-1
+*VT100.utf8Fonts.font: -misc-dejavu sans mono-medium-r-normal--10-0-0-0-c-0-iso10646-1
+*VT100.utf8Fonts.boldFont: -misc-dejavu sans mono-bold-r-normal--10-0-0-0-c-0-iso10646-1

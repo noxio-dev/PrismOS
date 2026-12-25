@@ -18,7 +18,19 @@
  		{"freq_mode",				"#* How to calculate CPU frequency, available values: \"first\", \"range\", \"lowest\", \"highest\" and \"average\"."},
  	#endif
  		{"clock_format", 		"#* Draw a clock at top of screen, formatting according to strftime, empty string to disable.\n"
-@@ -288,7 +288,7 @@
+@@ -273,7 +273,11 @@
+ 	std::unordered_map<std::string_view, string> strings = {
+ 		{"color_theme", "Default"},
+ 		{"shown_boxes", "cpu mem net proc"},
++	#if defined(__prismos__)	//? neither the console font nor DejaVu Sans Mono has braille
++		{"graph_symbol", "block"},
++	#else
+ 		{"graph_symbol", "braille"},
++	#endif
+ 		{"disable_presets", "Off"},
+ 		{"presets", "cpu:1:default,proc:0:default cpu:0:default,mem:0:default,net:0:default cpu:0:block,net:0:tty"},
+ 		{"graph_symbol_cpu", "default"},
+@@ -288,7 +292,7 @@
  		{"selected_battery", "Auto"},
  		{"cpu_core_map", ""},
  		{"temp_scale", "celsius"},
@@ -70,6 +82,15 @@
  	{ 	std::error_code ec;
  		Global::self_path = fs::read_symlink("/proc/self/exe", ec).remove_filename();
  	}
+@@ -988,6 +982,8 @@
+ 				Logger::warning("Failed to set macos locale, continuing anyway.");
+ 			}
+ 		}
++	#elif defined(__prismos__)
++		//? mlibc's only locale, "C", is UTF-8: nothing to look for
+ 	#else
+ 		if (found.empty() and cli.force_utf) {
+ 			Logger::warning("No UTF-8 locale detected! Forcing start with --force-utf argument.");
 --- a/src/btop_draw.cpp
 +++ b/src/btop_draw.cpp
 @@ -860,7 +860,7 @@
