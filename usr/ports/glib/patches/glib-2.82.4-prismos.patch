@@ -1,0 +1,31 @@
+diff -ru a/gio/gcredentialsprivate.h b/gio/gcredentialsprivate.h
+--- a/gio/gcredentialsprivate.h
++++ b/gio/gcredentialsprivate.h
+@@ -114,6 +114,15 @@
+ #define G_CREDENTIALS_SPOOFING_SUPPORTED 1
+ #define G_CREDENTIALS_HAS_PID 1
+ 
++#elif defined(__prismos__)
++/* SO_PEERCRED with Linux's struct ucred; no SCM_CREDENTIALS messages */
++#define G_CREDENTIALS_SUPPORTED 1
++#define G_CREDENTIALS_USE_LINUX_UCRED 1
++#define G_CREDENTIALS_NATIVE_TYPE G_CREDENTIALS_TYPE_LINUX_UCRED
++#define G_CREDENTIALS_NATIVE_SIZE (sizeof (struct ucred))
++#define G_CREDENTIALS_SOCKET_GET_CREDENTIALS_SUPPORTED 1
++#define G_CREDENTIALS_HAS_PID 1
++
+ #elif defined(__FreeBSD__)                                  || \
+       defined(__FreeBSD_kernel__) /* Debian GNU/kFreeBSD */ || \
+       defined(__GNU__)            /* GNU Hurd */            || \
+diff -ru a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -472,7 +472,7 @@
+     return statx (AT_FDCWD, "/", AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS | STATX_BTIME, &stat_buf);
+   }
+   '''
+-if host_system != 'android' and cc.compiles(statx_code, name : 'statx() test')
++if host_system not in ['android', 'prismos'] and cc.compiles(statx_code, name : 'statx() test')
+   glib_conf.set('HAVE_STATX', 1)
+ endif
+ 

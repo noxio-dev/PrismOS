@@ -68,6 +68,7 @@ while [ $# -gt 0 ]; do
 done
 
 PORT=$REPO/usr/ports/glib
+PATCHES=$PORT/patches
 CC=$REPO/usr/ports/libdrm/prism-cc
 DYNCC=$REPO/usr/ports/xserver/prism-dyncc
 FD=libffi-$LIBFFI_VER
@@ -180,6 +181,17 @@ do_fetch() {
 	[ -f "$SRC/$GD/meson.build" ] || die "$GD has no meson.build"
 	teach_triplet "$SRC/$FD"
 	teach_triplet "$SRC/$PD"
+	# already in place (the reverse applies) or applied now, never half
+	pf=$PATCHES/$GD-prismos.patch
+	if [ -f "$pf" ]; then
+		if patch -d "$SRC/$GD" -p1 -R --dry-run -f < "$pf" >/dev/null 2>&1; then
+			say fetch "$GD: prismos patch already in place"
+		else
+			patch -d "$SRC/$GD" -p1 -N --no-backup-if-mismatch < "$pf" >/dev/null \
+				|| die "$GD: the prismos patch does not apply"
+			say fetch "$GD: prismos patch applied"
+		fi
+	fi
 	say fetch "sources ready ($FD $PD $GD), config.sub taught x86_64-prismos"
 }
 
@@ -340,6 +352,10 @@ do_glib() {
 		echo "[properties]"
 		echo "needs_exe_wrapper = true"
 		echo "sys_root = '$SYSROOT'"
+		# declared by mlibc, but stubs: fallocate() always fails and the
+		# kernel has no inotify (GLib polls files instead)
+		echo "has_function_fallocate = false"
+		echo "has_function_inotify_init1 = false"
 		echo "pkg_config_libdir = ['$SYSROOT/usr/lib/pkgconfig', '$SYSROOT/usr/share/pkgconfig']"
 		echo "c_args = ['-I$SYSROOT/usr/include']"
 		echo "c_link_args = ['-L$SYSROOT/usr/lib']"

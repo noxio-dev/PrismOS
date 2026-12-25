@@ -35,6 +35,13 @@ feature is not wanted: `libmount`, `selinux`, `xattr`, `dtrace`,
 tests/installed tests, `nls`, `oss_fuzz`.  Build dependencies used:
 `zlib` (from `usr/ports/xfont`), `libffi`, `libpcre2-8`, `iconv`, `intl`.
 
+`patches/glib-2.82.4-prismos.patch` teaches GLib two things: a unix socket
+gives the peer's identity (`SO_PEERCRED`, which GDBus authenticates with), and
+`statx` is not there.  The cross file also turns off `fallocate` and
+`inotify_init1`, which mlibc declares but cannot do: GLib then watches a file
+by reading its state every 5 s, and refuses to watch a directory
+(`g_file_monitor_directory` returns an error) until the kernel has inotify.
+
 ## Usage
 
 ```
@@ -78,9 +85,12 @@ The verify stage checks the headers, libraries, `.pc` versions, the
 
 The test stage builds `build/glib-out/glibtest`, a dynamic PIE linked
 against the four sysroot DSOs (`libglib`, `libgobject`, `libgmodule`,
-`libgio`).  It exercises GHashTable/UTF-8/file I/O, the main loop, a GObject
-class with a property and signal, GIO `GFile` + `GMemoryOutputStream`, and
-GModule symbol lookup.  Copy it into the image and run it under QEMU; it
+`libgio`).  Its parts are `glib`, `mainloop`, `gobject`, `gio`, `gmodule`,
+`threads` (thread pool, main loop woken by a thread), `spawn` (child
+processes), `text` (charsets, `GRegex`, dates), `async` (worker threads, unix
+sockets, peer credentials) and `monitor` (a file change, up to 6 s).
+`glibtest` runs them all; `glibtest spawn text` runs those and lists each
+check.  Copy it into the image and run it under QEMU; it
 prints `glibtest: N/N checks passed` and exits 0.  When `WITH_XORG=1`,
 `mk/image.mk` copies the sysroot's `*.so*` (including these libraries) into
 the root image's `/usr/lib`.
