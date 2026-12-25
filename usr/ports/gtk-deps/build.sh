@@ -17,7 +17,8 @@
 #   harfbuzz    11.2.1  meson      text shaping (C++), glib + freetype,
 #                                  graphite2/icu/cairo/tests/utilities off
 #   cairo       1.18.2  meson      pixman + freetype + fontconfig + xlib,
-#                                  PDF/SVG/PS/script off (png+zlib disabled)
+#                                  PNG, PDF, PS and SVG surfaces (GTK prints
+#                                  through them)
 #   pango       1.56.1  meson      pango/pangocairo/pangoft2, no libthai/Xft
 #
 # Everything installs with --prefix=/usr into the shared port sysroot,
@@ -195,6 +196,10 @@ write_cross() { # file
 		echo "[properties]"
 		echo "needs_exe_wrapper = true"
 		echo "sys_root = '$SYSROOT'"
+		# declared by mlibc without a sysdep: fontconfig then takes every
+		# file system for a local one, which is right here
+		echo "has_function_fstatfs = false"
+		echo "has_function_fstatvfs = false"
 		echo "pkg_config_libdir = ['$SYSROOT/usr/lib/pkgconfig', '$SYSROOT/usr/share/pkgconfig']"
 		echo "c_args = ['-I$SYSROOT/usr/include']"
 		echo "c_link_args = ['-L$SYSROOT/usr/lib']"
@@ -350,7 +355,7 @@ do_dbus() {
 		-Ddbus_daemondir=/usr/bin \
 		-Druntime_dir=/run -Dsystem_socket=/run/dbus/system_bus_socket \
 		-Dsystem_pid_file=/run/dbus/pid \
-		-Dsession_socket_dir=/run/user \
+		-Dsession_socket_dir=/tmp \
 		> "$WORK/dbus-setup.log" 2>&1 \
 		|| { tail -n 80 "$WORK/dbus-setup.log" >&2; die "dbus meson setup failed (log: $WORK/dbus-setup.log)"; }
 	say dbus "ninja -j$JOBS"
@@ -411,12 +416,6 @@ do_fontconfig() {
 			|| die "fontconfig needs $pc in $SYSROOT -- run expat and make xfont first"
 	done
 	make_clean_tree fontconfig "$SRC/$CD"
-	# mlibc's statfs is Linux's layout but the compiler defines __prismos__
-	# rather than __linux__: take the Linux f_type branch in fcstat.c.
-	sed -i \
-		-e 's/defined(__linux__))/defined(__linux__) || defined(__prismos__))/g' \
-		-e 's/defined(__linux__) || defined (__EMSCRIPTEN__)/defined(__linux__) || defined(__prismos__) || defined (__EMSCRIPTEN__)/g' \
-		"$WORK/fontconfig/src/fcstat.c"
 	if ! command -v gperf >/dev/null 2>&1; then
 		[ -x "$WORK/host/bin/gperf" ] \
 			|| die "fontconfig needs gperf -- run stage gperf first"
@@ -515,7 +514,7 @@ do_cairo() {
 	need_toolchain
 	need_meson
 	[ -f "$SRC/$AD/meson.build" ] || die "no $SRC/$AD -- run stage fetch first"
-	for pc in pixman-1.pc freetype2.pc fontconfig.pc x11.pc xext.pc xrender.pc glib-2.0.pc gobject-2.0.pc; do
+	for pc in zlib.pc libpng.pc pixman-1.pc freetype2.pc fontconfig.pc x11.pc xext.pc xrender.pc glib-2.0.pc gobject-2.0.pc; do
 		[ -f "$SYSROOT/usr/lib/pkgconfig/$pc" ] \
 			|| die "cairo needs $pc in $SYSROOT -- run earlier stages/ports first"
 	done
@@ -524,14 +523,14 @@ do_cairo() {
 	write_cross "$WORK/cairo-cross.txt"
 	cross_pkgconfig
 	# cairo 1.18 has no pdf/ps/svg/script switches: those surfaces follow
-	# zlib (script/ps/pdf) and libpng (svg).  Both are disabled on purpose.
-	say cairo "meson setup (xlib, freetype, fontconfig, glib; png/zlib off so PDF/SVG/PS/script off)"
+	# zlib (script/ps/pdf) and libpng (svg).  GTK3's printing needs them.
+	say cairo "meson setup (xlib, freetype, fontconfig, glib, png, zlib)"
 	meson setup "$WORK/cairo-build" "$SRC/$AD" --cross-file "$WORK/cairo-cross.txt" \
 		--prefix=/usr --libdir=lib --buildtype=release --wrap-mode=nodownload \
 		-Ddefault_library=both \
 		-Dxlib=enabled -Dxcb=disabled -Dxlib-xcb=disabled \
 		-Dfreetype=enabled -Dfontconfig=enabled -Dglib=enabled \
-		-Dpng=disabled -Dzlib=disabled -Dspectre=disabled \
+		-Dpng=enabled -Dzlib=enabled -Dspectre=disabled \
 		-Ddwrite=disabled -Dquartz=disabled -Dtee=disabled \
 		-Dgtk2-utils=disabled -Dsymbol-lookup=disabled \
 		-Dtests=disabled -Dgtk_doc=false \
@@ -624,12 +623,10 @@ do_verify() {
 		pkg-config --static --libs "$mod" > "$WORK/$mod.libs" 2>/dev/null \
 			|| die "verify: pkg-config --static --libs $mod fails"
 	done
-	for bad in pangoxft.pc cairo-pdf.pc cairo-ps.pc cairo-script.pc cairo-svg.pc; do
-		if [ -f "$SYSROOT/usr/lib/pkgconfig/$bad" ]; then
-			die "verify: $bad was built although its feature is disabled"
-		fi
+	for pc in cairo-png cairo-pdf cairo-ps cairo-svg cairo-gobject; do
+		pkg-config --exists "$pc" || die "verify: no $pc.pc (GTK3 needs it)"
 	done
-	say verify "static closures resolve; forbidden backends are absent"
+	say verify "static closures resolve; cairo has its PNG/PDF/PS/SVG surfaces"
 
 	nm=$PREFIX/bin/x86_64-prismos-nm
 	[ -x "$nm" ] || nm=nm
@@ -666,7 +663,7 @@ do_test() {
 		[ -e "$SYSROOT/usr/lib/$l" ] || die "no $l in $SYSROOT -- run the other stages first"
 	done
 	mkdir -p "$OUT"
-	cflags=$(pkg-config --cflags expat dbus-1 libxml-2.0 fontconfig fribidi harfbuzz cairo pango pangocairo pangoft2)
+	cflags=$(pkg-config --cflags expat dbus-1 libxml-2.0 fontconfig fribidi harfbuzz cairo pango pangocairo pangoft2 gio-2.0 x11)
 	# shellcheck disable=SC2086
 	"$CC" -O2 -Wall $cflags \
 		-c "$PORT/gtkdeps-test/gtkdeps-test.c" -o "$OUT/gtkdeps-test.o" \
@@ -682,6 +679,8 @@ do_test() {
 		"$SYSROOT/usr/lib/libpangocairo-1.0.so" \
 		"$SYSROOT/usr/lib/libpangoft2-1.0.so" \
 		"$SYSROOT/usr/lib/libpango-1.0.so" \
+		"$SYSROOT/usr/lib/libX11.so" \
+		"$SYSROOT/usr/lib/libgio-2.0.so" \
 		"$SYSROOT/usr/lib/libgobject-2.0.so" \
 		"$SYSROOT/usr/lib/libglib-2.0.so" \
 		|| die "gtkdeps-test does not link against the phase 2 shared libraries"

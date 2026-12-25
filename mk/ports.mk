@@ -347,6 +347,24 @@ $B/glib.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xfont.stamp $(GLIB_P
 	sh usr/ports/glib/build.sh
 	@touch $@
 
+# ---- GTK3's dependencies: D-Bus, XML, fonts, text and drawing ----------------
+# usr/ports/gtk-deps cross-builds expat, dbus, libxml2, fontconfig, fribidi,
+# harfbuzz, cairo and pango into the shared port sysroot, on top of GLib and
+# the X libraries.  Not a dependency of the image: image.mk takes the libraries
+# (with every *.so* of the sysroot), the D-Bus programs and the configuration
+# files when they are built.
+#
+#   make gtk-deps     every stage, and gtkdeps-test
+
+GTKDEPS_PORT_FILES := $(shell find usr/ports/gtk-deps -type f | sort) \
+	usr/ports/libdrm/prism-cc usr/ports/xserver/prism-dyncc usr/ports/mesa/prism-cc
+
+gtk-deps: $B/gtk-deps.stamp
+$B/gtk-deps.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xfont.stamp $B/xcore.stamp $B/glib.stamp $(GTKDEPS_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/gtk-deps/build.sh
+	@touch $@
+
 # ---- Xorg, step 2: libxcvt, libxkbfile ---------------------------------------
 # usr/ports/xkbcvtfile cross-builds libxcvt (meson) and libxkbfile
 # (autotools, --host=x86_64-prismos) against xorgproto and the mlibc

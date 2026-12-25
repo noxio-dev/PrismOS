@@ -221,8 +221,9 @@ Kernel checks before M4 (a grep of `sys/kern/src` for each, not a boot):
 - [x] dead keys, copy and paste (`xterm`, `xclip`)
 - [ ] clipboard: keep the text when its window closes (a clipboard manager), share it with the QEMU host
 - [ ] font files and a cursor theme (only the server's built-in fonts), `xrandr`, `xset`, `xev`, `xrdb`
-- [ ] XFCE.  Ports written: GLib (`ports/glib`) and GTK3's dependencies (`ports/gtk-deps`: D-Bus, Fontconfig,
-      HarfBuzz, Cairo, Pango...); neither is in the image yet.  Then GTK3 itself, then XFCE
+- [x] GTK3's base: GLib (`make glib`) and its other dependencies (`make gtk-deps`: D-Bus, Fontconfig, HarfBuzz,
+      Cairo, Pango...).  Optional; in the image once built.  Tests: `glibtest`, `gtkdeps-test`
+- [ ] XFCE: the missing X libraries, GTK3 itself, then xfwm4 and the desktop
 - [ ] faster client start: `mmap` copies the whole file for every process, a page cache would load only the
       pages used and share them (Mesa's `libgallium` alone is 16.5 MB)
 - [ ] a real GPU driver (virtio-gpu) to move off the firmware framebuffer, then DRI3 + `memfd` / PRIME

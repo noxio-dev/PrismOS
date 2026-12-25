@@ -239,6 +239,21 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 			mkdir -p $B/root/usr/lib/imlib2; \
 			cp -a $B/xorg-native/sysroot/usr/lib/imlib2/. $B/root/usr/lib/imlib2/; \
 		fi; \
+		: "from make gtk-deps, when built: D-Bus, and fontconfig with one font to find"; \
+		if [ -x $B/xorg-native/sysroot/usr/bin/dbus-daemon ]; then \
+			mkdir -p $B/root/var/lib/dbus; \
+			cp -a $B/xorg-native/sysroot/etc/dbus-1 $B/root/etc/ || exit 1; \
+			cp -a $B/xorg-native/sysroot/usr/share/dbus-1 $B/root/usr/share/ || exit 1; \
+			for p in dbus-daemon dbus-run-session dbus-send dbus-monitor dbus-uuidgen gdbus; do \
+				cp $B/xorg-native/sysroot/usr/bin/$$p $B/root/usr/bin/ || exit 1; \
+			done; \
+		fi; \
+		if [ -f $B/xorg-native/sysroot/etc/fonts/fonts.conf ]; then \
+			mkdir -p $B/root/usr/share/fonts $B/root/var/cache/fontconfig; \
+			cp -a $B/xorg-native/sysroot/etc/fonts $B/root/etc/ || exit 1; \
+			cp -a $B/xorg-native/sysroot/usr/share/fontconfig $B/root/usr/share/ || exit 1; \
+			ln -sfn ../feh/fonts/yudit.ttf $B/root/usr/share/fonts/yudit.ttf; \
+		fi; \
 		for f in $B/openssl-out/sysroot/usr/lib/*.so*; do \
 			[ -e "$$f" ] && cp -a "$$f" $B/root/usr/lib/; \
 		done; \
@@ -305,6 +320,8 @@ WITH_XORG ?= 1
 $B/root.stamp: $(if $(filter 1,$(WITH_OPENSSH)),$B/openssh.stamp)
 $B/root.stamp: $(if $(filter 1,$(WITH_CURL)),$B/curl.stamp)
 $B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xf86-input-evdev.stamp)
+# GLib and GTK3's dependencies are optional: in the image once they are built
+$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$(wildcard $B/glib.stamp $B/gtk-deps.stamp))
 # ... and only an explicit WITH_OPENSSH=... on the command line re-runs the
 # root when the value changes: a plain `make run` keeps the root it booted
 # last time instead of silently dropping (or adding) ssh.
