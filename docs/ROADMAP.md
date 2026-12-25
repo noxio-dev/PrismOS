@@ -12,6 +12,8 @@ Phase 1 — kernel foundations
   - [x] ext4: replay a dirty journal at mount, then a minimal jbd2 writer
   - [x] ext4: verify metadata checksums on read, htree insert, `fallocate`-style preallocation
   - [x] block cache for file data (write-back, `sync` / periodic flush)
+  - [x] ext4 write path: file reads, writes and `mmap` fills go through 64 KiB chunks (`fd::bulk_buf`); a journal transaction logs only the blocks changed since the last commit; a program's writes are committed within 1 s (`fsys::background_commit`, from the scheduler's idle loop and the tick), or at once by `fsync`, `sync` or any metadata operation.  A power cut can lose that last second, not the consistency of the volume (`make fstest` cuts the power at many points of a workload)
+  - [x] ext4: a journal replay no longer puts an old directory block over file data that reused it (the log is checkpointed after such a write).  Not yet: jbd2 revoke records, which would close the window left inside the write itself
   - [x] AHCI: interrupt-driven completion and NCQ instead of polling (MSI, FPDMA reads, per-slot bounce buffers)
   - [x] boot from the ext4 volume (loader ext4 driver) instead of the FAT32 ESP only (BIOS loader; UEFI still needs a FAT32 ESP)
   - [x] three-partition layout: minimal ESP (UEFI stub only), BIOS boot partition, ext4 root read by both the loader and the kernel
@@ -131,9 +133,9 @@ Phase 6 — virtual memory (demand paging, swap, OOM)
 
 Beyond (nice to have)
 - [x] bash 5.3 (`ports/bash`): readline and bash's bundled termcap welded into one static PIE, `/usr/bin/bash` + `/etc/termcap` in the image; the port also filled mlibc's `getresuid` / `getresgid` / `gethostname` gaps; `make bashtest` is the host-side proof, the QEMU scenario runs a bash script in the session
-- [ ] hidden kernel prerequisites that the phases above keep running into: file-backed `MAP_SHARED` with a page cache, `epoll`, move them before 4.2 / 5.2 when they block
+- [ ] hidden kernel prerequisites that the phases above keep running into: file-backed `MAP_SHARED` with a page cache (`mmap` still copies the whole file for every process), move them before 4.2 / 5.2 when they block
   - [x] no more 4 MiB executable cap: the ELF loader keeps only the first 64 KiB of a program (headers, `PT_INTERP`) and streams each `PT_LOAD` segment from the file in 64 KiB steps (`Vfs::file_ref` / `read_ref`), so the file size is bounded by the 64 MiB image span only.  Not yet: mapping segments straight from the file (needs file-backed `mmap` and a page cache), a bigger `MAX_IMAGE_SPAN`
-  - [x] `epoll` (syscalls 109-111): `epoll_create1` / `epoll_ctl` / `epoll_wait`, level / `EPOLLET` / `EPOLLONESHOT`, nesting, on top of the `poll` readiness probe; `user/fd/epoll.rs` over the host-tested `user/epoll_core.rs` (`make epolltest`, `/usr/bin/epolltest`).  Not yet: `epoll_pwait` with a signal mask, `signalfd` / `eventfd` / `timerfd` to feed it, true edge detection between waits
+  - [x] `epoll` (syscalls 109-111): `epoll_create1` / `epoll_ctl` / `epoll_wait`, level / `EPOLLET` / `EPOLLONESHOT`, nesting, on top of the `poll` readiness probe; `user/fd/epoll.rs` over the host-tested `user/epoll_core.rs` (`make epolltest`, `/usr/bin/epolltest`).  `epoll_pwait`, `signalfd`, `eventfd` and `timerfd` came later.  Not yet: true edge detection between waits
 - [x] Unix domain sockets (`AF_UNIX` `SOCK_STREAM`, syscalls 90-102): socketpair, named + abstract sockets, accept / connect, `SCM_RIGHTS`, non-blocking I/O, `poll` / `select`, `SO_PEERCRED`; `sys/kern/src/user/fd/unix.rs` over the host-tested state machine `user/unix_core.rs` (`make unixtest`, `/bin/unixsock`).  Not yet: `SOCK_DGRAM` / `SOCK_SEQPACKET`, `SCM_CREDENTIALS`, a socket inode type in the VFS (a bound path stats as a regular file), permission checks on connect
 - [x] networking, first step: virtio-net (legacy PCI interface, polling) in `hw/virtio_net.rs`; ARP / IPv4 / ICMP echo / UDP in the host-tested core `net/net_core.rs` (`make nettest`); static address (QEMU user net 10.0.2.15/24, `ip=` `netmask=` `gw=` on the command line); kernel shell `ifconfig` and `ping`.  Not yet: TCP, DHCP, DNS, IP fragments, `AF_INET` sockets in userspace, interrupts (the stack is pulled by `net::pump`), an e1000 driver, modern virtio (1.0) devices
 - [x] networking, second step: TCP (`net/tcp_core.rs`, host-tested: handshake, loss recovery, windows, close), `AF_INET` UDP / TCP / ping sockets through syscalls 90-102 (`user/fd/inet.rs`), `/proc/route`, packages `ifconfig route ping nslookup nc httpget inetsock`.  Verified working under QEMU
@@ -143,7 +145,10 @@ Beyond (nice to have)
 - [x] USB (xHCI) keyboard and mass storage, NVMe (polling drivers; root ports only, no hubs, see docs/USB-NVME.md)
 - [ ] other file systems: FAT32 R/W in the kernel
 - [ ] graphics: framebuffer userspace API, a minimal window system
-- [ ] desktop (Xorg, then XFCE): mlibc is the entry ticket, not the whole price, also `epoll` (Unix domain sockets landed), shared memory (`MAP_SHARED` of files, `shm`), a display / input device interface (KMS-style), and a lot of the Linux surface (`/proc`, `/sys`, `udev`-like discovery)
-- [ ] AArch64 port of the kernel and loader
+- [x] desktop, first step: Xorg (`docs/XORG.md`) on DRM/KMS with evdev input, Mesa software GLX, `startx` / `xinit`, started at multi-user boot with twm, xterm and xclock; also xcalc, xeyes, feh, glxgears; keyboard layouts through `setxkbmap` and `xmodmap`.  Not yet: dead keys (only the C locale)
+- [ ] desktop, next: XFCE (the GLib and GTK3 build chains are there: `ports/glib`, `ports/gtk-deps`), then a real GPU driver
+- [x] start-up time: kernel boot from 8.2 s to about 0.1 s (`bootprof` on the kernel command line prints where the time goes), Xorg from 4.4 s to about 0.3 s, both under QEMU/KVM
+- [ ] known gaps: `timeout` ends late (no `sigsuspend` in the libc), futex timed waits stop at 10 s, sshd refuses connections (no `chroot`)
+- [ ] AArch64 port of the kernel and loader (started: `docs/ARM64.md`)
 
 *One day, perhaps, PrismOS will be self-hosted lol*
