@@ -23,7 +23,8 @@ the image (`mk/image.mk`) and X starts with it.
 - `/etc/X11/xinit/xinitrc.d/40-xfce.sh`, read before the one of xfwm4: starts
   the session on a D-Bus session bus;
 - `/usr/bin/xfce-session`: the wallpaper, `xfsettingsd`, xfwm4 (twm if it
-  fails), the panel and a terminal.  "Log Out" in the menu ends it.  What the
+  fails), the panel and a terminal, with the desktop and the terminal of
+  `make xfce-apps` when they are there.  "Log Out" in the menu ends it.  What the
   programs say goes to `~/.xsession-errors`;
 - the layout of the panel, the menu entries of xterm, htop, btop, nano, xcalc
   and glxgears, and the names of the themes that GTK has inside.
@@ -39,8 +40,6 @@ An `~/.xinitrc` replaces all this.
 
 ## Limits
 
-- No desktop icons (`xfdesktop`), session manager (`xfce4-session`), file
-  manager (Thunar) or XFCE terminal yet.
-- No inotify: the menu and the launchers do not notice a new `.desktop` file
-  until the panel restarts (`xfce4-panel -r`).
+- No session manager (`xfce4-session`) yet.  The terminal, the file manager, the
+  desktop icons and other programs are in `usr/ports/xfce-apps`.
 - No keyboard layout page (libxklavier): use `setxkbmap`.  No notifications.

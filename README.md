@@ -15,7 +15,8 @@ PrismOS is a UNIX-like operating system built from the ground up:
 - **Network**: IPv4 and IPv6, TCP, UDP, DHCP and DNS over virtio-net, with
   `curl` and HTTPS.
 - **Desktop**: Xorg with evdev input and Mesa (software GLX), started at boot
-  with XFCE's panel, menu and settings on xfwm4 (or twm), xterm and a few X clients.
+  with XFCE on xfwm4 (or twm): panel, menu, settings, desktop icons, terminal, file
+  manager, code editor, task manager, picture viewer.
 - **Userspace**: a POSIX-flavoured ABI (Linux-shaped syscalls) with a port of
   [mlibc](https://github.com/managarm/mlibc), a cross toolchain
   (`x86_64-prismos`: binutils + gcc) and dynamic linking (`ld.so`, `libc.so`).

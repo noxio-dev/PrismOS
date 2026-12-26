@@ -1635,6 +1635,26 @@ int Sysdeps<EventfdCreate>::operator()(unsigned int initval, int flags, int *fd)
         return 0;
 }
 
+int Sysdeps<InotifyCreate>::operator()(int flags, int *fd) {
+        auto ret = sys(PRISM_SYS_INOTIFY_INIT1, flags);
+        if(int e = sc_error(ret); e)
+                return e;
+        *fd = static_cast<int>(ret);
+        return 0;
+}
+
+int Sysdeps<InotifyAddWatch>::operator()(int ifd, const char *path, uint32_t mask, int *wd) {
+        auto ret = sys(PRISM_SYS_INOTIFY_ADD_WATCH, ifd, path, mask);
+        if(int e = sc_error(ret); e)
+                return e;
+        *wd = static_cast<int>(ret);
+        return 0;
+}
+
+int Sysdeps<InotifyRmWatch>::operator()(int ifd, int wd) {
+        return sc_error(sys(PRISM_SYS_INOTIFY_RM_WATCH, ifd, wd));
+}
+
 int Sysdeps<TimerfdCreate>::operator()(int clockid, int flags, int *fd) {
         auto ret = sys(PRISM_SYS_TIMERFD_CREATE, clockid, flags);
         if(int e = sc_error(ret); e)

@@ -104,6 +104,8 @@ pub(crate) mod eventfd;
 pub(crate) mod timerfd;
 /// signalfd (the syscall half; user/signalfd_core.rs holds the mask and record rules).
 pub(crate) mod signalfd;
+/// inotify (the syscall half; user/inotify_core.rs holds watches and queue).
+pub(crate) mod inotify;
 /// SIGIO: F_SETOWN / F_SETSIG / O_ASYNC (the rules are user/sigio_core.rs).
 pub(crate) mod sigio;
 /// The *at() family (openat, fstatat, mkdirat, ...).
@@ -243,6 +245,8 @@ pub(crate) enum Kind {
     TimerFd(timerfd::Timer),
     /// A signalfd: the mask of the signals it reads (`signalfd4`, syscall 129).
     SignalFd(signalfd::Mask),
+    /// An inotify instance (`inotify_init1`, syscall 167).
+    Inotify(inotify::Instance),
 }
 
 /// Which terminal a descriptor talks to, if it is a terminal at all.
@@ -504,6 +508,7 @@ impl FdInner {
                     Kind::EventFd(_) => String::from("anon_inode:[eventfd]"),
                     Kind::TimerFd(_) => String::from("anon_inode:[timerfd]"),
                     Kind::SignalFd(_) => String::from("anon_inode:[signalfd]"),
+                    Kind::Inotify(_) => String::from("anon_inode:inotify"),
                 };
                 Some((i, name))
             })
@@ -733,6 +738,7 @@ pub fn sys_read(fd: u64, buf: u64, len: u64) -> i64 {
         Kind::EventFd(c) => eventfd::read(c, &desc, buf, len),
         Kind::TimerFd(t) => timerfd::read(t, &desc, buf, len),
         Kind::SignalFd(m) => signalfd::read(m, &desc, buf, len),
+        Kind::Inotify(g) => inotify::read(g, &desc, buf, len),
     }
 }
 
@@ -1090,6 +1096,7 @@ pub fn sys_write(fd: u64, buf: u64, len: u64) -> i64 {
         Kind::EventFd(c) => eventfd::write(c, &desc, buf, len),
         Kind::TimerFd(_) => -EINVAL, // a timerfd is read-only, like on Linux
         Kind::SignalFd(_) => -EINVAL, // so is a signalfd
+        Kind::Inotify(_) => -EBADF, // open for reading only
     }
 }
 
@@ -1730,7 +1737,8 @@ pub fn sys_fstat(fd: u64, buf: u64) -> i64 {
         | Kind::Epoll(_)
         | Kind::EventFd(_)
         | Kind::TimerFd(_)
-        | Kind::SignalFd(_) => {
+        | Kind::SignalFd(_)
+        | Kind::Inotify(_) => {
             if put_stat(buf, 0, 0o600, (0, 0), &FileType::Other, 0, 1, 0, 0, (0, 0, 0)) {
                 0
             } else {
@@ -1964,6 +1972,8 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> i64 {
     const TIOCSWINSZ: u64 = 0x5414;
     const TIOCGPTN: u64 = 0x80045430;
     const TIOCSPTLCK: u64 = 0x40045431;
+    const TIOCPKT: u64 = 0x5420;
+    const TIOCGPKT: u64 = 0x80045438;
     const FIONBIO: u64 = 0x5421;
     // FIONBIO is the ioctl spelling of O_NONBLOCK on the description:
     // xterm sets it on the pty master before its select loop, and every
@@ -1991,6 +2001,9 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> i64 {
         }
         if let Kind::Inet(s) = &d.kind {
             return inet::ioctl(s, &d, req, arg).unwrap_or(-ENOTTY);
+        }
+        if let Kind::Inotify(g) = &d.kind {
+            return inotify::ioctl(g, req, arg);
         }
     }
     // A DRM descriptor takes the whole ioctl space of magic 'd'.
@@ -2138,6 +2151,24 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> i64 {
                 tty::pty_set_lock(n, lock);
             }
             0
+        }
+        TIOCPKT | TIOCGPKT => {
+            // Packet mode of the master (VTE reads that way), an int.
+            let tty::Term::Pty(n) = which else { return -ENOTTY };
+            if !pty_master {
+                return -ENOTTY;
+            }
+            let mut b = [0u8; 4];
+            let ok = if req == TIOCPKT {
+                let ok = copy_in(arg, 0, &mut b);
+                if ok {
+                    tty::pty_packet(n, Some(i32::from_le_bytes(b) != 0));
+                }
+                ok
+            } else {
+                copy_out(arg, 0, &i32::from(tty::pty_packet(n, None)).to_le_bytes())
+            };
+            if ok { 0 } else { -EFAULT }
         }
         TIOCGWINSZ => {
             // struct winsize { u16 row, col, xpixel, ypixel; } -- the
@@ -2415,7 +2446,8 @@ pub fn sys_fsync(fd: u64) -> i64 {
         | Kind::Epoll(_)
         | Kind::EventFd(_)
         | Kind::TimerFd(_)
-        | Kind::SignalFd(_) => -EINVAL,
+        | Kind::SignalFd(_)
+        | Kind::Inotify(_) => -EINVAL,
         _ => 0,
     }
 }
@@ -2846,6 +2878,7 @@ fn desc_ready(desc: &Rc<FileDesc>) -> Ready {
         }
         Kind::TimerFd(t) => Ready { read: timerfd::ready(t), write: false, err: false, hup: false },
         Kind::SignalFd(m) => Ready { read: signalfd::ready(m), write: false, err: false, hup: false },
+        Kind::Inotify(g) => Ready { read: inotify::ready(g), write: false, err: false, hup: false },
     }
 }
 

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- A login shell reads /etc/profile: the prompt and the PATH -->
+<channel name="xfce4-terminal" version="1.0">
+  <property name="command-login-shell" type="bool" value="true"/>
+</channel>

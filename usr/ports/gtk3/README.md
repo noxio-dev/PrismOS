@@ -34,5 +34,4 @@ types in an entry and looks at the pixels.
 
 - No icon theme but the few icons inside GTK, and no SVG loader (librsvg is in
   Rust): the bullet of a menu is missing.
-- Directories are not watched (no inotify), and mlibc does not know the first
-  day of the week: GTK says so on stderr.
+- mlibc does not know the first day of the week: GTK says so on stderr.

@@ -80,6 +80,7 @@ pub fn sys_write(fd: u64, buf: u64, count: u64) -> i64 {
         Kind::EventFd(c) => eventfd::write(c, &desc, buf, count),
         Kind::TimerFd(_) => -(EINVAL as i64),  // a timerfd is read-only, like on Linux
         Kind::SignalFd(_) => -(EINVAL as i64), // so is a signalfd
+        Kind::Inotify(_) => -(EBADF as i64),   // open for reading only
     }
 }
 

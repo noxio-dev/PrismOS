@@ -352,10 +352,8 @@ do_glib() {
 		echo "[properties]"
 		echo "needs_exe_wrapper = true"
 		echo "sys_root = '$SYSROOT'"
-		# declared by mlibc, but stubs: fallocate() always fails and the
-		# kernel has no inotify (GLib polls files instead)
+		# declared by mlibc, but a stub: fallocate() always fails
 		echo "has_function_fallocate = false"
-		echo "has_function_inotify_init1 = false"
 		echo "pkg_config_libdir = ['$SYSROOT/usr/lib/pkgconfig', '$SYSROOT/usr/share/pkgconfig']"
 		echo "c_args = ['-I$SYSROOT/usr/include']"
 		echo "c_link_args = ['-L$SYSROOT/usr/lib']"

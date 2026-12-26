@@ -1,0 +1,18 @@
+[Default Applications]
+inode/directory=thunar.desktop
+text/plain=org.xfce.mousepad.desktop
+application/x-zerosize=org.xfce.mousepad.desktop
+text/x-csrc=geany.desktop
+text/x-chdr=geany.desktop
+text/x-c++src=geany.desktop
+text/x-c++hdr=geany.desktop
+text/x-python=geany.desktop
+text/x-python3=geany.desktop
+text/x-makefile=geany.desktop
+text/rust=geany.desktop
+application/x-shellscript=geany.desktop
+image/png=org.xfce.ristretto.desktop
+image/jpeg=org.xfce.ristretto.desktop
+image/gif=org.xfce.ristretto.desktop
+image/bmp=org.xfce.ristretto.desktop
+image/x-xpixmap=org.xfce.ristretto.desktop

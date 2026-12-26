@@ -37,10 +37,8 @@ tests/installed tests, `nls`, `oss_fuzz`.  Build dependencies used:
 
 `patches/glib-2.82.4-prismos.patch` teaches GLib two things: a unix socket
 gives the peer's identity (`SO_PEERCRED`, which GDBus authenticates with), and
-`statx` is not there.  The cross file also turns off `fallocate` and
-`inotify_init1`, which mlibc declares but cannot do: GLib then watches a file
-by reading its state every 5 s, and refuses to watch a directory
-(`g_file_monitor_directory` returns an error) until the kernel has inotify.
+`statx` is not there.  The cross file also turns off `fallocate`, which mlibc
+declares but cannot do.  Files and directories are watched with inotify.
 
 ## Usage
 

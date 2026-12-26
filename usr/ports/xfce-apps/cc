@@ -1,0 +1,33 @@
+#!/bin/sh
+#-
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 noxio-dev
+#
+# cc, c++ (the same file under two names) -- the cross GCC itself, with what it
+# does not know by itself: where ld.so and the port sysroot are, and the
+# segment layout the kernel's loader wants.  Everything links dynamically.
+set -e
+
+T=${PRISM_PREFIX:?}
+S=${PRISM_PORTSYS:?}
+L=$T/x86_64-prismos
+case "$0" in *++) cc=$T/bin/x86_64-prismos-g++ ;; *) cc=$T/bin/x86_64-prismos-gcc ;; esac
+
+pie=-pie
+for a in "$@"; do
+	case "$a" in
+	-shared|-r|-c|-S|-E|-M|-MM) pie= ;;
+	--version|-v|-dump*|-print-*) [ $# -gt 1 ] || exec "$cc" "$@" ;;
+	esac
+done
+# -lm: it is in libc.so, see ports/xfce.  -L/usr/lib: libtool adds it when it
+# installs a plugin, and that is the host's.
+n=$#
+while [ "$n" -gt 0 ]; do
+	a=$1; shift; n=$((n - 1))
+	case "$a" in -lm|-L/usr/lib|-L/usr/lib/|-L/lib|-fstack-protector*|-static-libgcc) ;; *) set -- "$@" "$a" ;; esac
+done
+# shellcheck disable=SC2086
+exec "$cc" -O2 -fPIC $pie "$@" -fno-stack-protector -idirafter "$S/usr/include" -L"$S/usr/lib" \
+	-Wl,-rpath-link,"$L/usr/lib:$L/lib:$S/usr/lib" \
+	-Wl,-z,now,-z,separate-code,-z,max-page-size=4096,-z,noexecstack,-z,norelro

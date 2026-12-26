@@ -277,6 +277,68 @@ pub fn now() -> u32 {
     f()
 }
 
+// ----------------------------------------------------- change notification
+
+const IN_ACCESS: u32 = 0x1;
+const IN_MODIFY: u32 = 0x2;
+const IN_ATTRIB: u32 = 0x4;
+const IN_CLOSE_WRITE: u32 = 0x8;
+const IN_CLOSE_NOWRITE: u32 = 0x10;
+const IN_OPEN: u32 = 0x20;
+const IN_MOVED_FROM: u32 = 0x40;
+const IN_MOVED_TO: u32 = 0x80;
+const IN_CREATE: u32 = 0x100;
+const IN_DELETE: u32 = 0x200;
+const IN_DELETE_SELF: u32 = 0x400;
+const IN_MOVE_SELF: u32 = 0x800;
+const IN_UNMOUNT: u32 = 0x2000;
+const IN_ISDIR: u32 = 0x4000_0000;
+
+/// utimensat tells which of the two times it set.
+fn times_mask(atime: Option<u64>, mtime: Option<u64>) -> u32 {
+    match (atime, mtime) {
+        (Some(_), None) => IN_ACCESS,
+        (None, Some(_)) => IN_MODIFY,
+        _ => IN_ATTRIB,
+    }
+}
+
+/// What inotify hears of (user/fd/inotify.rs): something happened to the
+/// inode `key`, or to its entry `name` when it is a directory and `name` is
+/// not empty.
+pub struct Change<'a> {
+    pub key: (u32, u64),
+    pub mask: u32,
+    pub cookie: u32,
+    pub name: &'a str,
+}
+
+static CHANGE_HOOK: AtomicUsize = AtomicUsize::new(0);
+static COOKIE: AtomicUsize = AtomicUsize::new(0);
+
+/// Install the listener, or take it away: without one nothing is computed.
+/// It runs in the middle of a VFS call and must not call back into the VFS.
+pub fn set_change_hook(f: Option<fn(&Change)>) {
+    CHANGE_HOOK.store(f.map_or(0, |f| f as usize), Ordering::Relaxed);
+}
+
+fn watched() -> bool {
+    CHANGE_HOOK.load(Ordering::Relaxed) != 0
+}
+
+fn announce(key: (u32, u64), mask: u32, cookie: u32, name: &str) {
+    let p = CHANGE_HOOK.load(Ordering::Relaxed);
+    if p != 0 {
+        // SAFETY: only `set_change_hook` writes this, always with a valid `fn(&Change)`.
+        let f: fn(&Change) = unsafe { core::mem::transmute::<usize, fn(&Change)>(p) };
+        f(&Change { key, mask, cookie, name });
+    }
+}
+
+/// Where a file was found: its directory's inode and its name there.  None
+/// for the root of a mount.
+type Entry = Option<(u64, String)>;
+
 // ------------------------------------------------------------------- types
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -549,6 +611,11 @@ struct OpenFile {
     off: u64,
     flags: u32,
     is_dir: bool,
+    path_only: bool,
+    /// For the watches on its directory; None once it is unlinked.
+    entry: Entry,
+    /// Its last name is gone: the inode goes with the last close.
+    orphan: bool,
 }
 
 struct Mount {
@@ -664,6 +731,7 @@ impl Vfs {
         }
         self.mounts[i].fs.sync()?;
         self.mounts.remove(i);
+        announce((id, 0), IN_UNMOUNT, 0, ""); // every inode of it
         Ok(())
     }
 
@@ -681,16 +749,25 @@ impl Vfs {
 
     /// Resolve an absolute normalized path to (mount index, inode).
     fn walk(&mut self, path: &str, follow_last: bool) -> FsResult<(usize, u64)> {
-        self.walk_named(path, follow_last).map(|(mi, ino, _)| (mi, ino))
+        self.walk_full(path, follow_last).map(|(mi, ino, _, _)| (mi, ino))
     }
 
     /// The path of `path` with every symlink resolved.
     pub fn real_path(&mut self, path: &str) -> FsResult<String> {
-        self.walk_named(path, true).map(|(_, _, p)| p)
+        self.walk_full(path, true).map(|(_, _, p, _)| p)
     }
 
-    /// `walk`, plus the resolved path itself.
-    fn walk_named(&mut self, path: &str, follow_last: bool) -> FsResult<(usize, u64, String)> {
+    /// `walk`, plus the entry it ended on.
+    fn walk_entry(&mut self, path: &str, follow_last: bool) -> FsResult<(usize, u64, Entry)> {
+        self.walk_full(path, follow_last).map(|(mi, ino, p, dir)| {
+            let entry = dir.and_then(|d| split_parent(&p).map(|(_, leaf)| (d, String::from(leaf))));
+            (mi, ino, entry)
+        })
+    }
+
+    /// `walk`, plus the resolved path itself and the directory it is in
+    /// (None for the root of a mount).
+    fn walk_full(&mut self, path: &str, follow_last: bool) -> FsResult<(usize, u64, String, Option<u64>)> {
         let mut path = String::from(path);
         let mut depth = 0u32;
         let who = cred();
@@ -702,6 +779,7 @@ impl Vfs {
             let comps: Vec<String> = rest.split('/').filter(|s| !s.is_empty()).map(String::from).collect();
             let mut ino = self.mounts[mi].fs.root();
             let mut consumed = mp;
+            let mut dir = None;
             for (i, c) in comps.iter().enumerate() {
                 if c.len() > NAME_MAX {
                     return Err(FsError::NameTooLong);
@@ -734,9 +812,10 @@ impl Vfs {
                     continue 'restart;
                 }
                 consumed = join(&consumed, c);
+                dir = Some(ino);
                 ino = child;
             }
-            return Ok((mi, ino, consumed));
+            return Ok((mi, ino, consumed, dir));
         }
     }
 
@@ -754,6 +833,95 @@ impl Vfs {
             return Err(FsError::NotDir);
         }
         Ok((mi, dir, leaf))
+    }
+
+    /// Announce `mask` for an inode: to the watches on its directory, which
+    /// get its name, then to its own.
+    fn changed(&mut self, mi: usize, ino: u64, entry: &Entry, mask: u32) {
+        if !watched() {
+            return;
+        }
+        let id = self.mounts[mi].id;
+        let dir = self.mounts[mi].fs.stat(ino).is_ok_and(|st| st.ftype == FileType::Dir);
+        let mask = if dir { mask | IN_ISDIR } else { mask };
+        if let Some((parent, name)) = entry {
+            announce((id, *parent), mask, 0, name);
+        }
+        announce((id, ino), mask, 0, "");
+    }
+
+    /// `changed`, for an open file.
+    fn changed_fd(&mut self, fd: usize, mask: u32) {
+        if !watched() {
+            return;
+        }
+        let Some(Some(f)) = self.files.get(fd) else { return };
+        if f.path_only {
+            return;
+        }
+        let mask = if f.is_dir { mask | IN_ISDIR } else { mask };
+        if let Some((parent, name)) = &f.entry {
+            announce((f.mount, *parent), mask, 0, name);
+        }
+        announce((f.mount, f.ino), mask, 0, "");
+    }
+
+    /// Something appeared in directory `dir`.
+    fn appeared(&self, mi: usize, dir: u64, leaf: &str, is_dir: bool) {
+        announce((self.mounts[mi].id, dir), IN_CREATE | if is_dir { IN_ISDIR } else { 0 }, 0, leaf);
+    }
+
+    /// The inode behind an entry about to lose it, and whether that is its
+    /// last name.
+    fn doomed(&mut self, mi: usize, dir: u64, leaf: &str) -> Option<(u64, bool, bool)> {
+        let fs = &mut self.mounts[mi].fs;
+        let ino = fs.lookup(dir, leaf).ok()?;
+        let st = fs.stat(ino).ok()?;
+        let is_dir = st.ftype == FileType::Dir;
+        Some((ino, is_dir, is_dir || st.nlink <= 1))
+    }
+
+    /// The entry (`dir`, `leaf`) of a `doomed` inode is gone.
+    fn unlinked(&mut self, mi: usize, dir: u64, leaf: &str, (ino, is_dir, last): (u64, bool, bool)) {
+        let id = self.mounts[mi].id;
+        let mut open = false;
+        for f in self.files.iter_mut().flatten().filter(|f| f.mount == id && f.ino == ino) {
+            if f.entry.as_ref().is_some_and(|(d, n)| *d == dir && n == leaf) {
+                f.entry = None;
+            }
+            f.orphan |= last;
+            open = true;
+        }
+        if !is_dir {
+            announce((id, ino), IN_ATTRIB, 0, "");
+        }
+        if last && !open {
+            announce((id, ino), IN_DELETE_SELF, 0, "");
+        }
+    }
+
+    /// After an unlink or an rmdir.
+    fn forget(&mut self, mi: usize, dir: u64, leaf: &str, gone: Option<(u64, bool, bool)>) {
+        if let Some(g) = gone {
+            self.unlinked(mi, dir, leaf, g);
+            let mask = IN_DELETE | if g.1 { IN_ISDIR } else { 0 };
+            announce((self.mounts[mi].id, dir), mask, 0, leaf);
+        }
+    }
+
+    /// What inotify_add_watch watches: a file the caller may read.
+    pub fn watch_key(&mut self, path: &str, follow: bool, only_dir: bool) -> FsResult<(u32, u64)> {
+        Self::check_len(path)?;
+        let p = normalize("/", path);
+        let (mi, ino) = self.walk(&p, follow)?;
+        let st = self.mounts[mi].fs.stat(ino)?;
+        if only_dir && st.ftype != FileType::Dir {
+            return Err(FsError::NotDir);
+        }
+        if !permits(&st, &cred(), R_OK, false) {
+            return Err(FsError::Access);
+        }
+        Ok((self.mounts[mi].id, ino))
     }
 
     /// Write + search permission on directory `dir` (what creating or
@@ -951,6 +1119,7 @@ impl Vfs {
         self.check_dir_write(mi, dir)?;
         let ino = self.mounts[mi].fs.mkfifo(dir, &leaf, mode)?;
         self.own_new(mi, ino);
+        self.appeared(mi, dir, &leaf, false);
         Ok(())
     }
 
@@ -977,6 +1146,7 @@ impl Vfs {
         self.check_dir_write(mi, dir)?;
         let ino = self.mounts[mi].fs.create(dir, &leaf, mode)?;
         self.own_new(mi, ino);
+        self.appeared(mi, dir, &leaf, false);
         Ok(())
     }
 
@@ -989,6 +1159,7 @@ impl Vfs {
         self.check_dir_write(mi, dir)?;
         let ino = self.mounts[mi].fs.mkdir(dir, &leaf, mode)?;
         self.own_new(mi, ino);
+        self.appeared(mi, dir, &leaf, true);
         Ok(())
     }
 
@@ -1018,6 +1189,7 @@ impl Vfs {
         self.check_dir_write(mi, dir)?;
         let ino = self.mounts[mi].fs.symlink(dir, &leaf, target)?;
         self.own_new(mi, ino);
+        self.appeared(mi, dir, &leaf, false);
         Ok(())
     }
 
@@ -1037,7 +1209,10 @@ impl Vfs {
             return Err(FsError::CrossDevice);
         }
         self.check_dir_write(nmi, dir)?;
-        self.mounts[omi].fs.link(dir, &leaf, ino)
+        self.mounts[omi].fs.link(dir, &leaf, ino)?;
+        announce((self.mounts[omi].id, ino), IN_ATTRIB, 0, "");
+        self.appeared(nmi, dir, &leaf, false);
+        Ok(())
     }
 
     pub fn unlink(&mut self, path: &str) -> FsResult<()> {
@@ -1048,7 +1223,10 @@ impl Vfs {
         let (mi, dir, leaf) = self.walk_parent(&p)?;
         self.check_dir_write(mi, dir)?;
         self.check_sticky(mi, dir, &leaf)?;
-        self.mounts[mi].fs.unlink(dir, &leaf)
+        let gone = if watched() { self.doomed(mi, dir, &leaf) } else { None };
+        self.mounts[mi].fs.unlink(dir, &leaf)?;
+        self.forget(mi, dir, &leaf, gone);
+        Ok(())
     }
 
     pub fn rmdir(&mut self, path: &str) -> FsResult<()> {
@@ -1059,7 +1237,10 @@ impl Vfs {
         let (mi, dir, leaf) = self.walk_parent(&p)?;
         self.check_dir_write(mi, dir)?;
         self.check_sticky(mi, dir, &leaf)?;
-        self.mounts[mi].fs.rmdir(dir, &leaf)
+        let gone = if watched() { self.doomed(mi, dir, &leaf) } else { None };
+        self.mounts[mi].fs.rmdir(dir, &leaf)?;
+        self.forget(mi, dir, &leaf, gone);
+        Ok(())
     }
 
     pub fn rename(&mut self, old: &str, new: &str) -> FsResult<()> {
@@ -1083,12 +1264,36 @@ impl Vfs {
         self.check_dir_write(omi, odir)?;
         self.check_dir_write(nmi, ndir)?;
         self.check_sticky(omi, odir, &oleaf)?;
-        self.mounts[omi].fs.rename(odir, &oleaf, ndir, &nleaf)
+        let (moved, replaced) = if watched() {
+            (self.doomed(omi, odir, &oleaf), self.doomed(nmi, ndir, &nleaf))
+        } else {
+            (None, None)
+        };
+        self.mounts[omi].fs.rename(odir, &oleaf, ndir, &nleaf)?;
+        let Some((ino, is_dir, _)) = moved else { return Ok(()) };
+        if replaced.is_some_and(|r| r.0 == ino) {
+            return Ok(()); // two names of one file: nothing moved
+        }
+        let id = self.mounts[omi].id;
+        if let Some(r) = replaced {
+            self.unlinked(nmi, ndir, &nleaf, r);
+        }
+        for f in self.files.iter_mut().flatten().filter(|f| f.mount == id && f.ino == ino) {
+            if f.entry.as_ref().is_some_and(|(d, n)| *d == odir && *n == oleaf) {
+                f.entry = Some((ndir, nleaf.clone()));
+            }
+        }
+        let cookie = COOKIE.fetch_add(1, Ordering::Relaxed) as u32 + 1;
+        let dir = if is_dir { IN_ISDIR } else { 0 };
+        announce((id, odir), IN_MOVED_FROM | dir, cookie, &oleaf);
+        announce((id, ndir), IN_MOVED_TO | dir, cookie, &nleaf);
+        announce((id, ino), IN_MOVE_SELF, 0, "");
+        Ok(())
     }
 
     pub fn truncate(&mut self, path: &str, size: u64) -> FsResult<()> {
         let p = normalize("/", path);
-        let (mi, ino) = self.walk(&p, true)?;
+        let (mi, ino, entry) = self.walk_entry(&p, true)?;
         let who = cred();
         if who.euid != 0 {
             let st = self.mounts[mi].fs.stat(ino)?;
@@ -1096,7 +1301,9 @@ impl Vfs {
                 return Err(FsError::Access);
             }
         }
-        self.mounts[mi].fs.truncate(ino, size)
+        self.mounts[mi].fs.truncate(ino, size)?;
+        self.changed(mi, ino, &entry, IN_MODIFY);
+        Ok(())
     }
 
     /// Only the owner (or root) may change a file's mode; a non-root caller
@@ -1118,8 +1325,10 @@ impl Vfs {
 
     pub fn chmod(&mut self, path: &str, mode: u16) -> FsResult<()> {
         let p = normalize("/", path);
-        let (mi, ino) = self.walk(&p, true)?;
-        self.chmod_checked(mi, ino, mode)
+        let (mi, ino, entry) = self.walk_entry(&p, true)?;
+        self.chmod_checked(mi, ino, mode)?;
+        self.changed(mi, ino, &entry, IN_ATTRIB);
+        Ok(())
     }
 
     /// chown's rules: root may do anything; anyone else must own the file,
@@ -1156,8 +1365,10 @@ impl Vfs {
     pub fn chown(&mut self, path: &str, follow: bool, uid: Option<u32>, gid: Option<u32>) -> FsResult<()> {
         Self::check_len(path)?;
         let p = normalize("/", path);
-        let (mi, ino) = self.walk(&p, follow)?;
-        self.chown_checked(mi, ino, uid, gid)
+        let (mi, ino, entry) = self.walk_entry(&p, follow)?;
+        self.chown_checked(mi, ino, uid, gid)?;
+        self.changed(mi, ino, &entry, IN_ATTRIB);
+        Ok(())
     }
 
     /// access(2): may the *real* ids do `mode` (R_OK / W_OK / X_OK, 0 = exists)?
@@ -1220,16 +1431,20 @@ impl Vfs {
     pub fn utimens(&mut self, path: &str, follow: bool, atime: Option<u64>, mtime: Option<u64>) -> FsResult<()> {
         Self::check_len(path)?;
         let p = normalize("/", path);
-        let (mi, ino) = self.walk(&p, follow)?;
+        let (mi, ino, entry) = self.walk_entry(&p, follow)?;
         self.check_owner_or_write(mi, ino)?;
-        self.mounts[mi].fs.utimens(ino, atime, mtime)
+        self.mounts[mi].fs.utimens(ino, atime, mtime)?;
+        self.changed(mi, ino, &entry, times_mask(atime, mtime));
+        Ok(())
     }
 
     /// Preallocate blocks for [start, start + len) of `path`.
     pub fn fallocate(&mut self, path: &str, start: u64, len: u64, keep_size: bool) -> FsResult<()> {
         let p = normalize("/", path);
-        let (mi, ino) = self.walk(&p, true)?;
-        self.mounts[mi].fs.fallocate(ino, start, len, keep_size)
+        let (mi, ino, entry) = self.walk_entry(&p, true)?;
+        self.mounts[mi].fs.fallocate(ino, start, len, keep_size)?;
+        self.changed(mi, ino, &entry, IN_MODIFY);
+        Ok(())
     }
 
     // ------------------------------------------------------ descriptor API
@@ -1275,7 +1490,7 @@ impl Vfs {
         let flags = if path_only { O_READ } else { flags & !(O_DIRECTORY | O_NOFOLLOW) };
         let p = normalize("/", path);
         let mut created = false;
-        let (mi, ino) = match self.walk(&p, !nofollow) {
+        let (mi, ino, entry) = match self.walk_entry(&p, !nofollow) {
             Ok(r) => {
                 if flags & O_CREATE != 0 && flags & O_EXCL != 0 {
                     return Err(FsError::Exists);
@@ -1288,7 +1503,8 @@ impl Vfs {
                 let ino = self.mounts[mi].fs.create(dir, &leaf, self.create_mode)?;
                 self.own_new(mi, ino);
                 created = true;
-                (mi, ino)
+                self.appeared(mi, dir, &leaf, false);
+                (mi, ino, Some((dir, leaf)))
             }
             Err(e) => return Err(e),
         };
@@ -1342,25 +1558,36 @@ impl Vfs {
         }
         if flags & O_TRUNC != 0 && flags & O_WRITE != 0 && !is_dir {
             self.mounts[mi].fs.truncate(ino, 0)?;
+            if !created {
+                self.changed(mi, ino, &entry, IN_MODIFY);
+            }
         }
-        let of = OpenFile { mount: self.mounts[mi].id, ino, off: 0, flags, is_dir };
+        let of = OpenFile { mount: self.mounts[mi].id, ino, off: 0, flags, is_dir, path_only, entry, orphan: false };
         self.mounts[mi].fs.open_ref(ino);
         if let Some(i) = self.files.iter().position(|f| f.is_none()) {
             self.files[i] = Some(of);
+            self.changed_fd(i, IN_OPEN);
             Ok(Opened::File(i))
         } else {
             self.files.push(Some(of));
-            Ok(Opened::File(self.files.len() - 1))
+            let i = self.files.len() - 1;
+            self.changed_fd(i, IN_OPEN);
+            Ok(Opened::File(i))
         }
     }
 
     pub fn close(&mut self, fd: usize) -> FsResult<()> {
+        let writer = self.file(fd)?.flags & O_WRITE != 0;
+        self.changed_fd(fd, if writer { IN_CLOSE_WRITE } else { IN_CLOSE_NOWRITE });
         match self.files.get_mut(fd) {
             Some(slot @ Some(_)) => {
                 let of = slot.take();
                 if let Some(of) = of {
                     if let Ok(mi) = self.mount_index(of.mount) {
                         self.mounts[mi].fs.close_ref(of.ino);
+                        if of.orphan && !self.files.iter().flatten().any(|f| f.mount == of.mount && f.ino == of.ino) {
+                            announce((of.mount, of.ino), IN_DELETE_SELF, 0, "");
+                        }
                     }
                 }
                 Ok(())
@@ -1397,7 +1624,11 @@ impl Vfs {
         }
         let (mid, ino) = (f.mount, f.ino);
         let mi = self.mount_index(mid)?;
-        self.mounts[mi].fs.write_behind(ino, off, data)
+        let n = self.mounts[mi].fs.write_behind(ino, off, data)?;
+        if n > 0 {
+            self.changed_fd(fd, IN_MODIFY);
+        }
+        Ok(n)
     }
 
     /// The frame behind page `index` of an open file (MAP_SHARED, phase 2.2).
@@ -1416,7 +1647,9 @@ impl Vfs {
         }
         let (mid, ino) = (f.mount, f.ino);
         let mi = self.mount_index(mid)?;
-        self.mounts[mi].fs.fallocate(ino, start, len, keep_size)
+        self.mounts[mi].fs.fallocate(ino, start, len, keep_size)?;
+        self.changed_fd(fd, IN_MODIFY);
+        Ok(())
     }
 
     pub fn read(&mut self, fd: usize, buf: &mut [u8]) -> FsResult<usize> {
@@ -1432,6 +1665,9 @@ impl Vfs {
         let n = self.mounts[mi].fs.read(ino, off, buf)?;
         if let Some(Some(f)) = self.files.get_mut(fd) {
             f.off += n as u64;
+        }
+        if n > 0 {
+            self.changed_fd(fd, IN_ACCESS);
         }
         Ok(n)
     }
@@ -1471,6 +1707,9 @@ impl Vfs {
         let n = if behind { fs.write_behind(ino, off, data)? } else { fs.write(ino, off, data)? };
         if let Some(Some(f)) = self.files.get_mut(fd) {
             f.off = off + n as u64;
+        }
+        if n > 0 {
+            self.changed_fd(fd, IN_MODIFY);
         }
         Ok(n)
     }
@@ -1514,7 +1753,11 @@ impl Vfs {
         }
         let (mid, ino) = (f.mount, f.ino);
         let mi = self.mount_index(mid)?;
-        self.mounts[mi].fs.read(ino, off, buf)
+        let n = self.mounts[mi].fs.read(ino, off, buf)?;
+        if n > 0 {
+            self.changed_fd(fd, IN_ACCESS);
+        }
+        Ok(n)
     }
 
     /// Read the directory open as `fd`, one entry at a time, from its
@@ -1542,6 +1785,7 @@ impl Vfs {
         if let Some(Some(f)) = self.files.get_mut(fd) {
             f.off = i as u64;
         }
+        self.changed_fd(fd, IN_ACCESS);
         Ok(i as u64)
     }
 
@@ -1552,7 +1796,9 @@ impl Vfs {
         }
         let (mid, ino) = (f.mount, f.ino);
         let mi = self.mount_index(mid)?;
-        self.mounts[mi].fs.truncate(ino, size)
+        self.mounts[mi].fs.truncate(ino, size)?;
+        self.changed_fd(fd, IN_MODIFY);
+        Ok(())
     }
 
     /// fchmod(2) by descriptor (phase 3.4): the open file's own inode --
@@ -1561,7 +1807,9 @@ impl Vfs {
         let f = self.file(fd)?;
         let (mid, ino) = (f.mount, f.ino);
         let mi = self.mount_index(mid)?;
-        self.chmod_checked(mi, ino, mode)
+        self.chmod_checked(mi, ino, mode)?;
+        self.changed_fd(fd, IN_ATTRIB);
+        Ok(())
     }
 
     /// fchown(2): the open file's own inode, the same rules as `chown`.
@@ -1569,7 +1817,9 @@ impl Vfs {
         let f = self.file(fd)?;
         let (mid, ino) = (f.mount, f.ino);
         let mi = self.mount_index(mid)?;
-        self.chown_checked(mi, ino, uid, gid)
+        self.chown_checked(mi, ino, uid, gid)?;
+        self.changed_fd(fd, IN_ATTRIB);
+        Ok(())
     }
 
     /// utimensat / futimens by descriptor (phase 3.4): the open file's
@@ -1579,7 +1829,9 @@ impl Vfs {
         let (mid, ino) = (f.mount, f.ino);
         let mi = self.mount_index(mid)?;
         self.check_owner_or_write(mi, ino)?;
-        self.mounts[mi].fs.utimens(ino, atime, mtime)
+        self.mounts[mi].fs.utimens(ino, atime, mtime)?;
+        self.changed_fd(fd, times_mask(atime, mtime));
+        Ok(())
     }
 
     /// fsync(2) by descriptor (phase 3.4): push the open file's dirty

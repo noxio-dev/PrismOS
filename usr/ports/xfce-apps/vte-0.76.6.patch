@@ -1,0 +1,32 @@
+No GnuTLS here: do not say in every new terminal that the scrollback is not encrypted.
+--- a/src/vte.cc
++++ b/src/vte.cc
+@@ -8256,16 +8256,6 @@
+                 feed("\e[1m\e[31mWARNING:\e[39m Test mode enabled. This is insecure!\e[0m\n\e[G"sv, false);
+         }
+ #endif
+-
+-#if !WITH_GNUTLS
+-        std::string str{"\e[1m\e[31m"};
+-        str.append(_("WARNING"));
+-        str.append(":\e[39m ");
+-        str.append(_("GnuTLS not enabled; data will be written to disk unencrypted!"));
+-        str.append("\e[0m\n\e[G");
+-
+-        feed(str, false);
+-#endif
+ }
+ 
+ void
+getrlimit: how many descriptors to close before exec.
+--- a/src/missing.cc
++++ b/src/missing.cc
+@@ -107,7 +107,7 @@
+ }
+ #endif /* __linux__ */
+ 
+-#ifdef __GLIBC__
++#if defined(__GLIBC__) || defined(__prismos__)
+ {
+         struct rlimit rlim;
+ 
