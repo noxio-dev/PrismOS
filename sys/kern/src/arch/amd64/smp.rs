@@ -239,7 +239,7 @@ unsafe fn ap_main(cpu: u64, _lapic: u64) -> ! {
     // SAFETY: privileged register writes on this CPU.
     unsafe {
         let cr0 = crate::arch::regs::read_cr0();
-        crate::arch::regs::write_cr0(cr0 & !0xC); // clear EM and TS
+        crate::arch::regs::write_cr0((cr0 & !0xC) | 1 << 16); // clear EM and TS, set WP
         let cr4 = crate::arch::regs::read_cr4();
         crate::arch::regs::write_cr4(cr4 | (1 << 9) | (1 << 10)); // OSFXSR, OSXMMEXCPT
     }

@@ -18,6 +18,7 @@
 //         .text r-x   .rodata r--(NX)   .data/.bss rw-(NX)
 //   0xFFFF_FFFF_9000_0000 .. +16 MiB                 kernel heap (rw-, NX)
 //   0xFFFF_FFFF_A000_0000 .. +<=48 MiB               framebuffer back buffer (rw-, NX)
+//   0xFFFF_FFFF_B000_0000 .. +64 MiB                 kernel modules, W^X (kmod/mod.rs)
 //
 // While the tables are being built we still run on the loader's tables, so
 // table pages are reached through the identity map; after the switch the
@@ -206,6 +207,32 @@ pub fn map_4k(virt: u64, phys: u64, flags: u64) -> bool {
         tw_live(pt, i1, phys | P | flags);
         PAGES_MAPPED += 1;
         true
+    }
+}
+
+/// Undo `map_4k`: the physical page that was there, for the caller to free.
+/// Only this CPU's TLB is flushed: the others never run what is mapped so.
+#[cfg(target_arch = "x86_64")]
+pub fn unmap_4k(virt: u64) -> Option<u64> {
+    // SAFETY: as map_4k; every level is checked before it is followed.
+    unsafe {
+        let mut table = PML4;
+        for shift in [39, 30, 21] {
+            let e = tr_live(table, ((virt >> shift) & 0x1FF) as usize);
+            if table == 0 || e & P == 0 || e & PS != 0 {
+                return None;
+            }
+            table = e & PHYS_MASK;
+        }
+        let i1 = ((virt >> 12) & 0x1FF) as usize;
+        let e = tr_live(table, i1);
+        if e & P == 0 {
+            return None;
+        }
+        tw_live(table, i1, 0);
+        crate::arch::regs::invlpg(virt);
+        PAGES_MAPPED -= 1;
+        Some(e & PHYS_MASK)
     }
 }
 

@@ -484,6 +484,9 @@ fn dump_frame(f: &IsrFrame) {
         f.rax, f.rbx, f.rcx, f.rdx, f.rsi, f.rdi, f.rbp, f.rsp, f.rflags, f.r8, f.r9, f.r10,
         f.r11, f.r12, f.r13, f.r14, f.r15, f.rip, f.cs, f.ss
     );
+    if f.cs & 3 == 0 {
+        crate::lib::kallsyms::trace(f.rip, f.rbp);
+    }
 }
 
 // Portable accessors (same names as arch/arm64/frame.rs), so the syscall
@@ -576,5 +579,8 @@ impl IsrFrame {
              rsi {:#018x}  rdi {:#018x}  rbp {:#018x}  rsp {:#018x}",
             self.rax, self.rbx, self.rcx, self.rdx, self.rsi, self.rdi, self.rbp, self.rsp
         );
+        if self.cs & 3 == 0 {
+            crate::lib::kallsyms::trace(self.rip, self.rbp);
+        }
     }
 }

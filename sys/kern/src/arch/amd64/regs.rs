@@ -80,6 +80,13 @@ pub fn read_rsp() -> u64 {
     v
 }
 
+/// CR0.WP: a read-only page is read-only for the kernel too.  UEFI firmware
+/// leaves it set, a BIOS boot does not.
+pub fn enforce_read_only() {
+    // SAFETY: only adds a check; the kernel maps what it writes writable.
+    unsafe { write_cr0(read_cr0() | 1 << 16) }
+}
+
 /// Invalidate the TLB entry (all paging-mode caches) of one page.
 ///
 /// # Safety

@@ -52,6 +52,8 @@ enum {
         PRISM_SYS_FB_BLIT = 45,
         PRISM_SYS_MOUNT = 55,      /* mount(src, tgt, type, flags) */
         PRISM_SYS_STATFS = 48,
+        PRISM_SYS_INIT_MODULE = 170,   /* (image, len, flags 0), root */
+        PRISM_SYS_DELETE_MODULE = 171, /* (name, flags 0), root */
 };
 
 /* errno values the fb pair answers with (the kernel's own numbering). */

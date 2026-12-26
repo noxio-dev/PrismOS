@@ -3,8 +3,8 @@
 //
 // Networking: the kernel half that ties the pure protocol cores (`net_core`:
 // Ethernet / ARP / IPv4 / ICMP / UDP, `ip6_core`: IPv6 / NDP / SLAAC,
-// `tcp_core`: TCP over either; all host-tested by tests/net_host.rs) to the NIC driver (`hw::virtio_net`) and to the socket
-// layer (`user/fd/inet.rs`).
+// `tcp_core`: TCP over either; all host-tested by tests/net_host.rs) to the network card
+// (`hw/netdev.rs`, whatever its driver) and to the socket layer (`user/fd/inet.rs`).
 //
 // One lock (`NET`) guards all state: the interface, the TCP table, the UDP
 // and ICMP socket tables and the loopback queue.  There is no network thread
@@ -26,7 +26,7 @@
 // default below stays in force until a lease comes in.
 //
 // Two interfaces: `lo` (127.0.0.0/8 and the machine's own address, delivered
-// through an in-memory queue) and `net0` (the virtio-net NIC; 10.0.2.15/24 via
+// through an in-memory queue) and `net0` (the network card; 10.0.2.15/24 via
 // 10.0.2.2 -- QEMU's user-mode network -- unless the kernel command line says
 // `ip=`, `netmask=`, `gw=`; `ifconfig` can change them at run time).
 
@@ -35,7 +35,7 @@ pub mod ip6_core;
 pub mod net_core;
 pub mod tcp_core;
 
-use crate::hw::virtio_net;
+use crate::hw::netdev;
 use crate::lib::spin::SpinLock;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
@@ -135,10 +135,23 @@ pub fn parse_ip(s: &str) -> Option<Ip4> {
     Some(out)
 }
 
-/// Bring the interface up if a NIC was found.  `cmdline` carries the optional
-/// `ip=` / `netmask=` / `gw=` overrides.
-pub fn init(cmdline: &str) -> bool {
-    let Some(mac) = virtio_net::mac() else { return false };
+/// The kernel command line, once `init` has allowed the network.
+static OPTIONS: SpinLock<Option<alloc::string::String>> = SpinLock::new(None);
+
+/// Allow network cards.  `cmdline` carries the optional `ip=` / `netmask=` /
+/// `gw=` / `nodhcp` / `noipv6`, applied to the card that comes.
+pub fn init(cmdline: &str) {
+    *OPTIONS.lock() = Some(cmdline.into());
+}
+
+/// False with `nonet` on the command line.
+pub fn enabled() -> bool {
+    OPTIONS.lock().is_some()
+}
+
+/// Bring the interface up on the card just registered (`hw/netdev.rs`).
+pub fn attach(driver: &str, mac: Mac) {
+    let cmdline = OPTIONS.lock().clone().unwrap_or_default();
     let mut ip = [10, 0, 2, 15];
     let mut mask = [255, 255, 255, 0];
     let mut gw = [10, 0, 2, 2];
@@ -166,7 +179,7 @@ pub fn init(cmdline: &str) -> bool {
         let out = d.start(now_ms());
         stack.dhcp_open = true;
         for f in out.frames {
-            let _ = virtio_net::send(&f);
+            netdev::send(&f);
         }
         g.dhcp = Some(d);
     }
@@ -174,11 +187,26 @@ pub fn init(cmdline: &str) -> bool {
     if use_v6 {
         let mut s6 = Stack6::new(mac, now_ms());
         for f in s6.poll(now_ms()) {
-            let _ = virtio_net::send(&f);
+            netdev::send(&f);
         }
         g.stack6 = Some(s6);
     }
-    true
+    drop(g);
+    crate::kmod::say(&alloc::format!(
+        "Attaching net: {} {}.{}.{}.{}/{}.{}.{}.{} gw {}.{}.{}.{}.",
+        driver, ip[0], ip[1], ip[2], ip[3], mask[0], mask[1], mask[2], mask[3], gw[0], gw[1], gw[2], gw[3]
+    ));
+}
+
+/// The card goes away: the interface with its addresses, its lease and what
+/// waited for an answer.  Sockets stay; what they send finds no route.
+pub fn detach() {
+    let mut g = NET.lock();
+    g.stack = None;
+    g.stack6 = None;
+    g.dhcp = None;
+    g.dns = [0; 4];
+    g.waitq.clear();
 }
 
 /// The DNS server DHCP handed out, if any.
@@ -394,13 +422,13 @@ fn xmit_ip(st: &mut NetState, proto: u8, src: Ip, dst: Ip, payload: Vec<u8>) {
     match frame_ip(st, proto, src, dst, &payload) {
         Ok(frames) => {
             for f in frames {
-                let _ = virtio_net::send(&f);
+                netdev::send(&f);
             }
         }
         Err(SendError::NeedArp(req)) => {
             let now = now_ms();
             if !st.waitq.iter().any(|w| w.dst == dst) {
-                let _ = virtio_net::send(&req);
+                netdev::send(&req);
             }
             if st.waitq.len() < WAITQ_MAX {
                 st.waitq.push(Waiting { since: now, asked: now, proto, src, dst, payload });
@@ -537,7 +565,7 @@ fn input_v6(st: &mut NetState, frame: &[u8]) {
     let Some(s) = st.stack6.as_mut() else { return };
     let out = s.input(now_ms(), frame);
     for f in out.frames {
-        let _ = virtio_net::send(&f);
+        netdev::send(&f);
     }
     match out.event {
         Some(Event6::Data { proto, from, to, data }) => deliver_local(st, proto, Ip::V6(from), Ip::V6(to), &data),
@@ -551,7 +579,7 @@ fn input_v4(st: &mut NetState, frame: &[u8]) {
     let me = Ip::V4(s.ip);
     let out = s.input(frame);
     for f in out.frames {
-        let _ = virtio_net::send(&f);
+        netdev::send(&f);
     }
     match out.event {
         Some(Event::EchoReply { from, id, seq, data }) => {
@@ -582,7 +610,7 @@ pub fn pump() {
         if st.stack.is_none() {
             break;
         }
-        let Some(frame) = virtio_net::recv() else { break };
+        let Some(frame) = netdev::recv() else { break };
         match parse_eth(&frame).map(|f| f.2) {
             Some(ip6_core::ETHERTYPE_IPV6) => input_v6(st, &frame),
             _ => input_v4(st, &frame),
@@ -598,7 +626,7 @@ pub fn pump() {
     }
     if let Some(s) = st.stack6.as_mut() {
         for f in s.poll(now_ms()) {
-            let _ = virtio_net::send(&f);
+            netdev::send(&f);
         }
     }
     run_waitq(st);
@@ -620,7 +648,7 @@ pub fn background_pump() {
 /// Transmit what the DHCP client produced and apply a lease change to net0.
 fn apply_dhcp(st: &mut NetState, out: dhcp_core::Output) {
     for f in out.frames {
-        let _ = virtio_net::send(&f);
+        netdev::send(&f);
     }
     match out.event {
         Some(dhcp_core::Event::Bound(l)) => {
@@ -655,7 +683,7 @@ fn ask(st: &NetState, dst: Ip) {
         Ip::V6(d) => st.stack6.as_ref().and_then(|s| s.probe(&d, now_ms())),
     };
     if let Some(f) = req {
-        let _ = virtio_net::send(&f);
+        netdev::send(&f);
     }
 }
 

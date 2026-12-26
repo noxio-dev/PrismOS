@@ -12,7 +12,7 @@ PrismOS is a UNIX-like operating system built from the ground up:
   preemptive priority scheduler, SMP, ring 3 processes (`fork`, `execve`,
   signals, pipes), a VFS with tmpfs and journaled ext4 (read/write, crash
   recovery, commits grouped for up to one second) and inotify.
-- **Network**: IPv4 and IPv6, TCP, UDP, DHCP and DNS over virtio-net, with
+- **Network**: IPv4 and IPv6, TCP, UDP, DHCP and DNS over virtio-net or Intel e1000, with
   `curl`, `git` and HTTPS.
 - **Desktop**: Xorg with evdev input and Mesa (software GLX), started at boot
   with XFCE on xfwm4 (or twm): panel, menu, settings and desktop icons, plus
@@ -53,7 +53,8 @@ itself.
 | – | XFCE desktop: GTK3, xfwm4, panel, menu, settings (`make xfce`) | done |
 | – | Desktop programs: desktop icons, terminal, file manager, code and text editors, task manager, picture viewer (`make xfce-apps`) | done |
 | – | XFCE, the rest: session manager, notifications, a trash that can be opened | todo |
-| – | Loadable kernel modules and drivers (network cards, GPU) | todo |
+| – | Loadable kernel modules, network drivers loaded for the card present: virtio-net, Intel e1000 ([docs/MODULES.md](docs/MODULES.md), `make moduletest`) | done |
+| – | More drivers as modules: Realtek network cards, GPU | todo |
 | – | Fast start: kernel boot in about 0.1 s, Xorg in about 0.3 s (QEMU/KVM) | done |
 
 The detailed checklist, with the notes behind every step, lives in

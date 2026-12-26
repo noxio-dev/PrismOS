@@ -74,11 +74,13 @@ config NET
 	  Enable the kernel networking stack (sockets, IPv4, TCP/UDP).
 
 config VIRTIO_NET
-	bool "Virtio network driver"
-	default y
+	bool "Virtio network driver built into the kernel"
+	default n
 	depends on NET
 	help
-	  Enable virtio-net PCI driver (used by QEMU).
+	  virtio-net (used by QEMU) is a module, loaded at boot when the card
+	  is there.  Say y to have it in the kernel itself, for instance to
+	  use the network from the rescue shell.
 
 endmenu
 

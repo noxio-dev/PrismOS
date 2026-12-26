@@ -15,6 +15,7 @@ include mk/arm64.mk
 include mk/boot.mk
 include mk/pkgs.mk
 include mk/ports.mk
+include mk/modules.mk
 include mk/image.mk
 include mk/run.mk
 include mk/tests.mk
@@ -36,6 +37,7 @@ help:
 	@echo "  make kernel-arm64            Build the ARM64 kernel for QEMU virt / Pi 5"
 	@echo "  make pi5-image               Build a Raspberry Pi 5 FAT boot image (PI5_BOOT_FILES=...)"
 	@echo "  make pi5-qemu                Build the Pi 5 image, then test on QEMU virt / Cortex-A76"
+	@echo "  make modules                 Build the kernel modules (sys/modules/)"
 	@echo "  make pkgs                    Build userland packages (pkg/)"
 	@echo "  make esp / root / iso        Build ESP, ext4 root, or bootable ISO"
 	@echo "  make dev                     Build developer image with embedded sysroot"

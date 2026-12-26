@@ -742,7 +742,7 @@ BUSYBOX_APPLETS := sh ash ls cat echo printf test [ mkdir rmdir rm cp mv ln \
                    expand expr factor fgconsole fgrep fold fsync getopt groups gunzip \
                    gzip halt hd hexdump hexedit hostid hush install ipcalc killall \
                    killall5 less link logname lzcat lzma lzop lzopcat makemime man md5sum \
-                   mesg mkpasswd mktemp modinfo more mountpoint nl nohup od \
+                   mesg mkpasswd mktemp more mountpoint nl nohup od \
                    openvt passwd paste patch pgrep pidof pipe_progress pkill printenv pstree \
                    pwdx realpath reformime remove-shell reset resize rev rpm rpm2cpio \
                    run-parts scriptreplay seq setuidgid sha1sum sha256sum sha3sum \
