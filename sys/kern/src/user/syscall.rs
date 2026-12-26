@@ -583,6 +583,9 @@ fn dispatch_call(frame: &mut TrapFrame) {
         164 => crate::user::ptimer::sys_timer_getoverrun(a0),
         165 => sysc::sys_msync(a0, a1, a2),
         166 => sysc::sys_mremap(a0, a1, a2, frame.arg(3), frame.arg(4)),
+        167 => fd::inotify::sys_inotify_init1(a0),
+        168 => fd::inotify::sys_inotify_add_watch(a0, a1, a2),
+        169 => fd::inotify::sys_inotify_rm_watch(a0, a1),
         _ => -ENOSYS,
     };
     frame.set_ret(ret as u64);

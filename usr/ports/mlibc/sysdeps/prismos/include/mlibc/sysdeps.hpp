@@ -260,6 +260,9 @@ struct PrismOSSysdepTags :
         TimerfdSettime,
         TimerfdGettime,
         SignalfdCreate,
+        InotifyCreate,
+        InotifyAddWatch,
+        InotifyRmWatch,
 
         /* the *at() family (kernel syscalls 130..140, user/fd/at.rs): a
          * relative path starts at a directory descriptor.  Stat's fd_path
@@ -285,7 +288,7 @@ struct PrismOSSysdepTags :
 
         /* the calls mlibc 7.0.0 left to the port (kernel syscalls 147..166,
          * and what is built over older ones): generic/extra.cpp, libc only.
-         * Still absent, so ENOSYS: inotify, message queues, extended
+         * Still absent, so ENOSYS: message queues, extended
          * attributes, splice. */
         Pread,
         Pwrite,

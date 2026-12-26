@@ -411,6 +411,21 @@ $B/xfce.stamp: $B/xfwm4.stamp $(XFCE_PORT_FILES)
 	sh usr/ports/xfce/build.sh
 	@touch $@
 
+# ---- The programs of the desktop ----------------------------------------------
+# usr/ports/xfce-apps cross-builds a terminal (VTE), the file manager, the
+# desktop icons, two editors, a task manager and a picture viewer on top of
+# XFCE.  Optional too: in the image once it is built.
+#
+#   make xfce-apps    every stage
+
+XFCE_APPS_PORT_FILES := $(shell find usr/ports/xfce-apps -type f ! -name '*.md' | sort)
+
+xfce-apps: $B/xfce-apps.stamp
+$B/xfce-apps.stamp: $B/xfce.stamp $(XFCE_APPS_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xfce-apps/build.sh
+	@touch $@
+
 # ---- Xorg, step 2: libxcvt, libxkbfile ---------------------------------------
 # usr/ports/xkbcvtfile cross-builds libxcvt (meson) and libxkbfile
 # (autotools, --host=x86_64-prismos) against xorgproto and the mlibc

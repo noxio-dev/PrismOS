@@ -197,6 +197,9 @@ enum {
         PRISM_SYS_TIMER_GETOVERRUN = 164, /* timer_getoverrun(id) */
         PRISM_SYS_MSYNC = 165,       /* msync(addr, len, flags) */
         PRISM_SYS_MREMAP = 166,      /* mremap(old, old_len, new_len, flags, new_addr) */
+        PRISM_SYS_INOTIFY_INIT1 = 167, /* inotify_init1(flags) */
+        PRISM_SYS_INOTIFY_ADD_WATCH = 168, /* inotify_add_watch(fd, path, mask) */
+        PRISM_SYS_INOTIFY_RM_WATCH = 169, /* inotify_rm_watch(fd, wd) */
 };
 
 /* arch_prctl() codes -- the Linux x86-64 values the kernel expects. */

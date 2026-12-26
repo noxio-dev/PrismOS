@@ -146,11 +146,12 @@ Beyond (nice to have)
 - [ ] other file systems: FAT32 R/W in the kernel
 - [ ] graphics: framebuffer userspace API, a minimal window system
 - [x] desktop, first step: Xorg (`docs/XORG.md`) on DRM/KMS with evdev input, Mesa software GLX, `startx` / `xinit`, started at multi-user boot with twm, xterm and xclock; also xcalc, xeyes, feh, glxgears; keyboard layouts through `setxkbmap` and `xmodmap`, dead keys, copy and paste (`xterm`, `xclip`)
-- [ ] desktop, next: XFCE (the window manager, the panel, the menu and the settings work: `make xfwm4`, `make xfce`; the desktop, the session manager and Thunar are not ported), then a real GPU driver
+- [ ] desktop, next: XFCE (the window manager, the panel, the menu and the settings work: `make xfwm4`, `make xfce`; the terminal, Thunar, the desktop icons, Geany, Mousepad, Ristretto and the task manager: `make xfce-apps`; the session manager is not ported), then a real GPU driver
 - [x] start-up time: kernel boot from 8.2 s to about 0.1 s (`bootprof` on the kernel command line prints where the time goes), Xorg from 4.4 s to about 0.3 s, both under QEMU/KVM
 - [x] desktop stalls: contended futexes block instead of spinning, interactive programs get the CPU first, `mmap` finds a free range without probing every page (`stall` on the kernel command line prints who holds or waits for the CPU, in `/proc/stalls`)
 - [x] libc gaps closed: `SIGWINCH` on resize, positional I/O, `flock`, named pipes, `sigsuspend`, POSIX timers, priorities, `chroot`, `mremap`, the interface list (list in `usr/ports/mlibc/README.md`)
-- [ ] known gaps: futex timed waits stop at 10 s; no inotify, message queues, extended attributes, `iconv` or `gettext` in the libc
+- [x] inotify (syscalls 167-169, `make inotifytest`): the VFS announces every change, GLib, Thunar and the panel see new files at once
+- [ ] known gaps: futex timed waits stop at 10 s; no message queues, extended attributes, `iconv` or `gettext` in the libc
 - [ ] loadable kernel modules, so that drivers need not all be built into the kernel (AHCI, NVMe and ext4 stay built in: the disk must be readable before a module can be loaded):
   - [ ] driver hooks: a `NetDev` interface between `net/mod.rs` and the network cards (virtio-net is called directly today), a PCI "device id -> driver" table, dynamic registration of disks in `hw/disk.rs`
   - [ ] module loader: relocatable ELF objects (`.kmod`, Rust or C) in `/lib/modules/<version>/`, mapped within 2 GiB of the kernel, code never writable and data never executable; a small versioned C interface (log, memory, DMA, PCI, interrupts, registration), no Rust `trait` across the boundary; root only

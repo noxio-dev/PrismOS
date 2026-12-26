@@ -7,12 +7,19 @@ exec > "${HOME:-/root}/.xsession-errors" 2>&1
 export XDG_CURRENT_DESKTOP=XFCE XDG_MENU_PREFIX=xfce- XDG_CONFIG_DIRS=/etc/xdg
 export XDG_DATA_DIRS=/usr/share
 export XFCE_SESSION_PID=$$	# for xfce4-session-logout
+cd "${HOME:-/root}"
 trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM
 # xfwm4 draws the pictures feh sets, not the colours of xsetroot
-feh --no-fehbg --bg-fill /usr/share/backgrounds/xfce/xfce-x.png || xsetroot -solid '#25405c'
+[ -x /usr/bin/xfdesktop ] || feh --no-fehbg --bg-fill /usr/share/backgrounds/xfce/xfce-x.png || xsetroot -solid '#25405c'
 xfsettingsd --daemon
 (xfwm4 || exec twm) &
 wm=$!
 xfce4-panel &
-xterm -geometry 100x35+80+80 &
+# from ports/xfce-apps: the desktop and its icons, the better terminal
+[ -x /usr/bin/xfdesktop ] && xfdesktop &
+if [ -x /usr/bin/xfce4-terminal ]; then
+	xfce4-terminal --geometry 100x32+160+80 &
+else
+	xterm -geometry 100x35+80+80 &
+fi
 wait $wm

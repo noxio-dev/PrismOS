@@ -17,8 +17,8 @@ Linux-like, x86-64 `syscall` instruction:
 | `rcx`, `r11` | clobbered by the CPU |
 
 * Success returns a value `>= 0`; failure returns `-errno` (Linux numbering).
-* An unknown number returns `-ENOSYS`. Numbers 0..166 are assigned (the tables below
-  list them); 167 and up are not.
+* An unknown number returns `-ENOSYS`. Numbers 0..169 are assigned (the tables below
+  list them); 170 and up are not.
 * A pending signal is delivered between the return value and `sysretq`.
 * `exit` never returns. `execve` returns only on failure, and the caller is
   then untouched.
@@ -170,6 +170,9 @@ Implemented in `user/fd/epoll.rs` over the host-tested interest list
 | 164 | `timer_getoverrun(id)` | |
 | 165 | `msync(addr, len, flags)` | checks the range; shared writable mappings are tmpfs frames, already the file |
 | 166 | `mremap(old, old_len, new_len, flags, new_addr)` | shrinks anything; grows or moves private anonymous memory only |
+| 167 | `inotify_init1(flags)` | an inotify instance (`user/fd/inotify.rs`); `IN_NONBLOCK`, `IN_CLOEXEC` |
+| 168 | `inotify_add_watch(fd, path, mask)` | watches an inode the caller may read; `IN_ONLYDIR`, `IN_DONT_FOLLOW`, `IN_MASK_ADD`, `IN_MASK_CREATE`, `IN_ONESHOT` |
+| 169 | `inotify_rm_watch(fd, wd)` | drops the watch; the last event is `IN_IGNORED` |
 
 `TIOCSWINSZ` sends `SIGWINCH` to the terminal's foreground group when the size changes.
 
@@ -200,6 +203,19 @@ Differences from Linux:
   `sigreturn` restores the caller's own (`SignalState::saved_mask`); the
   mlibc sysdep still has to be wired to syscall 125;
   `EPOLLEXCLUSIVE` / `EPOLLWAKEUP` are accepted and have no effect.
+
+### inotify (167-169)
+
+`inotify_init1(flags)` (167) takes `IN_NONBLOCK` and `IN_CLOEXEC`,
+`inotify_add_watch(fd, path, mask)` (168) returns the watch descriptor,
+`inotify_rm_watch(fd, wd)` (169) drops it.  `read` hands out whole
+`struct inotify_event` records, `FIONREAD` their size; `poll` and `epoll` work.
+The rules are in `user/inotify_core.rs` (`make inotifytest`).
+
+The VFS announces what goes through it.  Not seen: stores through a shared
+mapping, `/proc`, `/sys`.  An unlinked file no longer reports to its directory
+(always as with `IN_EXCL_UNLINK`).  16384 events wait at most, then
+`IN_Q_OVERFLOW`.
 
 ### eventfd (124)
 

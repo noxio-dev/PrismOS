@@ -114,6 +114,13 @@ rlimittest:
 	rustc --edition 2021 --test tests/rlimit_host.rs -o $(B)/rlimit_host
 	$(B)/rlimit_host --test-threads=1
 
+# Host-side tests of inotify behind the real VFS and tmpfs (no QEMU needed).
+.PHONY: inotifytest
+inotifytest:
+	mkdir -p $(B)
+	rustc --edition 2021 --test tests/inotify_host.rs -o $(B)/inotify_host
+	$(B)/inotify_host --test-threads=1
+
 # Host-side tests of the eventfd counter (no QEMU needed): read / write /
 # semaphore mode / readiness / overflow.
 .PHONY: eventfdtest

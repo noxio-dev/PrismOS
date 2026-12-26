@@ -226,7 +226,8 @@ Kernel checks before M4 (a grep of `sys/kern/src` for each, not a boot):
 - [x] GTK3 (`make gtk3`), X11 only, with the DejaVu fonts; optional too.  Try `gtk3-widget-factory`.  Test: `gtktest`
 - [x] XFCE, first part: xfconf and its libraries, xfwm4 in place of twm (`make xfwm4`)
 - [x] XFCE, second part: the panel, the menu, the settings and an icon theme (`make xfce`)
-- [ ] XFCE, the rest: `xfdesktop`, `xfce4-session`, then inotify for Thunar, and a terminal
+- [x] XFCE, third part: xfce4-terminal (VTE), Thunar, `xfdesktop`, Mousepad, Geany, Ristretto, the task manager (`make xfce-apps`)
+- [ ] XFCE, the rest: `xfce4-session`, notifications, a trash that can be opened (GVfs)
 - [ ] faster client start: `mmap` copies the whole file for every process, a page cache would load only the
       pages used and share them (Mesa's `libgallium` alone is 16.5 MB)
 - [ ] a real GPU driver (virtio-gpu) to move off the firmware framebuffer, then DRI3 + `memfd` / PRIME

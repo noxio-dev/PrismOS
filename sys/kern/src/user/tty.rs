@@ -126,6 +126,10 @@ struct Tty {
     pty_locked: bool,
     pty_master_open: u32,
     pty_slave_open: u32,
+    /// The slave was open once: only then does its absence mean a hangup.
+    pty_slave_seen: bool,
+    /// TIOCPKT: what the master reads starts with a control byte.
+    pty_packet: bool,
 }
 
 impl Tty {
@@ -158,6 +162,8 @@ impl Tty {
             pty_locked: false,
             pty_master_open: 0,
             pty_slave_open: 0,
+            pty_slave_seen: false,
+            pty_packet: false,
         }
     }
 }
@@ -801,6 +807,7 @@ pub fn pty_open_slave(n: usize) -> bool {
         let t = tty_of(Term::Pty(n));
         if t.pty_active && !t.pty_locked && t.pty_master_open > 0 {
             t.pty_slave_open += 1;
+            t.pty_slave_seen = true;
             true
         } else {
             false
@@ -828,6 +835,26 @@ pub fn pty_set_lock(n: usize, locked: bool) {
     unsafe { crate::arch::irq::restore(flags) };
 }
 
+/// TIOCPKT / TIOCGPKT on the master: set packet mode if asked to, and say
+/// what it is now.
+pub fn pty_packet(n: usize, set: Option<bool>) -> bool {
+    if n >= MAX_PTYS {
+        return false;
+    }
+    let flags = crate::arch::irq::save_disable();
+    // SAFETY: slot state under masked interrupts.
+    let r = unsafe {
+        let t = tty_of(Term::Pty(n));
+        if let Some(on) = set {
+            t.pty_packet = on;
+        }
+        t.pty_packet
+    };
+    // SAFETY: as save_disable.
+    unsafe { crate::arch::irq::restore(flags) };
+    r
+}
+
 /// Whether the master end of slot `n` is still open.
 pub fn pty_master_alive(n: usize) -> bool {
     if n >= MAX_PTYS {
@@ -844,7 +871,8 @@ pub fn pty_master_alive(n: usize) -> bool {
     r
 }
 
-/// Whether any slave description is open on slot `n`.
+/// Whether slot `n` still has a slave side: false once its last description
+/// is closed, not before the first is opened.
 pub fn pty_slave_alive(n: usize) -> bool {
     if n >= MAX_PTYS {
         return false;
@@ -853,7 +881,7 @@ pub fn pty_slave_alive(n: usize) -> bool {
     // SAFETY: slot state under masked interrupts.
     let r = unsafe {
         let t = tty_of(Term::Pty(n));
-        t.pty_active && t.pty_slave_open > 0
+        t.pty_active && (t.pty_slave_open > 0 || !t.pty_slave_seen)
     };
     // SAFETY: as save_disable.
     unsafe { crate::arch::irq::restore(flags) };
@@ -887,6 +915,10 @@ pub fn pty_master_take(n: usize, out: &mut [u8]) -> Option<usize> {
             None
         } else {
             let mut k = 0;
+            if t.pty_packet && !out.is_empty() {
+                out[0] = 0; // TIOCPKT_DATA; no flow control here to report
+                k = 1;
+            }
             while k < out.len() {
                 match t.out.pop_front() {
                     Some(b) => out[k] = b,

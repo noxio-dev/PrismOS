@@ -294,6 +294,10 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		if [ -f $B/xfce.stamp ]; then \
 			cp -a $B/xfce-out/root/. $B/root/ || exit 1; \
 		fi; \
+		: "from make xfce-apps, when built: terminal, file manager, desktop icons, editors, task manager"; \
+		if [ -f $B/xfce-apps.stamp ]; then \
+			cp -a $B/xfce-apps-out/root/. $B/root/ || exit 1; \
+		fi; \
 		for f in $B/openssl-out/sysroot/usr/lib/*.so*; do \
 			[ -e "$$f" ] && cp -a "$$f" $B/root/usr/lib/; \
 		done; \
@@ -368,7 +372,7 @@ $B/root.stamp: $(if $(filter 1,$(WITH_OPENSSH)),$B/openssh.stamp)
 $B/root.stamp: $(if $(filter 1,$(WITH_CURL)),$B/curl.stamp)
 $B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xf86-input-evdev.stamp)
 # GLib and GTK3's dependencies are optional: in the image once they are built
-$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$(wildcard $B/glib.stamp $B/gtk-deps.stamp $B/gtk3.stamp $B/xfwm4.stamp $B/xfce.stamp))
+$B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$(wildcard $B/glib.stamp $B/gtk-deps.stamp $B/gtk3.stamp $B/xfwm4.stamp $B/xfce.stamp $B/xfce-apps.stamp))
 # ... and only an explicit WITH_OPENSSH=... on the command line re-runs the
 # root when the value changes: a plain `make run` keeps the root it booted
 # last time instead of silently dropping (or adding) ssh.

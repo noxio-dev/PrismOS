@@ -93,7 +93,7 @@ replaces mlibc 7.0.0's aborting stubs (`__freadptr`, `recvmmsg`, `sendmmsg`,
 arguments are exactly Linux's.  Limits: `timer_create` refuses `SIGEV_THREAD`
 (`ENOTSUP`), real-time scheduling policies answer `EPERM`, one `pread` /
 `pwrite` moves at most 256 KiB (a short count, like `read`).  Still `ENOSYS`:
-inotify, message queues, extended attributes, `splice`, thread names.
+message queues, extended attributes, `splice`, thread names.
 
 ## Applying it
 
