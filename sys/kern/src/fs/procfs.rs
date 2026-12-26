@@ -18,6 +18,7 @@
 //   /proc/cpuinfo   the CPU the boot probe found
 //   /proc/cmdline   the command line the loader handed the kernel
 //   /proc/modules   the loaded kernel modules (`lsmod`)
+//   /proc/interrupts  the messages of PCI devices (hw/msi.rs)
 //   /proc/kmsg      the kernel log, all of it at each read (`dmesg`)
 //   /proc/mounts    the mount table (what `df` and `mount` read)
 //   /proc/self      -> <pid of the caller> (a symlink)
@@ -63,6 +64,7 @@ const NEIGH: u64 = 16;
 const STALLS: u64 = 17;
 const MODULES: u64 = 18;
 const KMSG: u64 = 19;
+const INTERRUPTS: u64 = 20;
 
 /// First inode of a pid's block: `pid_base(pid) + n`, n = 0 the directory,
 /// 1 cmdline, 2 stat, 3 status, 4 exe, 5 cwd, 6 the fd directory,
@@ -313,6 +315,7 @@ fn content(ino: u64) -> Option<String> {
         PCI => pci_str(),
         MODULES => crate::kmod::proc_modules(),
         KMSG => crate::lib::klog::text(),
+        INTERRUPTS => crate::hw::msi::report(),
         ROUTE => crate::net::route_str(),
         RESOLV => crate::net::resolv_conf_str(),
         IF_INET6 => crate::net::if_inet6_str(),
@@ -506,7 +509,7 @@ impl FileSystem for ProcFs {
     fn stat(&mut self, ino: u64) -> FsResult<Stat> {
         match ino {
             ROOT => Ok(stat_of(ROOT, FileType::Dir)),
-            VERSION | UPTIME | MEMINFO | CPUINFO | CMDLINE | MOUNTS | PCI | MODULES | KMSG | ROUTE | RESOLV
+            VERSION | UPTIME | MEMINFO | CPUINFO | CMDLINE | MOUNTS | PCI | MODULES | KMSG | INTERRUPTS | ROUTE | RESOLV
             | STAT | LOADAVG | STALLS | IF_INET6 | IPV6_ROUTE | NEIGH => Ok(stat_of(ino, FileType::Regular)),
             SELF => Ok(stat_of(SELF, FileType::Symlink)),
             _ => {
@@ -537,6 +540,7 @@ impl FileSystem for ProcFs {
                 "pci" => Ok(PCI),
                 "modules" => Ok(MODULES),
                 "kmsg" => Ok(KMSG),
+                "interrupts" => Ok(INTERRUPTS),
                 "route" => Ok(ROUTE),
                 "resolv.conf" => Ok(RESOLV),
                 "if_inet6" => Ok(IF_INET6),
@@ -599,6 +603,7 @@ impl FileSystem for ProcFs {
                 ("pci", PCI, FileType::Regular),
                 ("modules", MODULES, FileType::Regular),
                 ("kmsg", KMSG, FileType::Regular),
+                ("interrupts", INTERRUPTS, FileType::Regular),
                 ("route", ROUTE, FileType::Regular),
                 ("resolv.conf", RESOLV, FileType::Regular),
                 ("if_inet6", IF_INET6, FileType::Regular),

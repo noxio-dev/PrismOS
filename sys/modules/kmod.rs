@@ -46,6 +46,7 @@ pub const BAR_IO: u32 = 1;
 pub const PCI_IO: u16 = 1;
 pub const PCI_MEM: u16 = 2;
 pub const PCI_MASTER: u16 = 4;
+pub const MSIX: u32 = 2;
 
 #[repr(C)]
 pub struct PciDriver {
@@ -83,6 +84,15 @@ extern "C" {
     pub fn km_pci_unregister(drv: *const PciDriver);
     pub fn km_net_register(nd: *const NetDev) -> c_int;
     pub fn km_net_unregister(nd: *const NetDev);
+    pub fn km_net_rx(nd: *const NetDev);
+    pub fn km_irq_request(
+        dev: *const PciDev,
+        kind: u32,
+        index: u32,
+        handler: extern "C" fn(data: *mut c_void),
+        data: *mut c_void,
+    ) -> c_int;
+    pub fn km_irq_free(dev: *const PciDev, index: u32);
     pub fn km_now_us() -> u64;
     pub fn km_udelay(us: u32);
     pub fn km_msleep(ms: u32);

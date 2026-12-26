@@ -57,6 +57,8 @@ pub struct IsrFrame {
     pub ss: u64,
 }
 
+const MSI_FIRST: usize = crate::hw::msi::FIRST as usize;
+
 // ------------------------------------------------------------ IRQ registry
 
 pub type IrqHandler = fn(&mut IsrFrame);
@@ -142,6 +144,23 @@ stub!(stub_ahci, 0x31);
 // SMP (phase 1.5): per-AP LAPIC timer and inter-processor interrupts.
 stub!(stub_ap_timer, 0x32);
 stub!(stub_ap_ipi, 0x33);
+
+/// Message-signalled interrupts (hw/msi.rs): one stub per vector.
+#[unsafe(naked)]
+unsafe extern "C" fn stub_msi<const VEC: u64>() {
+    naked_asm!("push 0", "push {}", "jmp {}", const VEC, sym isr_common);
+}
+
+macro_rules! msi_stubs {
+    ($($v:literal)*) => { [$(stub_msi::<$v>),*] };
+}
+
+pub(super) static MSI_STUBS: [unsafe extern "C" fn(); crate::hw::msi::VECTORS] = msi_stubs!(
+    0x40 0x41 0x42 0x43 0x44 0x45 0x46 0x47
+    0x48 0x49 0x4A 0x4B 0x4C 0x4D 0x4E 0x4F
+    0x50 0x51 0x52 0x53 0x54 0x55 0x56 0x57
+    0x58 0x59 0x5A 0x5B 0x5C 0x5D 0x5E 0x5F
+);
 
 // IRQ lines 0..15 after the 8259 remap.
 stub!(stub_irq0, 0x20);
@@ -276,6 +295,12 @@ extern "C" fn isr_handler(frame: &mut IsrFrame) {
         0x33 => {
             crate::arch::smp::on_ipi();
             crate::arch::apic::lapic_eoi();
+        }
+        _ if (MSI_FIRST..MSI_FIRST + crate::hw::msi::VECTORS).contains(&(v as usize)) => {
+            crate::hw::msi::dispatch(v as usize - MSI_FIRST);
+            crate::arch::apic::lapic_eoi();
+            // May switch to a process the interrupt woke: nothing after it.
+            crate::net::after_interrupt(frame.cs & 3 == 3);
         }
         0xFF => {} // spurious: no EOI by definition
         _ => {

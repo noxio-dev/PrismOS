@@ -466,49 +466,6 @@ fn ata_string(b: &[u8], first_word: usize, out: &mut [u8]) {
     }
 }
 
-/// Walk the PCI capability list and set up a single-message MSI at
-/// vector 0x31 (edge, fixed, physical destination = this CPU's LAPIC).
-fn setup_msi(dev: &pci::PciDev) -> bool {
-    // ARM64 QEMU virt has no MSI receiver configured yet. AHCI completion
-    // paths already poll PxCI/PxSACT, so keep interrupts disabled and use
-    // that bounded path until GICv2m/ITS routing is available.
-    #[cfg(target_arch = "aarch64")]
-    {
-        let _ = dev;
-        return false;
-    }
-    let mut cap = pci::cfg_read8(dev.bus, dev.dev, dev.func, 0x34) as u32 & !0x3;
-    if cap == 0 {
-        return false;
-    }
-    for _ in 0..48 {
-        let id = pci::cfg_read8(dev.bus, dev.dev, dev.func, cap as u8);
-        if id == 0x05 {
-            // MSI capability: control @2, address @4, (upper @8 if 64-bit),
-            // data @8 or @0xC.
-            let ctrl = pci::cfg_read16(dev.bus, dev.dev, dev.func, (cap + 2) as u8);
-            let is64 = ctrl & (1 << 7) != 0;
-            // vector 0x31, edge, fixed delivery, to the boot CPU
-            let (addr, data) = crate::arch::irq::msi_message(0x31);
-            pci::cfg_write32(dev.bus, dev.dev, dev.func, cap as u8, addr);
-            if is64 {
-                pci::cfg_write32(dev.bus, dev.dev, dev.func, (cap + 8) as u8, 0);
-            }
-            let data_off = if is64 { cap + 12 } else { cap + 8 };
-            pci::cfg_write16(dev.bus, dev.dev, dev.func, data_off as u8, data as u16);
-            // Enable, 1 message (MMEN=0 means one).
-            pci::cfg_write16(dev.bus, dev.dev, dev.func, (cap + 2) as u8, ctrl | 1);
-            return true;
-        }
-        let next = pci::cfg_read8(dev.bus, dev.dev, dev.func, (cap + 1) as u8) & 0xFC;
-        if next == 0 {
-            break;
-        }
-        cap = next as u32;
-    }
-    false
-}
-
 fn free_disk_pages(d: &Disk, bounce_used: usize) {
     // The port page heads one contiguous run of (1 + tables) pages; free
     // exactly what alloc_port_pages() took.
@@ -655,7 +612,7 @@ pub fn init() -> usize {
     wr(hba + HBA_IS, 0xFFFF_FFFF);
     s.ready = true;
 
-    let msi = setup_msi(dev);
+    let msi = crate::hw::msi::enable_msi(dev, 0x31);
     if msi {
         // Global interrupt enable; per-port masks were set in setup_disk.
         wr(hba + HBA_GHC, rd(hba + HBA_GHC) | GHC_IE);

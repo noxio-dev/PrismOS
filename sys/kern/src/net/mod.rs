@@ -7,13 +7,17 @@
 // (`hw/netdev.rs`, whatever its driver) and to the socket layer (`user/fd/inet.rs`).
 //
 // One lock (`NET`) guards all state: the interface, the TCP table, the UDP
-// and ICMP socket tables and the loopback queue.  There is no network thread
-// and no interrupt: `pump()` pulls frames from the NIC, runs the timers and
+// and ICMP socket tables and the loopback queue.  There is no network
+// thread: `pump()` pulls frames from the NIC, runs the timers and
 // pushes pending segments out, and every blocking socket operation calls it
 // in its wait loop (so does poll / select readiness); the scheduler's idle
 // loop calls it too (`background_pump`), so that leases, router advertisements and
 // neighbours are answered while nobody uses the network.  Nothing here ever
 // sleeps; waiting is the caller's business (it parks, `pump`s and re-checks).
+//
+// A card with an interrupt calls `kick()` from it, and so does a packet to
+// ourselves: the processes parked on a socket run at once.  Without one they
+// look again every 10 ms.
 //
 // A packet whose next hop is not resolved yet waits in `waitq` for the ARP or
 // neighbour answer, up to WAIT_MS, then its sender is told "unreachable".
@@ -39,6 +43,7 @@ use crate::hw::netdev;
 use crate::lib::spin::SpinLock;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use dhcp_core::Dhcp;
 use ip6_core::{Event6, Ip6, Stack6, PROTO_ICMP6};
 use net_core::*;
@@ -417,6 +422,7 @@ fn frame_ip(st: &mut NetState, proto: u8, src: Ip, dst: Ip, payload: &[u8]) -> R
 fn xmit_ip(st: &mut NetState, proto: u8, src: Ip, dst: Ip, payload: Vec<u8>) {
     if is_local(st, dst) {
         st.loopq.push_back((proto, src, dst, payload));
+        kick();
         return;
     }
     match frame_ip(st, proto, src, dst, &payload) {
@@ -602,6 +608,13 @@ fn input_v4(st: &mut NetState, frame: &[u8]) {
 /// Pull everything the NIC has, run the loopback queue and the timers.
 /// Bounded work per call; call it from every wait loop.
 pub fn pump() {
+    pump_some();
+}
+
+/// `pump`, answering whether anything came in.
+fn pump_some() -> bool {
+    WORK.store(false, Ordering::Relaxed);
+    let mut any = false;
     let mut g = NET.lock();
     let st = &mut *g;
     st.tcp.rng = Some(random_u32);
@@ -611,6 +624,7 @@ pub fn pump() {
             break;
         }
         let Some(frame) = netdev::recv() else { break };
+        any = true;
         match parse_eth(&frame).map(|f| f.2) {
             Some(ip6_core::ETHERTYPE_IPV6) => input_v6(st, &frame),
             _ => input_v4(st, &frame),
@@ -618,6 +632,7 @@ pub fn pump() {
     }
     for _ in 0..256 {
         let Some((proto, src, dst, payload)) = st.loopq.pop_front() else { break };
+        any = true;
         deliver_local(st, proto, src, dst, &payload);
     }
     if let Some(d) = st.dhcp.as_mut() {
@@ -631,18 +646,70 @@ pub fn pump() {
     }
     run_waitq(st);
     flush_tcp(st);
+    drop(g);
+    if any {
+        wake_waiters(); // what came may be for somebody else
+    }
+    any
+}
+
+// ------------------------------------------------------------------ waking up
+
+/// Something waits for `pump`: a frame announced by an interrupt, or a packet
+/// to ourselves.
+static WORK: AtomicBool = AtomicBool::new(false);
+
+/// Processes parked on a socket, to be woken by `kick`.  A process that dies
+/// parked is dropped at the next one.
+static WAITERS: SpinLock<Vec<u64>> = SpinLock::new(Vec::new());
+
+/// There is work: wake whoever waits for the network.  From an interrupt too.
+pub fn kick() {
+    WORK.store(true, Ordering::Release);
+    wake_waiters();
+}
+
+fn wake_waiters() {
+    let _g = crate::arch::irq::IrqGuard::new();
+    let mut w = WAITERS.lock();
+    w.retain(|p| crate::user::process::has_live(*p));
+    for p in w.iter() {
+        crate::user::process::wake_parked(*p);
+    }
+}
+
+/// The process is about to sleep until something happens on a socket.
+pub fn wait_begin(pid: u64) {
+    let _g = crate::arch::irq::IrqGuard::new();
+    WAITERS.lock().push(pid);
+}
+
+pub fn wait_end(pid: u64) {
+    let _g = crate::arch::irq::IrqGuard::new();
+    WAITERS.lock().retain(|p| *p != pid);
+}
+
+/// End of a device's interrupt, which may have called `kick`.  `from_user`: it
+/// interrupted ring 3, so no kernel lock is held.
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+pub fn after_interrupt(from_user: bool) {
+    if from_user && WORK.load(Ordering::Acquire) {
+        pump();
+    }
+    crate::user::process::on_wake(from_user);
 }
 
 /// `pump` from the scheduler -- its idle loop, and the tick when it interrupts
-/// user code -- at most every 50 ms.
-pub fn background_pump() {
-    use core::sync::atomic::{AtomicU64, Ordering};
+/// user code -- when there is work, and every 50 ms for the timers and the cards
+/// without an interrupt.  True when it did something: a sleeper may be ready.
+pub fn background_pump() -> bool {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let now = now_ms();
-    if now.saturating_sub(LAST.load(Ordering::Relaxed)) >= 50 {
+    if WORK.load(Ordering::Acquire) || now.saturating_sub(LAST.load(Ordering::Relaxed)) >= 50 {
         LAST.store(now, Ordering::Relaxed);
-        pump();
+        return pump_some() || WORK.load(Ordering::Acquire);
     }
+    false
 }
 
 /// Transmit what the DHCP client produced and apply a lease change to net0.

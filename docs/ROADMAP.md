@@ -175,7 +175,10 @@ Beyond (nice to have)
   - [x] network modules: virtio-net (Rust) and Intel `e1000` (C), tested in QEMU by `make moduletest`
   - [x] found on the way: the kernel could write to its own read-only pages when booted from a BIOS (`CR0.WP` was never set)
   - [ ] more than one network interface; a loader for arm64
-  - [ ] interrupts for modules: dynamic MSI / MSI-X vectors (16 fixed IRQ lines today, one hard-coded MSI vector for AHCI), then Realtek `RTL8111/8168` (needs a test on real hardware)
+  - [x] interrupts for modules: MSI / MSI-X, 32 vectors (`hw/msi.rs`, `/proc/interrupts`), used by virtio-net and the 82574L (`e1000e`). A packet, or one to `127.0.0.1`, wakes the processes waiting on a socket instead of leaving them asleep for up to 10 ms
+  - [x] found on the way: the AHCI driver wrote its MSI address at the wrong offset, so completions never raised an interrupt; ext4 could ask the kernel heap for several MiB at once and panic
+  - [ ] interrupt pins (INTx) for devices without MSI: needs the ACPI `_PRT`, so an AML interpreter
+  - [ ] Realtek `RTL8111/8168` (needs a test on real hardware)
   - [ ] display driver interface (modes, video memory, command submission) with `virtio-gpu` as its first driver
   - [ ] much later: Wi-Fi (firmware, WPA) and real GPUs (Intel; NVIDIA needs its signed firmware, memory and command management, and Mesa on top). The kernel is GPL-3.0-or-later: GPL-2.0-only Linux code cannot be copied in, BSD and MIT code can
 - [ ] AArch64 port of the kernel and loader (started: `docs/ARM64.md`)

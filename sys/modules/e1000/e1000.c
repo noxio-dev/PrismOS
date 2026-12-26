@@ -5,8 +5,8 @@
  * `e1000` and `e1000e`), after Intel's "PCI/PCI-X Family of Gigabit Ethernet
  * Controllers Software Developer's Manual".
  *
- * Polled, like the rest of the network for now: every interrupt is masked.
- * One receive and one transmit ring of legacy descriptors, each entry with a
+ * A frame received raises an MSI on the 82574L.  The older cards have no MSI
+ * and are polled, with every interrupt masked.  One receive and one transmit ring of legacy descriptors, each entry with a
  * 2 KiB buffer of its own; no offload.
  */
 #include <prismos/module.h>
@@ -28,6 +28,8 @@ enum {
 	R_CTRL = 0x0000,
 	R_STATUS = 0x0008,
 	R_ICR = 0x00C0,
+	R_ITR = 0x00C4,
+	R_IMS = 0x00D0,
 	R_IMC = 0x00D8,
 	R_RCTL = 0x0100,
 	R_TCTL = 0x0400,
@@ -61,6 +63,11 @@ enum {
 #define TCTL_EN (1u << 1)
 #define TCTL_PSP (1u << 3)
 #define RAH_AV (1u << 31)
+
+/* Causes: the ring runs low, it overran, a frame was received. */
+#define INT_RX ((1u << 4) | (1u << 6) | (1u << 7))
+/* At most 20000 interrupts a second, in units of 256 ns. */
+#define ITR_GAP 195
 
 #define DONE 1 /* status, both rings */
 #define RX_EOP 2
@@ -171,6 +178,14 @@ static long e1000_recv(void *data, void *buf, size_t size)
 	return len;
 }
 
+static void e1000_interrupt(void *data)
+{
+	struct nic *n = data;
+
+	if (rd(n, R_ICR) & INT_RX) /* reading it acknowledges them */
+		km_net_rx(&n->net);
+}
+
 static void release(struct nic *n)
 {
 	km_dma_free((void *)n->rx, RX_COUNT * sizeof(struct rx_desc));
@@ -255,15 +270,21 @@ static int e1000_probe(const struct km_pci_dev *dev, void **data)
 	rc = n->regs ? start(n) : -KM_ENOMEM;
 	if (rc == 0) {
 		const uint8_t *m = n->net.mac;
-		km_printf("e1000: %02x:%02x.%u [%04x:%04x] mac %02x:%02x:%02x:%02x:%02x:%02x, link %s",
+		int msi = km_irq_request(dev, KM_MSI, 0, e1000_interrupt, n) == 0;
+		if (msi) {
+			wr(n, R_ITR, ITR_GAP);
+			wr(n, R_IMS, INT_RX);
+		}
+		km_printf("e1000: %02x:%02x.%u [%04x:%04x] mac %02x:%02x:%02x:%02x:%02x:%02x, link %s, %s",
 			  dev->bus, dev->slot, dev->func, dev->vendor, dev->device,
 			  m[0], m[1], m[2], m[3], m[4], m[5],
-			  rd(n, R_STATUS) & STATUS_LU ? "up" : "down");
+			  rd(n, R_STATUS) & STATUS_LU ? "up" : "down", msi ? "MSI" : "polled");
 		rc = km_net_register(&n->net);
 	}
 	if (rc) {
 		if (n->regs)
 			reset(n);
+		km_irq_free(dev, 0);
 		release(n);
 		return rc;
 	}
@@ -275,9 +296,9 @@ static void e1000_remove(const struct km_pci_dev *dev, void *data)
 {
 	struct nic *n = data;
 
-	(void)dev;
 	km_net_unregister(&n->net);
 	reset(n);
+	km_irq_free(dev, 0);
 	release(n);
 }
 

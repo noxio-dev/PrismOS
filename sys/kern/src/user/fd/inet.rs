@@ -16,8 +16,8 @@
 //
 // The socket syscalls 90-102 land here first (`sys_socket` ... `sys_setsockopt`
 // below) and are handed to user/fd/unix.rs when the descriptor is an AF_UNIX
-// socket.  Waiting is polled: a blocked call parks ~10 ms, `net::pump()`s and
-// re-checks (see net/mod.rs for why); signals interrupt it (EINTR), O_NONBLOCK
+// socket.  A blocked call parks until a packet comes, 10 ms at most, `net::pump()`s
+// and re-checks; signals interrupt it (EINTR), O_NONBLOCK
 // and MSG_DONTWAIT turn it into EAGAIN, SO_RCVTIMEO / SO_SNDTIMEO bound it.
 // A blocking connect() is bounded by TCP's own retransmission limit (~40 s).
 //
@@ -28,6 +28,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::{copy_in, copy_out, park_once, uptime_ms, unix, FileDesc, Kind};
 use super::{EAGAIN, EINTR, EMFILE};
@@ -243,6 +244,7 @@ impl Wait {
                 return Err(-EAGAIN);
             }
         }
+        LOOKED.store(true, Ordering::Relaxed);
         park_once();
         net::pump();
         Ok(())
@@ -284,6 +286,7 @@ fn ensure_route(ip: Ip) -> Result<(), i64> {
         if signal::interrupt_pending() {
             return Err(-EINTR);
         }
+        LOOKED.store(true, Ordering::Relaxed);
         park_once();
         net::pump();
     }
@@ -1148,8 +1151,14 @@ pub fn sys_setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> i64
 
 // ----------------------------------------------------------------- readiness
 
+/// The system call under way asked about a network socket: if it parks, a
+/// packet ends the wait.  Left over from a call that did not park, it costs one
+/// needless wake-up.
+pub(super) static LOOKED: AtomicBool = AtomicBool::new(false);
+
 /// (readable, writable, error, hangup) for poll / select / epoll.
 pub(super) fn ready(s: &Rc<RefCell<InetSock>>) -> (bool, bool, bool, bool) {
+    LOOKED.store(true, Ordering::Relaxed);
     net::pump();
     let (proto, shut) = {
         let b = s.borrow();

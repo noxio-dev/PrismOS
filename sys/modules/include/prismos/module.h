@@ -118,6 +118,25 @@ int km_pci_bar(const struct km_pci_dev *dev, uint32_t index, struct km_bar *out)
 #define KM_PCI_MASTER 4u
 void km_pci_enable(const struct km_pci_dev *dev, uint16_t bits);
 
+/* ---- interrupts ----------------------------------------------------------- */
+
+/* Have the device's message `index` call `handler(data)`.  KM_MSI has one
+ * message, index 0; KM_MSIX one per entry of the device's table.  A device uses
+ * one kind or the other.
+ *
+ * Returns 0, or a negative errno: -KM_ENODEV when the device cannot do it (old
+ * cards; any device on arm64 for now).  A driver should then go on by polling.
+ *
+ * The handler interrupts anything, the rest of its own driver included: it may
+ * read and write device registers and call km_net_rx, nothing else. */
+#define KM_MSI 1u
+#define KM_MSIX 2u
+int km_irq_request(const struct km_pci_dev *dev, uint32_t kind, uint32_t index,
+		   void (*handler)(void *data), void *data);
+
+/* The handler does not run any more once this returns.  Quiet the device first. */
+void km_irq_free(const struct km_pci_dev *dev, uint32_t index);
+
 /* The table of a driver, written once.  It also tells `modprobe` which devices
  * the module is for:
  *
@@ -140,7 +159,8 @@ struct km_netdev {
 	/* One Ethernet frame, without its checksum.  0 or a negative errno. */
 	int (*send)(void *data, const void *frame, size_t len);
 	/* The next frame received: its length, 0 when there is none, negative
-	 * for one to skip.  Called often: there are no interrupts yet. */
+	 * for one to skip.  Called until it returns 0 after km_net_rx, and from
+	 * time to time without it, so a card with no interrupt works too. */
 	long (*recv)(void *data, void *buf, size_t size);
 };
 
@@ -148,6 +168,9 @@ struct km_netdev {
  * returns, and have stopped when km_net_unregister does. */
 int km_net_register(const struct km_netdev *nd);
 void km_net_unregister(const struct km_netdev *nd);
+
+/* Frames are waiting.  This is what the interrupt handler calls. */
+void km_net_rx(const struct km_netdev *nd);
 
 /* ---- helpers -------------------------------------------------------------- */
 

@@ -4,7 +4,7 @@
 """
 Boot the dev image under QEMU with each network card a module drives and check
 the module system: loaded at boot for the card present, DHCP and a transfer
-through it, unloaded and loaded again many times, and everything the kernel
+through it, its interrupts, unloaded and loaded again many times, and everything the kernel
 must refuse.  One more machine takes a module that crashes.
 
     [ONLINE=1] tests/module_test.py build/prismos-dev.img [qemu]
@@ -28,8 +28,8 @@ from dev_test import SHELL_PROMPT, verbose_variant   # noqa: E402
 from qemu_common import kvm_flags                    # noqa: E402
 
 GUEST = r"""#!/bin/sh
-# moduletest DRIVER PORT MD5 CHECK...
-D=$1; PORT=$2; SUM=$3; shift 3
+# moduletest DRIVER PORT MD5 INTERRUPT CHECK...
+D=$1; PORT=$2; SUM=$3; IRQ=$4; shift 4
 W=/root/modtest; rm -rf $W; mkdir -p $W; cd $W
 CC="gcc -O2 -Wall -Werror -ffreestanding -fno-pic -fno-pie -mcmodel=kernel -mno-red-zone -mgeneral-regs-only -fno-stack-protector -fno-asynchronous-unwind-tables -c"
 check() {
@@ -45,6 +45,65 @@ info() { modinfo $D | grep '^pci: '; modinfo hello | grep '^license: *GPL'; }
 transfer() { address; get blob; md5sum blob | grep $SUM; ping -c 2 10.0.2.2; }
 unload() { rmmod $D; if loaded $D; then false; fi; if ifconfig | grep 10.0.2.15; then false; fi; if get x; then false; fi; }
 reload() { modprobe $D; modprobe $D; loaded $D; transfer; }
+arrived() { awk -v d=$D '$NF == d { print $2 }' /proc/interrupts; }
+interrupts() {
+	dmesg | grep "^.*$D: .*, $IRQ\$"
+	a=$(arrived)
+	if [ $IRQ = polled ]; then test -z "$a"; return; fi
+	transfer; b=$(arrived); echo "$a -> $b"; test $b -gt $((a + 50))
+	rmmod $D; test -z "$(arrived)"; modprobe $D; transfer; test $(arrived) -gt 0
+}
+latency() {  # no 10 ms naps left between two processes, nor on a card with an interrupt
+	cat > lat.py <<'EOF'
+import os, socket, sys, time
+def best(f):
+    f(); r = []
+    for _ in range(30):
+        t = time.time(); f(); r.append(time.time() - t)
+    return sorted(r)[15] * 1000
+l = socket.socket(); l.bind(("127.0.0.1", 7777)); l.listen(1)
+if os.fork() == 0:
+    c = l.accept()[0]
+    while True:
+        d = c.recv(10)
+        if not d: os._exit(0)
+        c.sendall(d)
+s = socket.create_connection(("127.0.0.1", 7777))
+def echo(): s.sendall(b"x"); s.recv(10)
+def get():
+    c = socket.create_connection(("10.0.2.2", int(sys.argv[1]))); c.sendall(b"HEAD /blob HTTP/1.0\r\n\r\n")
+    while c.recv(4096): pass
+a, b = best(echo), best(get)
+print("loopback %.2f ms, request %.2f ms" % (a, b))
+sys.exit(a > 5 or (sys.argv[2] != "polled" and b > 9))
+EOF
+	python3 lat.py $PORT $IRQ
+}
+irq_leak() {
+	rmmod $D
+	cat > irqs.c <<'EOF'
+#include <prismos/module.h>
+KM_MODULE("irqs", "x", "x");
+#define IDS(X) X(1af4, 1000) X(8086, 10d3)
+KM_PCI_TABLE(ids, IDS);
+static void on(void *d) { }
+static int probe(const struct km_pci_dev *dev, void **data)
+{
+	unsigned kind = dev->vendor == 0x8086 ? KM_MSI : KM_MSIX;
+	int a = km_irq_request(dev, kind, 5000, on, 0), b = km_irq_request(dev, kind, 0, on, 0);
+	km_printf("irqs: %d %d %d %d", a, b, km_irq_request(dev, kind, 0, on, 0), km_irq_request(dev, 9, 0, on, 0));
+	return 0;
+}
+static void gone(const struct km_pci_dev *dev, void *data) { }
+static const struct km_pci_driver drv = { "irqs", ids, probe, gone };
+int km_init(void) { km_pci_register(&drv); return 0; }
+void km_exit(void) { }
+EOF
+	$CC irqs.c -o irqs.kmod; insmod irqs.kmod
+	if [ $IRQ != polled ]; then dmesg | grep 'irqs: -22 0 -16 -22'; grep 'irqs$' /proc/interrupts; fi
+	rmmod irqs; if grep irqs /proc/interrupts; then false; fi
+	modprobe $D; transfer
+}
 cycles() {
 	rmmod $D; modprobe $D; rmmod $D
 	a=$(awk '/MemFree/ { print $2 }' /proc/meminfo)
@@ -116,10 +175,10 @@ for c in "$@"; do check $c; done
 echo "MOD-END"
 """
 
-CHECKS = ("at_boot info transfer unload reload cycles in_use hello not_root damaged "
-          "built_here leaves_behind").split()
-CARDS = [("virtio-net-pci,disable-modern=on", "virtio_net"), ("e1000", "e1000"),
-         ("e1000-82545em", "e1000"), ("e1000e", "e1000")]
+CHECKS = ("at_boot info transfer interrupts latency unload reload cycles in_use hello not_root "
+          "damaged built_here leaves_behind irq_leak").split()
+CARDS = [("virtio-net-pci,disable-modern=on", "virtio_net", "MSI-X"), ("e1000", "e1000", "polled"),
+         ("e1000-82545em", "e1000", "polled"), ("e1000e", "e1000", "MSI")]
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -156,9 +215,9 @@ def main():
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         common = " %d %s " % (srv.server_port, hashlib.md5(blob).hexdigest())
         texts = {}
-        jobs = [(card, drv + common + " ".join(checks), "MOD-END") for card, drv in CARDS]
+        jobs = [(card, drv + common + irq + " " + " ".join(checks), "MOD-END") for card, drv, irq in CARDS]
         jobs.append(("virtio-net-pci,disable-modern=on,mac=52:54:00:12:34:99",
-                     "virtio_net" + common + "crash", "[crash+0x"))
+                     "virtio_net" + common + "MSI-X crash", "[crash+0x"))
         with contextlib.redirect_stdout(io.StringIO()):
             ts = [threading.Thread(target=lambda j=j: texts.__setitem__(j[0], boot(*j))) for j in jobs]
             for t in ts:

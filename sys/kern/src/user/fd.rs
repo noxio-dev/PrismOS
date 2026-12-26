@@ -693,7 +693,15 @@ fn park_once() {
     // (unix::notify) instead of at the next quantum.
     let pid = process::getpid();
     unix::parked_enter(pid);
+    // A packet wakes those who looked at a network socket.
+    let net = inet::LOOKED.swap(false, core::sync::atomic::Ordering::Relaxed);
+    if net {
+        crate::net::wait_begin(pid);
+    }
     process::sleep_current(PARK_MS);
+    if net {
+        crate::net::wait_end(pid);
+    }
     unix::parked_leave(pid);
     // Input that arrived while we slept may owe a SIGIO to somebody.
     sigio::scan();
