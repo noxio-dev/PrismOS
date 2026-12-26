@@ -15,5 +15,5 @@ sources = ["src/tmpfs.c"]
 path = "/usr/bin/tmpfs"
 
 [verify]
-syscalls = [1, 13, 14, 15, 16, 19, 20, 28, 30, 31, 32, 33, 34, 46, 47]
+syscalls = [1, 13, 14, 15, 16, 19, 20, 28, 133, 31, 32, 33, 34, 46, 47]
 symbols = ["write", "open", "read", "close", "lseek", "stat", "fstat", "opendir", "readdir", "unlink", "rename", "mkdir", "rmdir", "link", "symlink", "readlink", "snprintf"]

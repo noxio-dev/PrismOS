@@ -84,7 +84,7 @@ Left in place on purpose; they are the work an arm64 port has to face first:
   `TPIDR_EL0` register: implement `set_fs_base` with it and keep the syscall
   or drop it).  User-space layout constants (`USER_CODE_BASE`, ...) are in
   `mem/vmm.rs`.
-* **Legacy PC drivers in `hw/`:** `kbd.rs` (i8042 half), `virtio_net.rs` (I/O
+* **Legacy PC drivers in `hw/`:** `kbd.rs` (i8042 half), `../modules/virtio_net` (I/O
   port BAR) and `hal.rs`'s `io_rd*/io_wr*` use `arch::io` port instructions.
   They only make sense on x86; an arm64 build needs them behind `cfg` or the
   i8042 half split from the keyboard engine.

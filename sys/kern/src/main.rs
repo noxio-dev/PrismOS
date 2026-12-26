@@ -35,6 +35,7 @@ mod drm;
 mod fs;
 mod hw;
 mod input;
+mod kmod;
 mod lib;
 mod linux;
 mod mem;
@@ -227,6 +228,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     );
 
     if vmm::init(bi) {
+        arch::regs::enforce_read_only();
         vprintln!(
             "Activating page tables: own pml4, direct map at {:#x}, kernel W^X.",
             vmm::DIRECT_MAP_BASE
@@ -464,14 +466,12 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         vprintln!("Attaching usb: {} EHCI/OHCI/UHCI controller(s).", n);
     }
     bootprof::mark("ehci / ohci / uhci");
-    // Network: virtio-net, static address (`nonet` on the command line skips it).
-    if !opt("nonet") && hw::virtio_net::init() && net::init(bi.cmdline()) {
-        if let Some((_, ip, mask, gw)) = net::config() {
-            vprintln!(
-                "Attaching net: virtio-net {}.{}.{}.{}/{}.{}.{}.{} gw {}.{}.{}.{}.",
-                ip[0], ip[1], ip[2], ip[3], mask[0], mask[1], mask[2], mask[3], gw[0], gw[1], gw[2], gw[3]
-            );
-        }
+    // Network: the cards are modules (kmod/), loaded once init runs; `nonet`
+    // on the command line keeps them out.
+    if !opt("nonet") {
+        net::init(bi.cmdline());
+        #[cfg(config_virtio_net)]
+        kmod::builtin::virtio_net::init();
     }
     bootprof::mark("network");
     disk::rescan();
@@ -772,13 +772,8 @@ pub extern "C" fn arm64_main() -> ! {
     }
     vprintln!("Attaching xhci: {} controller(s).", nusb);
     vprintln!("Attaching usb: no legacy EHCI/OHCI/UHCI controllers.");
-    if hw::virtio_net::init() && net::init(bi.cmdline()) {
-        if let Some((_, ip, mask, gw)) = net::config() {
-            vprintln!("Attaching net: virtio-net {}.{}.{}.{}/{}.{}.{}.{} gw {}.{}.{}.{}.",
-                ip[0], ip[1], ip[2], ip[3], mask[0], mask[1], mask[2], mask[3],
-                gw[0], gw[1], gw[2], gw[3]);
-        }
-    } else {
+    net::init(bi.cmdline());
+    if kmod::builtin::virtio_net::init() == 0 {
         kprintln!("Attaching net: no supported virtio-net transport.");
     }
     hw::disk::rescan();

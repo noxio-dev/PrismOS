@@ -80,18 +80,41 @@ pub static LAST_FRAMES: core::sync::atomic::AtomicUsize = core::sync::atomic::At
 /// every return address, symbolized.  Stops at a null, non-canonical or
 /// non-increasing RBP, or after 32 frames.
 pub fn backtrace() {
-    let mut rbp: u64 = crate::arch::cpu::frame_pointer();
+    walk(crate::arch::cpu::frame_pointer());
+}
+
+/// Where a fault hit: the function (or module) at `pc` and its callers.
+pub fn trace(pc: u64, rbp: u64) {
+    crate::kprintln!("in {}", place(pc));
+    walk(rbp);
+}
+
+/// The module or kernel function an address is in.
+fn place(addr: u64) -> alloc::string::String {
+    crate::kmod::describe(addr).unwrap_or_else(|| describe(addr).into())
+}
+
+/// Could it be a kernel address?  The arm64 kernel runs at its physical one.
+fn in_kernel(addr: u64) -> bool {
+    if cfg!(target_arch = "x86_64") {
+        addr >= 0xFFFF_8000_0000_0000
+    } else {
+        addr != 0 && addr < 0x8000_0000_0000_0000
+    }
+}
+
+fn walk(mut rbp: u64) {
     crate::kprintln!("backtrace:");
     let mut n = 0;
-    while rbp != 0 && n < 32 {
+    while in_kernel(rbp) && rbp & 7 == 0 && n < 32 && crate::mem::vmm::translate(rbp + 8).is_some() {
         // SAFETY: each frame is validated before its fields are read.
         unsafe {
             let (next, ret) = ((rbp as *const u64).read_volatile(), (rbp as *const u64).add(1).read_volatile());
-            // A sane kernel stack frame: next is above, ret is canonical.
-            if next <= rbp || ret >= 0x8000_0000_0000_0000 {
+            // A sane kernel stack frame: next is above, ret is a kernel address.
+            if next <= rbp || !in_kernel(ret) {
                 break;
             }
-            crate::kprintln!("  [{:<2}] {:#018x}  {}", n, ret, describe(ret));
+            crate::kprintln!("  [{:<2}] {:#018x}  {}", n, ret, place(ret));
             rbp = next;
         }
         n += 1;

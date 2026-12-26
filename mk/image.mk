@@ -47,7 +47,7 @@ $B/root.openssh: FORCE
 .PHONY: FORCE
 FORCE:
 
-$B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf/*) \
+$B/root.stamp: $B/kernel $(KMODS) sys/modules/include/prismos/module.h $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf/*) \
 	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp $B/htop.stamp $B/btop.stamp $B/cxx.stamp $B/userland.stamp $B/bash.stamp $B/gcc-native.stamp $B/cpython.stamp \
 	$(DOOM_WAD) $B/root.wad $(ROOTFS_FILES) $B/linux-rootfs.stamp
 	rm -rf $B/root
@@ -70,6 +70,10 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 	cp sys/boot/conf/loader.conf $B/root/boot/loader.conf
 	cp $B/kernel $B/root/boot/kernel/kernel
 	$(PYTHON) tools/prism.py install --all --dest $B/root
+	# The kernel modules, by kernel version, and the names of their tool.
+	mkdir -p $B/root/usr/lib/modules/$(KVERSION)
+	cp $(KMODS) $B/root/usr/lib/modules/$(KVERSION)/
+	for a in insmod rmmod lsmod modprobe modinfo; do ln -sf kmod $B/root/usr/bin/$$a; done
 	cp $(HELLO_DYN) $B/root/usr/bin/hello-dyn
 	# dlopen proof: the host program and the plug-in it loads by path
 	# (/usr/lib is where the rtld's default search path looks, too).
@@ -164,6 +168,7 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 	GCCDEV=$B/root/usr/lib/gcc/x86_64-prismos/$$GCCVER; \
 	mkdir -p $B/root/usr/include $$GCCDEV; \
 	cp -a $(SYSROOT)/usr/include/. $B/root/usr/include/; \
+	cp sys/modules/include/prismos/module.h $B/root/usr/include/prismos/; \
 	for f in Scrt1.o crt1.o rcrt1.o crti.o crtn.o libc.a libm.a libpthread.a \
 	         libdl.a librt.a libutil.a libcrypt.a libresolv.a; do \
 		[ -f $(SYSROOT)/usr/lib/$$f ] && cp -a $(SYSROOT)/usr/lib/$$f $B/root/usr/lib/$$f; \

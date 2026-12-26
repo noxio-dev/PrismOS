@@ -233,7 +233,7 @@ fn cmd_ifconfig(_args: &mut Args) {
     for (ip, plen, tentative, _) in crate::net::addrs6() {
         crate::kprintln!("           inet6 {}/{}{}", crate::net::fmt6(&ip), plen, if tentative { " tentative" } else { "" });
     }
-    if let Some((tx, rx, drop)) = crate::hw::virtio_net::stats() {
+    if let Some((tx, rx, drop)) = crate::hw::netdev::stats() {
         crate::kprintln!("           tx {} rx {} dropped {}", tx, rx, drop);
     }
 }

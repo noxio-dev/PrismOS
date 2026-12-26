@@ -583,6 +583,8 @@ fn dispatch_call(frame: &mut TrapFrame) {
         167 => fd::inotify::sys_inotify_init1(a0),
         168 => fd::inotify::sys_inotify_add_watch(a0, a1, a2),
         169 => fd::inotify::sys_inotify_rm_watch(a0, a1),
+        170 => crate::kmod::sys_init_module(a0, a1, a2),
+        171 => crate::kmod::sys_delete_module(a0, a1),
         _ => -ENOSYS,
     };
     frame.set_ret(ret as u64);

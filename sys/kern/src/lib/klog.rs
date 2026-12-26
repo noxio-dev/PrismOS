@@ -216,6 +216,16 @@ pub fn read(min_level: Level) -> Vec<Record> {
     out
 }
 
+/// The whole log as text, for /proc/kmsg.
+pub fn text() -> String {
+    let mut out = String::new();
+    for r in read(Level::Debug) {
+        let (s, ms) = (r.ts_ms / 1000, r.ts_ms % 1000);
+        out.push_str(&alloc::format!("[{:>5}.{:03}] {}\n", s, ms, r.text.trim_end()));
+    }
+    out
+}
+
 /// Ring statistics for `dmesg`: (live bytes, records retired by wrapping).
 pub fn usage() -> (usize, usize) {
     let w = W.load(Ordering::Acquire);

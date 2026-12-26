@@ -17,7 +17,7 @@ Linux-like, x86-64 `syscall` instruction:
 | `rcx`, `r11` | clobbered by the CPU |
 
 * Success returns a value `>= 0`; failure returns `-errno` (Linux numbering).
-* An unknown number returns `-ENOSYS`. Numbers 0..169 are assigned (the tables below
+* An unknown number returns `-ENOSYS`. Numbers 0..171 are assigned (the tables below
   list them); 170 and up are not.
 * A pending signal is delivered between the return value and `sysretq`.
 * `exit` never returns. `execve` returns only on failure, and the caller is
@@ -173,6 +173,8 @@ Implemented in `user/fd/epoll.rs` over the host-tested interest list
 | 167 | `inotify_init1(flags)` | an inotify instance (`user/fd/inotify.rs`); `IN_NONBLOCK`, `IN_CLOEXEC` |
 | 168 | `inotify_add_watch(fd, path, mask)` | watches an inode the caller may read; `IN_ONLYDIR`, `IN_DONT_FOLLOW`, `IN_MASK_ADD`, `IN_MASK_CREATE`, `IN_ONESHOT` |
 | 169 | `inotify_rm_watch(fd, wd)` | drops the watch; the last event is `IN_IGNORED` |
+| 170 | `init_module(image, len, flags)` | links and starts a kernel module (`kmod/mod.rs`, `docs/MODULES.md`); root only, `flags` 0; `EEXIST`, `ENOEXEC`, `ENOENT` for an unknown symbol, or what its `km_init` returned; arm64: `ENOSYS` |
+| 171 | `delete_module(name, flags)` | stops and unmaps it; root only, `flags` 0; `EBUSY` when it has no `km_exit` |
 
 `TIOCSWINSZ` sends `SIGWINCH` to the terminal's foreground group when the size changes.
 

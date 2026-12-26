@@ -1,0 +1,16 @@
+# /usr/bin/kmod -- insmod, rmmod, lsmod, modprobe, modinfo (links to it, made
+# by mk/image.mk) and `kmod auto`, which loads the drivers of the PCI devices.
+[package]
+name = "kmod"
+version = "0.1.0"
+description = "kernel module tools"
+
+[build]
+sources = ["src/kmod.c"]
+
+[install]
+path = "/usr/bin/kmod"
+
+[verify]
+syscalls = [170, 171]
+symbols = ["opendir", "uname"]
