@@ -11,7 +11,7 @@ prism_emu.c (the ptrace runner that maps it at USER_BASE, applies the
 R_X86_64_RELATIVE relocations, builds the SysV stack and answers the
 PrismOS syscall ABI) executes it on this host, on the kernel's own stack
 size.  The judge is a *host* busybox built from the very same tarball and
-the very same committed config (ports/busybox/busybox-1.37.0-prismos.config,
+the very same committed config (usr/ports/busybox/busybox-1.37.0-prismos.config,
 cached under build/busybox-test/host) -- the same source, the same applets,
 the only difference the libc underneath: the arrangement binutils_test.py
 has with the host's binutils 2.44, and fs_test.py with e2fsck.
@@ -55,7 +55,7 @@ BB = os.path.join(OUT, "busybox")
 HOSTDIR = os.path.join(TESTDIR, "host")
 HOSTBB = os.path.join(HOSTDIR, "busybox")
 TARBALL = os.path.join(REPO, "build", "toolchain-src", "busybox-1.37.0.tar.bz2")
-CONFIG = os.path.join(REPO, "ports", "busybox", "busybox-1.37.0-prismos.config")
+CONFIG = os.path.join(REPO, "usr", "ports", "busybox", "busybox-1.37.0-prismos.config")
 ALARM = "60"
 
 T_TXT = "alpha\nbravo\ncharlie\ndelta\necho\nfoxtrot\ngolf\nhotel\n"

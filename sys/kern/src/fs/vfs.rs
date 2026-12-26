@@ -24,6 +24,7 @@
 
 use crate::hw::blk::BlkError;
 use alloc::boxed::Box;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -616,6 +617,9 @@ struct OpenFile {
     entry: Entry,
     /// Its last name is gone: the inode goes with the last close.
     orphan: bool,
+    /// A directory's entries as they were when it was read from the start: a
+    /// program may delete what it reads, and no other entry must be skipped.
+    entries: Option<Rc<Vec<DirEntry>>>,
 }
 
 struct Mount {
@@ -1562,7 +1566,7 @@ impl Vfs {
                 self.changed(mi, ino, &entry, IN_MODIFY);
             }
         }
-        let of = OpenFile { mount: self.mounts[mi].id, ino, off: 0, flags, is_dir, path_only, entry, orphan: false };
+        let of = OpenFile { mount: self.mounts[mi].id, ino, off: 0, flags, is_dir, path_only, entry, orphan: false, entries: None };
         self.mounts[mi].fs.open_ref(ino);
         if let Some(i) = self.files.iter().position(|f| f.is_none()) {
             self.files[i] = Some(of);
@@ -1767,14 +1771,20 @@ impl Vfs {
     /// the next call resumes from.  Returns the new offset, or the number
     /// of entries handed out so far when `fill` refused one.  A non-directory
     /// fd is NotDir (phase 3.1: the getdents half of opendir/readdir).
+    /// The entries are listed once, at offset 0, and handed out from that list.
     pub fn getdents_fd(&mut self, fd: usize, fill: &mut dyn FnMut(&DirEntry) -> bool) -> FsResult<u64> {
         let f = self.file(fd)?;
         if !f.is_dir {
             return Err(FsError::NotDir);
         }
         let (mid, ino, off) = (f.mount, f.ino, f.off);
-        let mi = self.mount_index(mid)?;
-        let entries = self.mounts[mi].fs.readdir(ino)?;
+        let entries = match f.entries.clone().filter(|_| off != 0) {
+            Some(e) => e,
+            None => {
+                let mi = self.mount_index(mid)?;
+                Rc::new(self.mounts[mi].fs.readdir(ino)?)
+            }
+        };
         let mut i = (off as usize).min(entries.len());
         while i < entries.len() {
             if !fill(&entries[i]) {
@@ -1784,6 +1794,7 @@ impl Vfs {
         }
         if let Some(Some(f)) = self.files.get_mut(fd) {
             f.off = i as u64;
+            f.entries = Some(entries);
         }
         self.changed_fd(fd, IN_ACCESS);
         Ok(i as u64)

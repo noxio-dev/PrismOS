@@ -114,6 +114,11 @@ def many_files(n):
         lines.append("rm /many/file_with_a_rather_long_name_%04d" % i)
     for i in range(n, n + 20):
         lines.append("touch /many/new%04d" % i)
+    # deleting while reading the directory leaves nothing behind
+    lines.append("mkdir /del")
+    for i in range(n):
+        lines.append("touch /del/another_rather_long_file_name_%04d" % i)
+    lines += ["rmall /del", "ls /del", "rmdir /del"]
     return "\n".join(lines)
 
 def fsck(img):
@@ -512,6 +517,10 @@ def run_tmpfs(tmp):
         "mkdir /tmp",                      # what the kernel's mkdir_p does
         "tmpfs /tmp 65536 32",             # 64 KiB / 32 files, test-sized
         "df /tmp",
+        "mkdir /tmp/e",
+        *("touch /tmp/e/f%d" % i for i in range(25)),
+        "rmall /tmp/e",
+        "rmdir /tmp/e",
         "mkdir /tmp/d",
         "write /tmp/d/a hello tmpfs\\n",
         "cat /tmp/d/a",

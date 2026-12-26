@@ -190,6 +190,25 @@ fn main() {
                     v.sort();
                     v.join(" ")
                 }
+                // rmall <dir>: delete the files of a directory while reading
+                // it, 10 entries per call, as git and rm do
+                "rmall" => {
+                    let fd = vfs.open(a, vfs::O_READ)?;
+                    loop {
+                        let mut names: Vec<String> = Vec::new();
+                        vfs.getdents_fd(fd, &mut |e| {
+                            if names.len() == 10 { return false; }
+                            names.push(e.name.clone());
+                            true
+                        })?;
+                        if names.is_empty() { break; }
+                        for n in names.iter().filter(|n| *n != "." && *n != "..") {
+                            vfs.unlink(&format!("{a}/{n}"))?;
+                        }
+                    }
+                    vfs.close(fd)?;
+                    String::new()
+                }
                 "rm" => { vfs.unlink(a)?; String::new() }
                 "rmdir" => { vfs.rmdir(a)?; String::new() }
                 "mv" => { vfs.rename(a, rest)?; String::new() }

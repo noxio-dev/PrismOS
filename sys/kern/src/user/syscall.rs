@@ -207,7 +207,7 @@ fn read_user_strv(aspace: &AddressSpace, ptr: u64) -> Result<Vec<Vec<u8>>, i64> 
         return Ok(v);
     }
     let mut total = 0usize;
-    for i in 0..=elf::MAX_ARGS as u64 {
+    for i in 0u64.. {
         let mut w = [0u8; 8];
         if !aspace.read(ptr + i * 8, &mut w) {
             return Err(-EFAULT);
@@ -216,11 +216,8 @@ fn read_user_strv(aspace: &AddressSpace, ptr: u64) -> Result<Vec<Vec<u8>>, i64> 
         if sp == 0 {
             return Ok(v);
         }
-        if v.len() == elf::MAX_ARGS {
-            return Err(-E2BIG);
-        }
         let s = read_user_cstr(aspace, sp, elf::MAX_STRING)?;
-        total += s.len() + 1;
+        total += elf::arg_cost(&s);
         if total > elf::MAX_ARG_BYTES {
             return Err(-E2BIG);
         }

@@ -1,0 +1,29 @@
+#!/bin/sh
+#-
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 noxio-dev
+#
+# cc -- the cross GCC itself, with the segment layout the kernel's loader
+# wants.  Programs use the shared libc: mlibc has threads only there, and git
+# packs with several.
+set -e
+
+T=${PRISM_PREFIX:?}
+L=$T/x86_64-prismos
+cc=$T/bin/x86_64-prismos-gcc
+
+pie=-pie
+for a in "$@"; do
+	case "$a" in
+	-c|-S|-E|-M|-MM) pie= ;;
+	--version|-v|-dump*|-print-*) exec "$cc" "$@" ;;
+	esac
+done
+# These are inside libc.so.
+n=$#
+while [ "$n" -gt 0 ]; do
+	a=$1; shift; n=$((n - 1))
+	case "$a" in -lm|-lpthread|-lrt|-ldl|-lresolv) ;; *) set -- "$@" "$a" ;; esac
+done
+exec "$cc" -fPIE $pie "$@" -Wl,-rpath-link,"$L/usr/lib:$L/lib" \
+	-Wl,--gc-sections,-z,now,-z,separate-code,-z,max-page-size=4096,-z,noexecstack,-z,norelro

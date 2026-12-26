@@ -810,6 +810,23 @@ $B/curl.stamp: $B/openssl.stamp $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(CURL
 	sh usr/ports/curl/build.sh
 	@touch $@
 
+# ---- git ----------------------------------------------------------------------
+# usr/ports/git builds git on the libcurl of `make curl`.
+#
+#   make git                      build/git-out/root, verified
+#   make WITH_GIT=0 root          the image without it
+
+GIT_PORT_FILES := $(shell find usr/ports/git -type f ! -name '*.md' | sort)
+
+.PHONY: git
+WITH_GIT ?= 1
+
+git: $B/git.stamp
+$B/git.stamp: $B/curl.stamp $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(GIT_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/git/build.sh
+	@touch $@
+
 # ---- rustc: a cross Rust compiler targeting x86_64-unknown-prismos ----------
 # usr/ports/rustc patches Rust 1.100.1 with a new tier-3 target and builds
 # std for it on mlibc.  Simple port, never run -- see usr/ports/rustc/README.md.
