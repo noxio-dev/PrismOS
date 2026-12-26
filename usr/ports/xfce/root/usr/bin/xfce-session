@@ -1,0 +1,18 @@
+#!/bin/sh
+# The XFCE session, until xfce4-session is ported: the settings daemon, the
+# window manager, the panel and a terminal.  "Log Out" in the menu ends it
+# (xfce4-session-logout), and so does the end of the window manager.  What the
+# programs say goes to ~/.xsession-errors.
+exec > "${HOME:-/root}/.xsession-errors" 2>&1
+export XDG_CURRENT_DESKTOP=XFCE XDG_MENU_PREFIX=xfce- XDG_CONFIG_DIRS=/etc/xdg
+export XDG_DATA_DIRS=/usr/share
+export XFCE_SESSION_PID=$$	# for xfce4-session-logout
+trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM
+# xfwm4 draws the pictures feh sets, not the colours of xsetroot
+feh --no-fehbg --bg-fill /usr/share/backgrounds/xfce/xfce-x.png || xsetroot -solid '#25405c'
+xfsettingsd --daemon
+(xfwm4 || exec twm) &
+wm=$!
+xfce4-panel &
+xterm -geometry 100x35+80+80 &
+wait $wm

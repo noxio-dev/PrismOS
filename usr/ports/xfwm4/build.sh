@@ -104,6 +104,9 @@ auto_pkg() { # source-dir configure-option...
 	rm -rf "${WORK:?}/$n"
 	cp -Rp "$SRC/$d" "$WORK/$n"	# -p: a newer aclocal.m4 would ask for automake
 	chmod -R u+w "$WORK/$n"
+	if [ -f "$REPO/usr/ports/xfwm4/$d.patch" ]; then
+		run "$n" patch patch -d "$WORK/$n" -p1 -i "$REPO/usr/ports/xfwm4/$d.patch"
+	fi
 	# config.sub and libtool learn prismos, as in the X ports
 	for sub in $(find "$WORK/$n" -name config.sub); do
 		cp "$SRC/libX11-1.8.10/config.sub" "$sub"

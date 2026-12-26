@@ -37,8 +37,9 @@ Alt+F4 closes a window, Alt+F10 maximizes it, Alt+Tab changes window.
   `prism-dyncc` prefers the static ones: one GLib per program.
 - `defaults.py` ships in `/etc/xdg` the settings xfwm4 would write one by one
   on its first start, which took 4 seconds.
+- `xfwm4-4.20.0.patch`: xfwm4 died of a client whose icon does not exist (xcalc).
 
 ## Limits
 
 - No OpenGL in the compositor (Mesa is software here), no startup notification.
-- No icon theme: windows without an icon of their own have none.
+- No icon theme before `make xfce`: windows without an icon of their own have none.

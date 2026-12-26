@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Log Out
+Comment=End the session
+Exec=xfce4-session-logout
+Icon=system-log-out
+Terminal=false
+Categories=X-Xfce;X-Xfce-Toplevel;

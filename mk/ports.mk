@@ -397,6 +397,20 @@ $B/xfwm4.stamp: $B/gtk3.stamp $(XFWM4_PORT_FILES)
 	sh usr/ports/xfwm4/build.sh
 	@touch $@
 
+# ---- XFCE ---------------------------------------------------------------------
+# usr/ports/xfce cross-builds XFCE's panel, its settings, the menu and an icon
+# theme on top of xfwm4.  Optional too: once it is built, X starts with it.
+#
+#   make xfce         every stage
+
+XFCE_PORT_FILES := $(shell find usr/ports/xfce -type f ! -name '*.md' | sort)
+
+xfce: $B/xfce.stamp
+$B/xfce.stamp: $B/xfwm4.stamp $(XFCE_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/xfce/build.sh
+	@touch $@
+
 # ---- Xorg, step 2: libxcvt, libxkbfile ---------------------------------------
 # usr/ports/xkbcvtfile cross-builds libxcvt (meson) and libxkbfile
 # (autotools, --host=x86_64-prismos) against xorgproto and the mlibc

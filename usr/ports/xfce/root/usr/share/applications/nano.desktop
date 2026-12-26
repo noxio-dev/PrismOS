@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=nano
+Comment=Text editor, in a terminal
+Exec=nano %f
+Icon=accessories-text-editor
+Terminal=true
+Categories=Utility;TextEditor;
