@@ -99,6 +99,10 @@ struct NetState {
     waitq: Vec<Waiting>,
     /// The DHCP client, while one runs (no `ip=` on the command line, and `ifconfig` has not set an address by hand).
     dhcp: Option<Dhcp>,
+    /// The last DHCP message could not leave: no cable, or a link not up yet.
+    no_link: bool,
+    /// DHCP messages logged as not used.
+    dhcp_logged: u8,
     /// The DNS server of the lease (all zeros: none).
     dns: Ip4,
 }
@@ -112,6 +116,8 @@ static NET: SpinLock<NetState> = SpinLock::new(NetState {
     loopq: VecDeque::new(),
     waitq: Vec::new(),
     dhcp: None,
+    no_link: false,
+    dhcp_logged: 0,
     dns: [0; 4],
 });
 
@@ -140,6 +146,14 @@ pub fn parse_ip(s: &str) -> Option<Ip4> {
     Some(out)
 }
 
+/// In a virtual machine?  (arm64 only runs in QEMU's so far.)
+fn in_vm() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return crate::arch::vm::detect().is_some();
+    #[cfg(not(target_arch = "x86_64"))]
+    true
+}
+
 /// The kernel command line, once `init` has allowed the network.
 static OPTIONS: SpinLock<Option<alloc::string::String>> = SpinLock::new(None);
 
@@ -157,9 +171,11 @@ pub fn enabled() -> bool {
 /// Bring the interface up on the card just registered (`hw/netdev.rs`).
 pub fn attach(driver: &str, mac: Mac) {
     let cmdline = OPTIONS.lock().clone().unwrap_or_default();
-    let mut ip = [10, 0, 2, 15];
-    let mut mask = [255, 255, 255, 0];
-    let mut gw = [10, 0, 2, 2];
+    // QEMU's user-mode network; anywhere else the address would be nonsense.
+    let vm = in_vm();
+    let mut ip = if vm { [10, 0, 2, 15] } else { [0; 4] };
+    let mut mask = if vm { [255, 255, 255, 0] } else { [0; 4] };
+    let mut gw = if vm { [10, 0, 2, 2] } else { [0; 4] };
     let mut use_dhcp = true;
     let mut use_v6 = true;
     for o in cmdline.split_whitespace() {
@@ -170,6 +186,9 @@ pub fn attach(driver: &str, mac: Mac) {
         } else if let Some(v) = o.strip_prefix("ip=").and_then(parse_ip) {
             use_dhcp = false; // a static address was asked for
             ip = v;
+            if !vm {
+                mask = [255, 255, 255, 0];
+            }
         } else if let Some(v) = o.strip_prefix("netmask=").and_then(parse_ip) {
             mask = v;
         } else if let Some(v) = o.strip_prefix("gw=").and_then(parse_ip) {
@@ -181,10 +200,14 @@ pub fn attach(driver: &str, mac: Mac) {
     // The static default stays in force until (unless) a lease comes in.
     if use_dhcp {
         let mut d = Dhcp::new(mac, now_ms() as u32);
+        d.host = crate::lib::uts::nodename().into_bytes();
         let out = d.start(now_ms());
         stack.dhcp_open = true;
         for f in out.frames {
-            netdev::send(&f);
+            if !netdev::send(&f) {
+                d.unsent(now_ms());
+                g.no_link = true;
+            }
         }
         g.dhcp = Some(d);
     }
@@ -236,6 +259,9 @@ pub fn resolv_conf_str() -> alloc::string::String {
     }
     for d in g.stack6.iter().flat_map(|s| s.dns()) {
         out += &format!("nameserver {}\n", fmt6(&d));
+    }
+    if out.is_empty() && !in_vm() {
+        return String::from("# No DHCP lease (yet).\n");
     }
     if out.is_empty() {
         return String::from(
@@ -398,7 +424,8 @@ fn is_local(st: &NetState, dst: Ip) -> bool {
 fn src_for(st: &NetState, dst: Ip) -> Option<Ip> {
     match dst {
         Ip::V4(d) if d[0] == 127 => Some(Ip::V4([127, 0, 0, 1])),
-        Ip::V4(_) => st.stack.as_ref().map(|s| Ip::V4(s.ip)),
+        // No address yet: nowhere to go.
+        Ip::V4(_) => st.stack.as_ref().filter(|s| s.ip != [0; 4]).map(|s| Ip::V4(s.ip)),
         Ip::V6(_) if is_local(st, dst) => Some(dst),
         Ip::V6(d) => {
             let s = st.stack6.as_ref()?;
@@ -623,11 +650,19 @@ fn pump_some() -> bool {
         if st.stack.is_none() {
             break;
         }
-        let Some(frame) = netdev::recv() else { break };
+        let Some(mut frame) = netdev::recv() else { break };
         any = true;
+        // A tag that only carries a priority (VLAN 0): as if it were not there.
+        if frame.len() >= 18 && frame[12..14] == [0x81, 0] && frame[14] & 0xF == 0 && frame[15] == 0 {
+            frame.drain(12..16);
+        }
+        let asking = st.dhcp.as_ref().map(|d| d.state());
         match parse_eth(&frame).map(|f| f.2) {
             Some(ip6_core::ETHERTYPE_IPV6) => input_v6(st, &frame),
             _ => input_v4(st, &frame),
+        }
+        if asking.is_some_and(|s| s != dhcp_core::State::Bound) && asking == st.dhcp.as_ref().map(|d| d.state()) {
+            unused_dhcp(st, &frame);
         }
     }
     for _ in 0..256 {
@@ -637,7 +672,13 @@ fn pump_some() -> bool {
     }
     if let Some(d) = st.dhcp.as_mut() {
         let out = d.poll(now_ms());
+        let asked = !out.frames.is_empty();
         apply_dhcp(st, out);
+        // Once, some 12 s after the link came up.
+        if asked && st.dhcp.as_ref().is_some_and(|d| d.state() == dhcp_core::State::Selecting && d.tries() == 3) {
+            crate::kmod::say("net0: no answer from a DHCP server yet, still asking");
+            netdev::report();
+        }
     }
     if let Some(s) = st.stack6.as_mut() {
         for f in s.poll(now_ms()) {
@@ -713,12 +754,42 @@ pub fn background_pump() -> bool {
 }
 
 /// Transmit what the DHCP client produced and apply a lease change to net0.
+/// Log a DHCP message for a client that is of no use to us (the first few).
+fn unused_dhcp(st: &mut NetState, f: &[u8]) {
+    let hlen = f.get(14).map_or(0, |b| (b & 0xF) as usize * 4);
+    let Some(m) = f.get(14 + hlen + 8..) else { return };
+    if f[12..14] != [8, 0] || f[23] != 17 || f[14 + hlen + 2..14 + hlen + 4] != [0, 68] || m.len() < 34 || st.dhcp_logged >= 4 {
+        return;
+    }
+    st.dhcp_logged += 1;
+    let ours = st.stack.as_ref().is_some_and(|s| m[28..34] == s.mac);
+    crate::kmod::say(&alloc::format!(
+        "net0: DHCP message from {}.{}.{}.{} not used ({} bytes, {})",
+        f[26], f[27], f[28], f[29], m.len(), if ours { "for us" } else { "for another machine" }
+    ));
+}
+
 fn apply_dhcp(st: &mut NetState, out: dhcp_core::Output) {
     for f in out.frames {
-        netdev::send(&f);
+        if !netdev::send(&f) {
+            st.no_link = true;
+            if let Some(d) = st.dhcp.as_mut() {
+                d.unsent(now_ms());
+            }
+        } else if core::mem::take(&mut st.no_link) {
+            // The link just came up: what IPv6 asked before is lost as well.
+            if let (Some(s6), Some(s)) = (st.stack6.as_mut(), st.stack.as_ref()) {
+                *s6 = Stack6::new(s.mac, now_ms());
+            }
+        }
     }
     match out.event {
         Some(dhcp_core::Event::Bound(l)) => {
+            let (i, g) = (l.ip, l.gateway);
+            crate::kmod::say(&alloc::format!(
+                "net0: {}.{}.{}.{} from DHCP, gateway {}.{}.{}.{}",
+                i[0], i[1], i[2], i[3], g[0], g[1], g[2], g[3]
+            ));
             if let Some(s) = st.stack.as_mut() {
                 s.ip = l.ip;
                 s.mask = l.mask;

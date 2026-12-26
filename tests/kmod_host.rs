@@ -42,7 +42,7 @@ fn whole(f: &[u8]) -> Result<Image, Error> {
 
 #[test]
 fn links_every_module() {
-    for name in ["hello", "e1000", "virtio_net"] {
+    for name in ["hello", "e1000", "r8169", "virtio_net"] {
         let f = module(name);
         let p = Plan::new(&f).unwrap();
         assert!(p.rx_end > 0 && p.rx_end <= p.ro_end && p.ro_end <= p.size);

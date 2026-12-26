@@ -25,6 +25,8 @@ pub struct NetDev {
     pub send: extern "C" fn(data: *mut c_void, frame: *const u8, len: usize) -> c_int,
     /// Length of the frame, 0 when there is none, negative for a bad frame.
     pub recv: extern "C" fn(data: *mut c_void, buf: *mut u8, cap: usize) -> c_long,
+    /// Optional: log what the card can tell about itself.  Nobody answers us.
+    pub report: Option<extern "C" fn(data: *mut c_void)>,
 }
 
 const FRAME_MAX: usize = 2048;
@@ -37,6 +39,7 @@ struct Dev {
     mac: [u8; 6],
     send: extern "C" fn(*mut c_void, *const u8, usize) -> c_int,
     recv: extern "C" fn(*mut c_void, *mut u8, usize) -> c_long,
+    report: Option<extern "C" fn(*mut c_void)>,
     buf: Box<[u8; FRAME_MAX]>,
     sent: u64,
     received: u64,
@@ -71,6 +74,7 @@ pub unsafe fn register(nd: *const NetDev) -> i32 {
             mac: d.mac,
             send: d.send,
             recv: d.recv,
+            report: d.report,
             buf: Box::new([0; FRAME_MAX]),
             sent: 0,
             received: 0,
@@ -99,21 +103,32 @@ pub fn stats() -> Option<(u64, u64, u64)> {
     DEV.lock().as_ref().map(|d| (d.sent, d.received, d.dropped))
 }
 
+/// Have the driver log the card's state.
+pub fn report() {
+    if let Some(d) = DEV.lock().as_mut() {
+        if let Some(f) = d.report {
+            f(d.data);
+        }
+    }
+}
+
 /// The driver's name for the card.
 pub fn name() -> Option<String> {
     DEV.lock().as_ref().map(|d| d.name.clone())
 }
 
 /// Transmit one Ethernet frame (without FCS).  A frame that cannot leave is
-/// dropped, like on the wire.
-pub fn send(frame: &[u8]) {
+/// dropped, like on the wire; false then (no cable, mostly).
+pub fn send(frame: &[u8]) -> bool {
     let mut g = DEV.lock();
-    let Some(d) = g.as_mut() else { return };
-    if (d.send)(d.data, frame.as_ptr(), frame.len()) == 0 {
+    let Some(d) = g.as_mut() else { return false };
+    let ok = (d.send)(d.data, frame.as_ptr(), frame.len()) == 0;
+    if ok {
         d.sent += 1;
     } else {
         d.dropped += 1;
     }
+    ok
 }
 
 /// Take the next received frame, if one is waiting.  Never blocks.

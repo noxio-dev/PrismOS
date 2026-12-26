@@ -17,7 +17,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from boot_test import run_vm          # noqa: E402
-from qemu_common import kvm_flags     # noqa: E402
+from qemu_common import kept_awake, kvm_flags     # noqa: E402
 
 
 def main():
@@ -37,7 +37,8 @@ def main():
             if os.path.exists(disk):
                 cmd += ["-drive", "id=d,file=%s,format=raw,if=none,snapshot=on" % disk,
                         "-device", "nvme,serial=n0,drive=d"]
-            return run_vm(cmd, [], ["Mounting /: rootfs module", "prismos login:"], 180)
+            with kept_awake(cmd, os.path.join(tmp, "mon%d" % uefi)):
+                return run_vm(cmd, [], ["Mounting /: rootfs module", "prismos login:"], 180)
 
         modes = [False] + ([True] if code and varstore else [])
         with contextlib.redirect_stdout(io.StringIO()):

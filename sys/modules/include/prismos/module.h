@@ -162,6 +162,9 @@ struct km_netdev {
 	 * for one to skip.  Called until it returns 0 after km_net_rx, and from
 	 * time to time without it, so a card with no interrupt works too. */
 	long (*recv)(void *data, void *buf, size_t size);
+	/* May be NULL.  Nobody answers on this network: log what the card knows
+	 * (its counters, its state), for whoever has to find out why. */
+	void (*report)(void *data);
 };
 
 /* Calls to send and recv never overlap.  They may start before the function
@@ -233,6 +236,26 @@ __attribute__((format(printf, 1, 2), unused)) static void km_printf(const char *
 	va_end(ap);
 #undef KM_PUT
 	km_log(out, n);
+}
+
+static inline uint8_t km_read8(const volatile void *reg)
+{
+	return *(const volatile uint8_t *)reg;
+}
+
+static inline void km_write8(volatile void *reg, uint8_t v)
+{
+	*(volatile uint8_t *)reg = v;
+}
+
+static inline uint16_t km_read16(const volatile void *reg)
+{
+	return *(const volatile uint16_t *)reg;
+}
+
+static inline void km_write16(volatile void *reg, uint16_t v)
+{
+	*(volatile uint16_t *)reg = v;
 }
 
 static inline uint32_t km_read32(const volatile void *reg)

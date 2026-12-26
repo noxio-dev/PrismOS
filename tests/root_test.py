@@ -24,7 +24,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from boot_test import run_vm                         # noqa: E402
 from dev_test import SHELL_PROMPT, verbose_variant   # noqa: E402
-from qemu_common import kvm_flags                    # noqa: E402
+from qemu_common import kept_awake, kvm_flags                    # noqa: E402
 
 DEVICES = {
     "SATA": ["-device", "ahci,id=ahci0", "-device", "ide-hd,bus=ahci0.0,drive=%s"],
@@ -87,7 +87,8 @@ def main():
             expect = ["ROOT-42"]
         else:
             steps, expect = [], ["is on no disk the kernel can see; nothing mounted"]
-        text, missing = run_vm(cmd, steps, expect, 90, autologin=True)
+        with kept_awake(cmd, os.path.join(tmp, name + ".mon")):
+            text, missing = run_vm(cmd, steps, expect, 90, autologin=True)
         bad = ["missing: %s" % m for m in missing]
         disks = dict(re.findall(r"disk +(\d+): (\S+) \d+ MiB", text))
         root = re.search(r"Mounting /: disk (\d+)", text)

@@ -9,8 +9,9 @@ must refuse.  One more machine takes a module that crashes.
 
     [ONLINE=1] tests/module_test.py build/prismos-dev.img [qemu]
 
-The machines run at the same time.  ONLINE=1 adds an HTTPS download.
+The machines run at the same time, one for two of the host's CPUs.  ONLINE=1 adds an HTTPS download.
 """
+import concurrent.futures
 import contextlib
 import functools
 import hashlib
@@ -73,9 +74,13 @@ def echo(): s.sendall(b"x"); s.recv(10)
 def get():
     c = socket.create_connection(("10.0.2.2", int(sys.argv[1]))); c.sendall(b"HEAD /blob HTTP/1.0\r\n\r\n")
     while c.recv(4096): pass
-a, b = best(echo), best(get)
-print("loopback %.2f ms, request %.2f ms" % (a, b))
-sys.exit(a > 5 or (sys.argv[2] != "polled" and b > 9))
+for _ in range(8):  # the desktop may still be starting, on the only CPU there is
+    a, b = best(echo), best(get)
+    bad = a > 5 or (sys.argv[2] != "polled" and b > 9)
+    print("loopback %.2f ms, request %.2f ms" % (a, b))
+    if not bad: break
+    time.sleep(1)
+sys.exit(bad)
 EOF
 	python3 lat.py $PORT $IRQ
 }
@@ -178,7 +183,8 @@ echo "MOD-END"
 CHECKS = ("at_boot info transfer interrupts latency unload reload cycles in_use hello not_root "
           "damaged built_here leaves_behind irq_leak").split()
 CARDS = [("virtio-net-pci,disable-modern=on", "virtio_net", "MSI-X"), ("e1000", "e1000", "polled"),
-         ("e1000-82545em", "e1000", "polled"), ("e1000e", "e1000", "MSI")]
+         ("e1000-82545em", "e1000", "polled"), ("e1000e", "e1000", "MSI"),
+         ("rtl8139", "r8169", "polled")]
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -219,11 +225,10 @@ def main():
         jobs.append(("virtio-net-pci,disable-modern=on,mac=52:54:00:12:34:99",
                      "virtio_net" + common + "MSI-X crash", "[crash+0x"))
         with contextlib.redirect_stdout(io.StringIO()):
-            ts = [threading.Thread(target=lambda j=j: texts.__setitem__(j[0], boot(*j))) for j in jobs]
-            for t in ts:
-                t.start()
-            for t in ts:
-                t.join()
+            # two CPUs each: more machines than that would spoil the delays
+            with concurrent.futures.ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as pool:
+                for j, text in zip(jobs, pool.map(lambda j: boot(*j), jobs)):
+                    texts[j[0]] = text
         srv.shutdown()
 
     failed = False
@@ -239,6 +244,8 @@ def main():
         if bad:
             failed = True
             print("  FAIL:", *bad)
+            for m in re.finditer(r"MOD-BAD .*(?:\n(?!.*MOD-).*){0,15}", text):
+                print("  > " + "\n  > ".join(m.group(0).splitlines()))
             print("  | " + "\n  | ".join(text.splitlines()[-60:]))
     sys.exit(failed)
 

@@ -920,6 +920,23 @@ mod dhcp_tests {
         vec![(1, vec![255, 255, 255, 0]), (3, SRV.to_vec()), (6, vec![10, 0, 2, 3]), (51, lease.to_be_bytes().to_vec())]
     }
 
+    /// No link when the card appears: asked again twice a second, and the wait
+    /// for the server starts over once a message has left.
+    #[test]
+    fn a_message_that_could_not_leave_is_repeated_soon() {
+        let mut c = Dhcp::new(MAC, 1);
+        c.start(0);
+        c.unsent(0);
+        for t in 1..=10u64 {
+            assert!(c.poll(t * 500 - 1).frames.is_empty());
+            assert_eq!(c.poll(t * 500).frames.len(), 1);
+            c.unsent(t * 500);
+        }
+        assert_eq!(c.poll(5500).frames.len(), 1); // this one leaves
+        assert!(c.poll(9499).frames.is_empty());
+        assert_eq!(c.poll(9500).frames.len(), 1);
+    }
+
     fn bind(c: &mut Dhcp, now: u64, lease: u32) -> Lease {
         let d = sent(&c.start(now).frames[0]).1;
         assert_eq!(msg_type(&d), 1);
@@ -976,12 +993,13 @@ mod dhcp_tests {
     }
 
     #[test]
-    fn late_offer_of_an_old_discover_is_ignored() {
+    fn a_slow_offer_is_taken_after_asking_again() {
         let mut c = Dhcp::new(MAC, 1);
         let first = sent(&c.start(0).frames[0]).1;
-        c.poll(4_000); // new DISCOVER, new xid
-        assert!(c.input(4_001, &reply(&first, 2, &std_opts(600))).frames.is_empty());
-        assert_eq!(c.state(), State::Selecting);
+        let second = sent(&c.poll(4_000).frames[0]).1;
+        assert_eq!((first[10], second[10], c.tries()), (0, 0x80, 2)); // broadcast answers by turns
+        assert_eq!(c.input(4_001, &reply(&first, 2, &std_opts(600))).frames.len(), 1);
+        assert_eq!(c.state(), State::Requesting);
     }
 
     #[test]

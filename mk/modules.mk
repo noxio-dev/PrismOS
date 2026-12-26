@@ -8,7 +8,7 @@
 # In C: every .c file of the directory.  In Rust: lib.rs, with the core library
 # only.  See docs/MODULES.md.
 
-MODULES_C    := hello e1000
+MODULES_C    := hello e1000 r8169
 MODULES_RUST := virtio_net
 KVERSION     := $(shell sed -n 's/^version = "\(.*\)"/\1/p' sys/kern/Cargo.toml | head -1)
 KMODS        := $(patsubst %,$B/modules/%.kmod,$(MODULES_C) $(MODULES_RUST))
@@ -47,9 +47,20 @@ $B/modules/$(1).kmod: $(wildcard sys/modules/$(1)/*.rs) sys/modules/kmod.rs mk/m
 endef
 $(foreach m,$(MODULES_RUST),$(eval $(call km_rust,$(m))))
 
-moduletest: $B/$(NAME)-dev.img
+# The Realtek driver against a software RTL8168H (no QEMU).
+r8169test:
+	@mkdir -p $B
+	$(HOSTCC) -std=gnu11 -Wall -Wextra -g -fsanitize=address,undefined -Isys/modules/include \
+		tests/r8169_host.c -o $B/r8169_host
+	$B/r8169_host
+
+moduletest: $B/$(NAME)-dev.img r8169test
 	rustc --edition 2021 --test tests/kmod_host.rs -o $B/kmod_host
 	$B/kmod_host
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) ONLINE=$(ONLINE) $(PYTHON) -u tests/module_test.py $< "$(QEMU)"
 
-.PHONY: modules moduletest
+# A card behind a PCI Express bridge, its cable plugged after the boot.
+latelinktest: $B/$(NAME)-dev.img
+	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/late_link_test.py $< "$(QEMU)"
+
+.PHONY: modules moduletest r8169test latelinktest

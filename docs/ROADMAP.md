@@ -172,7 +172,7 @@ Beyond (nice to have)
   - [ ] dynamic registration of disks in `hw/disk.rs`
   - [x] module loader (`sys/kern/src/kmod`, `docs/MODULES.md`): relocatable ELF objects (`.kmod`, Rust or C) in `/lib/modules/<version>/`, mapped within 2 GiB of the kernel, code never writable and data never executable; a small versioned C interface (log, memory, DMA, PCI, registration), no Rust `trait` across the boundary; root only, syscalls 170 and 171
   - [x] `lsmod`, `insmod`, `rmmod`, `modprobe`, and automatic loading at boot from the PCI ids each module declares; `dmesg` (`/proc/kmsg`) to see why one was refused
-  - [x] network modules: virtio-net (Rust) and Intel `e1000` (C), tested in QEMU by `make moduletest`
+  - [x] network modules: virtio-net (Rust), Intel `e1000` and Realtek `r8169` (C), tested in QEMU by `make moduletest`
   - [x] found on the way: the kernel could write to its own read-only pages when booted from a BIOS (`CR0.WP` was never set)
   - [ ] more than one network interface; a loader for arm64
   - [x] interrupts for modules: MSI / MSI-X, 32 vectors (`hw/msi.rs`, `/proc/interrupts`), used by virtio-net and the 82574L (`e1000e`). A packet, or one to `127.0.0.1`, wakes the processes waiting on a socket instead of leaving them asleep for up to 10 ms
@@ -180,7 +180,10 @@ Beyond (nice to have)
   - [x] safe on a PC that has another system: the loader hands over the UUID of the volume it booted from and the kernel mounts only that one (`make roottest`); a UEFI loader starts with its own disk
   - [x] the live ISO boots in BIOS mode again: its image had outgrown the 504 MiB the emulated disk could address, and the loader now reads the CD drive itself, in large blocks (`make isotest`)
   - [ ] interrupt pins (INTx) for devices without MSI: needs the ACPI `_PRT`, so an AML interpreter
-  - [ ] Realtek `RTL8111/8168` (needs a test on real hardware)
+  - [x] Realtek `RTL8111/8168` and 8139C+ (`sys/modules/r8169`, C), tested on QEMU's 8139C+ and a software 8168H (`make r8169test`)
+  - [x] first try on a real RTL8168H: loaded, but no frame passed. Found: PCI bridges were never given the bus master bit, and DHCP waited up to 32 s after a link that came up late (`make latelinktest`)
+  - [x] second try: the link comes up at 1000 Mb/s and router advertisements give an IPv6 address
+  - [ ] an IPv4 lease on a real RTL8168: no answer to DHCP yet. The log now gives the card's own counters
   - [ ] display driver interface (modes, video memory, command submission) with `virtio-gpu` as its first driver
   - [ ] much later: Wi-Fi (firmware, WPA) and real GPUs (Intel; NVIDIA needs its signed firmware, memory and command management, and Mesa on top). The kernel is GPL-3.0-or-later: GPL-2.0-only Linux code cannot be copied in, BSD and MIT code can
 - [ ] AArch64 port of the kernel and loader (started: `docs/ARM64.md`)

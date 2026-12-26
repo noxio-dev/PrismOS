@@ -23,6 +23,7 @@ Loading and unloading are for root.  At boot, `kmod-load.service` runs
 |---|---|---|
 | `virtio_net` | Rust | virtio-net with its legacy interface (QEMU, `disable-modern=on`) |
 | `e1000` | C | Intel 8254x and 82574L (QEMU's `e1000`, `e1000-82545em`, `e1000e`) |
+| `r8169` | C | Realtek RTL8111 / RTL8168 and the 8139C+ (QEMU's `rtl8139`) |
 | `hello` | C | none: the example |
 
 ## Writing one
@@ -98,6 +99,13 @@ ones: a module can do anything the kernel can.
 
 ## Limits
 
+* `r8169` has not met a real RTL8168 yet: QEMU has none. The rings are checked on
+  its 8139C+, the rest against a software 8168H (`make r8169test`).
+* What QEMU does not show: a real bridge stops the DMA of the devices behind it
+  until its own bus master bit is set. `km_pci_enable` sets it on the way up.
+  `make latelinktest` has a card behind one, its cable plugged after the boot.
+* `report` in `struct km_netdev` is optional: when no DHCP server answers, the
+  kernel calls it so that the driver logs its counters and state.
 * One network interface: a second card is refused with `EBUSY`.
 * Interrupts are MSI and MSI-X only.  A device that has just the old interrupt
   pin (QEMU's `e1000`, Intel's cards before PCI Express) is polled: which line
@@ -113,9 +121,9 @@ ones: a module can do anything the kernel can.
 
 ## Tests
 
-`make moduletest`: the linker on the host, then five machines at once in QEMU.
-Four cards each go through DHCP, an 8 MiB transfer,
-their interrupts, the delay of a small request, unloading, 20 reload cycles
+`make moduletest`: the linker on the host, the Realtek driver on a software
+card, then six machines in QEMU, one for two of the host's CPUs at a time.  Five
+cards each go through DHCP, an 8 MiB transfer, their interrupts, the delay of a small request, unloading, 20 reload cycles
 with the free memory compared, unloading under load, and the refusals (not root,
-damaged file, unknown symbol, other ABI, loaded twice).  The fifth takes a module
+damaged file, unknown symbol, other ABI, loaded twice).  The sixth takes a module
 that crashes.  `ONLINE=1` adds an HTTPS download.

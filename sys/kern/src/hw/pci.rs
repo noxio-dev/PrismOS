@@ -228,8 +228,28 @@ impl PciDev {
         cfg_read16(self.bus, self.dev, self.func, 0x04)
     }
 
+    /// The bridge this device sits behind, `None` on the first bus.
+    fn bridge(&self) -> Option<&'static PciDev> {
+        devices().iter().find(|d| {
+            d.header_type == 1 && d.bus < self.bus && cfg_read8(d.bus, d.dev, d.func, 0x19) == self.bus
+        })
+    }
+
     /// Set the given command register bits (memory space, bus master ...).
+    ///
+    /// The bridges above the device get them too: one without the bus master
+    /// bit stops the device's DMA and its MSIs, and the firmware only sets it
+    /// for what it booted from.
     pub fn enable(&self, bits: u16) {
+        let pass = bits & (CMD_IO | CMD_MEM | CMD_BUS_MASTER);
+        let mut up = self.bridge();
+        while let Some(b) = up {
+            let cmd = b.read_command();
+            if cmd & pass != pass {
+                cfg_write16(b.bus, b.dev, b.func, 0x04, cmd | pass);
+            }
+            up = b.bridge();
+        }
         let cmd = self.read_command();
         cfg_write16(self.bus, self.dev, self.func, 0x04, cmd | bits);
     }

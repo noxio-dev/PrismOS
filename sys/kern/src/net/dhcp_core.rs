@@ -41,11 +41,13 @@ const MSG_NAK: u8 = 6;
 const OPT_MASK: u8 = 1;
 const OPT_ROUTER: u8 = 3;
 const OPT_DNS: u8 = 6;
+const OPT_HOSTNAME: u8 = 12;
 const OPT_REQ_IP: u8 = 50;
 const OPT_LEASE: u8 = 51;
 const OPT_MSG_TYPE: u8 = 53;
 const OPT_SERVER_ID: u8 = 54;
 const OPT_PARAM_LIST: u8 = 55;
+const OPT_MAX_SIZE: u8 = 57;
 const OPT_T1: u8 = 58;
 const OPT_T2: u8 = 59;
 const OPT_CLIENT_ID: u8 = 61;
@@ -53,6 +55,7 @@ const OPT_END: u8 = 255;
 
 const RETRY_FIRST_MS: u64 = 4_000;
 const RETRY_MAX_MS: u64 = 32_000;
+const UNSENT_MS: u64 = 500;
 /// A lease of "infinity" (0xffffffff) or anything that would overflow is capped to a day.
 const LEASE_CAP_S: u32 = 86_400;
 
@@ -102,6 +105,10 @@ pub struct Dhcp {
     t2: u64,
     expiry: u64,
     renewing: bool,
+    /// Our name, for the server's list of clients; may be empty.
+    pub host: Vec<u8>,
+    /// DISCOVERs sent since the last answer.
+    tries: u32,
     next_tx: u64,
     backoff: u64,
     ip_id: u16,
@@ -117,13 +124,16 @@ fn push_opt(v: &mut Vec<u8>, code: u8, data: &[u8]) {
 
 /// One BOOTP / DHCP message as an Ethernet frame (broadcast, 0.0.0.0 or
 /// `src` -> 255.255.255.255, port 68 -> 67).
-fn build_msg(mac: Mac, xid: u32, ty: u8, ciaddr: Ip4, requested: Option<Ip4>, server: Option<Ip4>, src: Ip4, ip_id: u16) -> Vec<u8> {
+#[allow(clippy::too_many_arguments)]
+fn build_msg(mac: Mac, xid: u32, ty: u8, broadcast: bool, host: &[u8], ciaddr: Ip4, requested: Option<Ip4>, server: Option<Ip4>, src: Ip4, ip_id: u16) -> Vec<u8> {
     let mut m = alloc::vec![0u8; BOOTP_LEN];
     m[0] = OP_REQUEST;
     m[1] = 1; // htype: Ethernet
     m[2] = 6; // hlen
     m[4..8].copy_from_slice(&xid.to_be_bytes());
-    m[10] = 0x80; // flags: ask for a broadcast reply (we have no address to unicast to yet)
+    if broadcast {
+        m[10] = 0x80; // flags: answer by broadcast
+    }
     m[12..16].copy_from_slice(&ciaddr);
     m[28..34].copy_from_slice(&mac);
     m.extend_from_slice(&MAGIC);
@@ -136,6 +146,10 @@ fn build_msg(mac: Mac, xid: u32, ty: u8, ciaddr: Ip4, requested: Option<Ip4>, se
     }
     if let Some(s) = server {
         push_opt(&mut m, OPT_SERVER_ID, &s);
+    }
+    push_opt(&mut m, OPT_MAX_SIZE, &1500u16.to_be_bytes());
+    if !host.is_empty() {
+        push_opt(&mut m, OPT_HOSTNAME, &host[..host.len().min(63)]);
     }
     push_opt(&mut m, OPT_PARAM_LIST, &[OPT_MASK, OPT_ROUTER, OPT_DNS, OPT_LEASE, OPT_T1, OPT_T2]);
     m.push(OPT_END);
@@ -230,6 +244,8 @@ impl Dhcp {
             t2: 0,
             expiry: 0,
             renewing: false,
+            host: Vec::new(),
+            tries: 0,
             next_tx: 0,
             backoff: RETRY_FIRST_MS,
             ip_id: 0x4400,
@@ -244,18 +260,34 @@ impl Dhcp {
         if self.state == State::Bound { self.lease } else { None }
     }
 
+    /// DISCOVERs that left without an answer so far.
+    pub fn tries(&self) -> u32 {
+        self.tries
+    }
+
+    /// Ask for the answer by broadcast?  We take either; servers mostly see
+    /// clients that do not ask, and a few only serve one kind: by turns.
+    fn broadcast(&self) -> bool {
+        self.tries % 2 == 0
+    }
+
     fn id(&mut self) -> u16 {
         self.ip_id = self.ip_id.wrapping_add(1);
         self.ip_id
     }
 
     fn discover(&mut self, now: u64) -> Vec<u8> {
-        self.xid = self.xid.wrapping_add(1);
+        // The same id when asking again: the answer to the first may be slow.
+        if self.state != State::Selecting {
+            self.xid = self.xid.wrapping_add(1);
+            self.tries = 0;
+        }
         self.state = State::Selecting;
         self.renewing = false;
+        self.tries += 1;
         self.arm(now);
         let id = self.id();
-        build_msg(self.mac, self.xid, MSG_DISCOVER, [0; 4], None, None, [0; 4], id)
+        build_msg(self.mac, self.xid, MSG_DISCOVER, self.broadcast(), &self.host, [0; 4], None, None, [0; 4], id)
     }
 
     fn request(&mut self, now: u64) -> Option<Vec<u8>> {
@@ -264,15 +296,23 @@ impl Dhcp {
         let id = self.id();
         Some(if self.renewing {
             // RENEWING / REBINDING: ciaddr set, no server id, no requested ip.
-            build_msg(self.mac, self.xid, MSG_REQUEST, l.ip, None, None, l.ip, id)
+            build_msg(self.mac, self.xid, MSG_REQUEST, false, &self.host, l.ip, None, None, l.ip, id)
         } else {
-            build_msg(self.mac, self.xid, MSG_REQUEST, [0; 4], Some(l.ip), Some(l.server), [0; 4], id)
+            build_msg(self.mac, self.xid, MSG_REQUEST, self.broadcast(), &self.host, [0; 4], Some(l.ip), Some(l.server), [0; 4], id)
         })
     }
 
     fn arm(&mut self, now: u64) {
         self.next_tx = now + self.backoff;
         self.backoff = (self.backoff * 2).min(RETRY_MAX_MS);
+    }
+
+    /// The last message could not leave (no link yet): say it again soon,
+    /// instead of as late as if the server had not answered.
+    pub fn unsent(&mut self, now: u64) {
+        self.tries = self.tries.saturating_sub(1);
+        self.next_tx = now + UNSENT_MS;
+        self.backoff = RETRY_FIRST_MS;
     }
 
     /// Begin (or restart) acquiring a lease: returns the DISCOVER.

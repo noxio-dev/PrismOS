@@ -2,7 +2,10 @@
 # Copyright (c) 2026 noxio-dev
 """Pieces shared by the QEMU-driven tests (boot_test, shell_drive, ...)."""
 
+import contextlib
 import os
+import socket
+import threading
 
 # /etc/keyboard-setup (run by /etc/rc) blocks on this menu until it gets a
 # number.  Every test that boots the userland session has to answer it.
@@ -31,3 +34,33 @@ def kvm_flags():
     """QEMU arguments that turn KVM on (no -cpu: the default qemu64 model,
     like the Makefile's run-kvm, keeps the CPU brand the tests pin)."""
     return ["-enable-kvm"] if kvm_usable() else []
+
+
+@contextlib.contextmanager
+def kept_awake(cmd, path):
+    """Run the machine of `cmd` in this context.  QEMU 11.2 now and then sleeps
+    through the firmware's disk reads until something happens on its side: say
+    something on its monitor (a socket at `path`), twice a second."""
+    cmd += ["-monitor", "unix:%s,server,nowait" % path]
+    done = threading.Event()
+
+    def talk():
+        s = None
+        while not done.wait(0.5):
+            try:
+                if s is None:
+                    c = socket.socket(socket.AF_UNIX)
+                    c.connect(path)
+                    s = c
+                s.sendall(b"\n")
+                s.recv(65536)
+            except OSError:
+                pass    # not listening yet, or over
+
+    t = threading.Thread(target=talk, daemon=True)
+    t.start()
+    try:
+        yield
+    finally:
+        done.set()
+        t.join(2)
