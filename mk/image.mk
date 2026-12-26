@@ -493,6 +493,10 @@ $B/$(NAME).iso: $B/boot0vbr.bin $B/boot1.bin $B/loader.bin $B/loader.efi \
 	        --defaults sys/boot/conf/defaults-loader.conf \
 	        --loader-conf sys/boot/conf/loader.conf -o $@
 
+isotest: $B/$(NAME).iso
+	$(PYTHON) -u tests/iso_test.py $< "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)" $B/$(NAME)-dev.img
+.PHONY: isotest
+
 # Alpine Linux compatibility rootfs
 LINUX_DISTRO ?= alpine
 LINUX_TAG ?= latest
