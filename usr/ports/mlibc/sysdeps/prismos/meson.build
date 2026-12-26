@@ -63,6 +63,7 @@ rtld_sources += files(
 
 libc_sources += files(
         'generic/entry.cpp',
+        'generic/extra.cpp',
         'generic/sysdeps.cpp',
         'generic/syscall.cpp',
         'generic/thread.cpp',
@@ -141,6 +142,11 @@ if not no_headers
         install_headers(
                 'include/prismos/syscall.h',
                 subdir: 'prismos',
+        )
+
+        install_headers(
+                'include/sys/syscall.h',
+                subdir: 'sys',
         )
 endif
 

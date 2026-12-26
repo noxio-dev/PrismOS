@@ -17,8 +17,9 @@
 //     number twice is EEXIST;
 //   * level-triggered by default: every wait reports what is ready *now*;
 //   * EPOLLET reports only the bits that turned on since the last scan of
-//     the entry.  Readiness is sampled when somebody waits, so a rise and
-//     fall between two waits is not seen (documented in docs/SYSCALLS.md);
+//     the entry.  Readiness is sampled when somebody waits, so the target also
+//     counts how often its reader drained it (its writer filled it): "ready"
+//     before and after such a moment is a new edge, not the old one;
 //   * EPOLLONESHOT disarms the entry after it reported; EPOLL_CTL_MOD
 //     re-arms it;
 //   * a target that no longer exists (its probe answers `None`) is dropped
@@ -61,6 +62,16 @@ pub fn interest(events: u32) -> u32 {
     m | (events & (EPOLLPRI | EPOLLRDHUP))
 }
 
+/// What a probe answers for a live target.
+#[derive(Clone, Copy, Default)]
+pub struct Probe {
+    /// EPOLLIN / OUT / ERR / HUP / RDHUP, as of now.
+    pub bits: u32,
+    /// How many times the target ran out of data to read / of room to write.
+    pub drained: u32,
+    pub filled: u32,
+}
+
 struct Watch<T> {
     fd: i32,
     target: T,
@@ -69,6 +80,8 @@ struct Watch<T> {
     armed: bool,
     /// What the last scan saw (masked by `interest`): the edge reference.
     last: u32,
+    /// `drained` / `filled` as of that scan.
+    seen: (u32, u32),
 }
 
 pub struct EpollSet<T> {
@@ -102,7 +115,7 @@ impl<T> EpollSet<T> {
         if self.watches.len() >= MAX_WATCHES {
             return Err(ENOSPC);
         }
-        self.watches.push(Watch { fd, target, events, data, armed: true, last: 0 });
+        self.watches.push(Watch { fd, target, events, data, armed: true, last: 0, seen: (0, 0) });
         Ok(())
     }
 
@@ -130,18 +143,18 @@ impl<T> EpollSet<T> {
 
     /// Whether any armed entry is ready right now (level semantics): what a
     /// nested epoll descriptor answers to poll / select / epoll.
-    pub fn any_ready(&self, mut probe: impl FnMut(&T) -> Option<u32>) -> bool {
+    pub fn any_ready(&self, mut probe: impl FnMut(&T) -> Option<Probe>) -> bool {
         self.watches
             .iter()
-            .any(|w| w.armed && probe(&w.target).map_or(false, |st| st & interest(w.events) != 0))
+            .any(|w| w.armed && probe(&w.target).map_or(false, |st| st.bits & interest(w.events) != 0))
     }
 
     /// One scan: up to `max` (events, data) pairs.  `probe` answers the
     /// readiness bits of a target (EPOLLIN / OUT / ERR / HUP / RDHUP), or
     /// `None` when it is gone -- the entry is then dropped.
-    pub fn collect(&mut self, max: usize, mut probe: impl FnMut(&T) -> Option<u32>) -> Vec<(u32, u64)> {
+    pub fn collect(&mut self, max: usize, mut probe: impl FnMut(&T) -> Option<Probe>) -> Vec<(u32, u64)> {
         let n = self.watches.len();
-        let states: Vec<Option<u32>> = self.watches.iter().map(|w| probe(&w.target)).collect();
+        let states: Vec<Option<Probe>> = self.watches.iter().map(|w| probe(&w.target)).collect();
         let start = if n == 0 { 0 } else { self.cursor % n };
         let mut out = Vec::new();
         let mut next = start;
@@ -155,7 +168,14 @@ impl<T> EpollSet<T> {
             if !w.armed {
                 continue;
             }
-            let cur = st & interest(w.events);
+            let cur = st.bits & interest(w.events);
+            if st.drained != w.seen.0 {
+                w.last &= !EPOLLIN;
+            }
+            if st.filled != w.seen.1 {
+                w.last &= !EPOLLOUT;
+            }
+            w.seen = (st.drained, st.filled);
             let rep = if w.events & EPOLLET != 0 { cur & !w.last } else { cur };
             w.last = cur;
             if rep != 0 {

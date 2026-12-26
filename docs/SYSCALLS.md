@@ -17,8 +17,8 @@ Linux-like, x86-64 `syscall` instruction:
 | `rcx`, `r11` | clobbered by the CPU |
 
 * Success returns a value `>= 0`; failure returns `-errno` (Linux numbering).
-* An unknown number returns `-ENOSYS`. Numbers 0..145 are assigned (the tables below
-  list them); 146 and up are not.
+* An unknown number returns `-ENOSYS`. Numbers 0..166 are assigned (the tables below
+  list them); 167 and up are not.
 * A pending signal is delivered between the return value and `sysretq`.
 * `exit` never returns. `execve` returns only on failure, and the caller is
   then untouched.
@@ -78,7 +78,7 @@ Linux-like, x86-64 `syscall` instruction:
 |---|------|-------|
 | 1 | `write(fd, buf, len)` | `SIGPIPE` rule on pipes |
 | 13 | `read(fd, buf, len)` | |
-| 14 | `open(path, flags)` | `O_NONBLOCK`, `O_CLOEXEC`, `O_DIRECTORY` (0x2000: `-ENOTDIR` unless the path is a directory, device nodes included; with `O_CREATE` `-EINVAL`; not kept in `F_GETFL`) supported |
+| 14 | `open(path, flags, mode)` | `mode` (for a file it creates, umask applied) counts only when its upper 32 bits are `0x4D4F4445`, as mlibc sends it; otherwise 0666. `O_NONBLOCK`, `O_CLOEXEC`, `O_DIRECTORY` (0x2000: `-ENOTDIR` unless the path is a directory, device nodes included; with `O_CREATE` `-EINVAL`; not kept in `F_GETFL`) supported |
 | 15 | `close(fd)` | |
 | 16 | `lseek(fd, off, whence)` | |
 | 17 | `dup(fd)` | |
@@ -133,7 +133,7 @@ Implemented in `user/fd/epoll.rs` over the host-tested interest list
 | 128 | `timerfd_gettime(fd, cur)` | time left until the next expiry (0 when disarmed) and the interval |
 | 129 | `signalfd4(fd, mask, sizemask, flags)` | `flags` (4th argument) in `r10`; `fd` -1 makes a new descriptor, another `fd` must be a signalfd and only gets a new mask; `sizemask` must be 8, else `-EINVAL`; `SFD_NONBLOCK` / `SFD_CLOEXEC` accepted with both the Linux and this port's values, like eventfd; any other flag bit `-EINVAL` (`user/fd/signalfd.rs`, rules in `user/signalfd_core.rs`, `make signalfdtest`) |
 
-| 130 | `openat(dirfd, path, flags)` | `open` with a relative path resolved against `dirfd` (`AT_FDCWD` = -100, or an open directory; an absolute path ignores it); same flags as 14 |
+| 130 | `openat(dirfd, path, flags, mode)` | `open` with a relative path resolved against `dirfd` (`AT_FDCWD` = -100, or an open directory; an absolute path ignores it); same flags as 14 |
 | 131 | `fstatat(dirfd, path, buf, flags)` | flags (4th argument) in `r10`: `AT_SYMLINK_NOFOLLOW` (= lstat), `AT_EMPTY_PATH` (= fstat of `dirfd`) |
 | 132 | `mkdirat(dirfd, path, mode)` | as 31 |
 | 133 | `unlinkat(dirfd, path, flags)` | `AT_REMOVEDIR` = rmdir, else unlink |
@@ -149,6 +149,29 @@ Implemented in `user/fd/epoll.rs` over the host-tested interest list
 | 143 | `shmdt(addr)` | `addr` must be the start of an attachment |
 | 144 | `shmctl(id, cmd, buf)` | `IPC_RMID` (deferred to the last detach), `IPC_SET`, `IPC_STAT`, `IPC_INFO`, `SHM_INFO`, `SHM_STAT[_ANY]`, `SHM_LOCK/UNLOCK` (root, no-op); Linux x86-64 `shmid64_ds` |
 | 145 | `pselect(nfds, r, w, e, timeval, sigmask)` | 4th..6th arguments in `r10`, `r8`, `r9`; `select` with the blocked mask swapped for `sigmask` (8 bytes, kernel bit order) for the call, restored after the handler on `-EINTR` (like `epoll_pwait`); `sigmask` NULL is plain `select` (42). mlibc turns the timespec into the timeval |
+| 146 | `getsid(pid)` | 0 = the caller |
+| 147 | `pread(fd, buf, len, off)` | files only (`-ESPIPE` otherwise); the offset does not move; at most 256 KiB per call |
+| 148 | `pwrite(fd, buf, len, off)` | same; `O_APPEND` does not matter (POSIX) |
+| 149 | `fstatfs(fd, buf)` | `statfs` (48) by descriptor |
+| 150 | `flock(fd, op)` | whole-file advisory locks; the owner is the open file description, released with its last descriptor; `LOCK_NB` gives `-EAGAIN` |
+| 151 | `mknodat(dirfd, path, mode, dev)` | regular files and FIFOs; devices and sockets `-EPERM`. ext4 and tmpfs |
+| 152 | `sigsuspend(&mask)` | 8 bytes, kernel bit order; always `-EINTR`, ignored signals do not end it |
+| 153 | `sigpending(&mask)` | 8 bytes, kernel bit order |
+| 154 | `sigqueue(pid, sig, value)` | one process; a pending signal keeps its latest value only |
+| 155 | `setpriority(which, who, nice)` | -20..19; lowering needs root (`-EACCES`). The scheduler has 4 levels: only nice >= 10 and <= -10 change the level |
+| 156 | `getpriority(which, who)` | returns `20 - nice` |
+| 157 | `waitid(idtype, id, &siginfo, options)` | `P_ALL`, `P_PID`, `P_PGID`; `WNOHANG`, `WNOWAIT`; nothing stops here, so `WSTOPPED` / `WCONTINUED` find nothing |
+| 158 | `chroot(path)` | root only; the whole process; absolute symlinks and `..` stay inside, `getcwd` is relative to it; a Linux-ABI program cannot start inside |
+| 159 | `clock_settime(clock, &ts)` | `CLOCK_REALTIME`, root only; the RTC chip is not written |
+| 160 | `timer_create(clock, &ev, &id)` | `ev` = value u64, notify i32, signo i32, tid u64 (NULL = `SIGALRM`); 10 ms resolution, 64 per process |
+| 161 | `timer_settime(id, flags, &new, &old)` | `TIMER_ABSTIME` = 1 |
+| 162 | `timer_gettime(id, &spec)` | |
+| 163 | `timer_delete(id)` | |
+| 164 | `timer_getoverrun(id)` | |
+| 165 | `msync(addr, len, flags)` | checks the range; shared writable mappings are tmpfs frames, already the file |
+| 166 | `mremap(old, old_len, new_len, flags, new_addr)` | shrinks anything; grows or moves private anonymous memory only |
+
+`TIOCSWINSZ` sends `SIGWINCH` to the terminal's foreground group when the size changes.
 
 The *at() family (`user/fd/at.rs`): a `dirfd` other than `AT_FDCWD` must be a descriptor of an open
 directory (`-EBADF` if closed, `-ENOTDIR` if not a directory). The base is the path the directory was
@@ -166,9 +189,10 @@ Differences from Linux:
   descriptor on the watched description is closed (as on Linux), and `DEL` /
   `MOD` match on (fd number, description);
 * readiness is sampled when somebody waits (the same probe as `poll`), so
-  `EPOLLET` reports the bits that turned on since the *previous wait*: a rise
-  and fall between two waits is not seen, and a second write to an already
-  readable pipe is not a new edge;
+  `EPOLLET` reports the bits that turned on since the *previous wait*, plus
+  those that came back after the program drained (or filled) the description in
+  between: reading until `-EAGAIN`, or to the last byte, always arms the next
+  edge. More data on a description that was not drained is not a new edge;
 * a timeout is honoured in full, like `poll` and `select`; a negative one waits
   for an event;
 * `epoll_pwait` swaps the blocked mask for the call. When a signal ends the

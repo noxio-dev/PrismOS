@@ -127,6 +127,23 @@ pub fn set_cred_hook(f: fn() -> Cred) {
     CRED_HOOK.store(f as usize, Ordering::Relaxed);
 }
 
+static ROOT_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+/// Install the "what is the current process's chroot" source.
+pub fn set_root_hook(f: fn() -> Option<String>) {
+    ROOT_HOOK.store(f as usize, Ordering::Relaxed);
+}
+
+fn proc_root() -> Option<String> {
+    let p = ROOT_HOOK.load(Ordering::Relaxed);
+    if p == 0 {
+        return None;
+    }
+    // SAFETY: only `set_root_hook` writes this, always with a valid `fn() -> Option<String>`.
+    let f: fn() -> Option<String> = unsafe { core::mem::transmute::<usize, fn() -> Option<String>>(p) };
+    f()
+}
+
 /// The caller's credentials.
 pub fn cred() -> Cred {
     let p = CRED_HOOK.load(Ordering::Relaxed);
@@ -270,6 +287,8 @@ pub enum FileType {
     /// A device node (phase 2.6): the number is the device id (1 = console,
     /// 2 = null, 3 = zero, see fs/devfs.rs).  Only devfs produces these.
     Dev(u32),
+    /// A named pipe.
+    Fifo,
     Other,
 }
 
@@ -330,6 +349,10 @@ pub trait FileSystem {
     }
     fn create(&mut self, _dir: u64, _name: &str, _mode: u16) -> FsResult<u64> {
         Err(FsError::ReadOnly)
+    }
+    /// Make a named pipe: a node without data (its type is `Fifo`).
+    fn mkfifo(&mut self, _dir: u64, _name: &str, _mode: u16) -> FsResult<u64> {
+        Err(FsError::Unsupported)
     }
     fn mkdir(&mut self, _dir: u64, _name: &str, _mode: u16) -> FsResult<u64> {
         Err(FsError::ReadOnly)
@@ -432,6 +455,23 @@ pub fn normalize(cwd: &str, path: &str) -> String {
     out
 }
 
+/// `normalize` for a process whose "/" is the directory `root` (chroot): an
+/// absolute path starts at `root`, and `..` never climbs above it.  A `cwd`
+/// outside of `root` resolves in the real tree, as on Linux.
+pub fn normalize_in(root: &str, cwd: &str, path: &str) -> String {
+    let below = match cwd.strip_prefix(root) {
+        Some(r) if r.is_empty() || r.starts_with('/') => r,
+        _ if path.starts_with('/') => "",
+        _ => return normalize(cwd, path),
+    };
+    let inner = normalize(below, path);
+    let mut out = String::from(root);
+    if inner != "/" {
+        out.push_str(&inner);
+    }
+    out
+}
+
 /// Split a normalized absolute path into (parent, leaf).  The root has no
 /// leaf.
 pub fn split_parent(path: &str) -> Option<(&str, &str)> {
@@ -499,6 +539,8 @@ pub enum Whence {
 pub enum Opened {
     File(usize),
     Dev(u32),
+    /// A named pipe: the mount id and inode that identify it.
+    Fifo(u32, u64),
 }
 
 struct OpenFile {
@@ -639,6 +681,16 @@ impl Vfs {
 
     /// Resolve an absolute normalized path to (mount index, inode).
     fn walk(&mut self, path: &str, follow_last: bool) -> FsResult<(usize, u64)> {
+        self.walk_named(path, follow_last).map(|(mi, ino, _)| (mi, ino))
+    }
+
+    /// The path of `path` with every symlink resolved.
+    pub fn real_path(&mut self, path: &str) -> FsResult<String> {
+        self.walk_named(path, true).map(|(_, _, p)| p)
+    }
+
+    /// `walk`, plus the resolved path itself.
+    fn walk_named(&mut self, path: &str, follow_last: bool) -> FsResult<(usize, u64, String)> {
         let mut path = String::from(path);
         let mut depth = 0u32;
         let who = cred();
@@ -671,17 +723,20 @@ impl Vfs {
                         return Err(FsError::Loop);
                     }
                     let target = fs.readlink(child)?;
-                    let mut np = if target.starts_with('/') { target } else { join(&consumed, &target) };
+                    let mut np = target;
                     for r in &comps[i + 1..] {
                         np = join(&np, r);
                     }
-                    path = normalize("/", &np);
+                    path = match proc_root() {
+                        Some(jail) => normalize_in(&jail, &consumed, &np),
+                        None => normalize(&consumed, &np),
+                    };
                     continue 'restart;
                 }
                 consumed = join(&consumed, c);
                 ino = child;
             }
-            return Ok((mi, ino));
+            return Ok((mi, ino, consumed));
         }
     }
 
@@ -885,6 +940,32 @@ impl Vfs {
         }
         let _ = self.close(fd);
         res
+    }
+
+    pub fn mkfifo(&mut self, path: &str, mode: u16) -> FsResult<()> {
+        let p = normalize("/", path);
+        if self.is_mountpoint(&p) {
+            return Err(FsError::Exists);
+        }
+        let (mi, dir, leaf) = self.walk_parent(&p)?;
+        self.check_dir_write(mi, dir)?;
+        let ino = self.mounts[mi].fs.mkfifo(dir, &leaf, mode)?;
+        self.own_new(mi, ino);
+        Ok(())
+    }
+
+    /// Keep an inode alive while something other than a table slot uses it
+    /// (an open FIFO), and let go of it.
+    pub fn hold(&mut self, key: (u32, u64)) {
+        if let Ok(mi) = self.mount_index(key.0) {
+            self.mounts[mi].fs.open_ref(key.1);
+        }
+    }
+
+    pub fn unhold(&mut self, key: (u32, u64)) {
+        if let Ok(mi) = self.mount_index(key.0) {
+            self.mounts[mi].fs.close_ref(key.1);
+        }
     }
 
     pub fn create(&mut self, path: &str, mode: u16) -> FsResult<()> {
@@ -1167,7 +1248,7 @@ impl Vfs {
             Opened::File(fd) => Ok(fd),
             // Devices go through the descriptor layer, never through the
             // plain table API (nothing here could serve their I/O).
-            Opened::Dev(_) => Err(FsError::Unsupported),
+            Opened::Dev(_) | Opened::Fifo(..) => Err(FsError::Unsupported),
         }
     }
 
@@ -1246,6 +1327,9 @@ impl Vfs {
         if let FileType::Dev(id) = st.ftype {
             return Ok(Opened::Dev(id));
         }
+        if st.ftype == FileType::Fifo && !path_only {
+            return Ok(Opened::Fifo(self.mounts[mi].id, ino));
+        }
         let is_dir = st.ftype == FileType::Dir;
         if is_dir && flags & O_WRITE != 0 {
             return Err(FsError::IsDir);
@@ -1283,6 +1367,37 @@ impl Vfs {
             }
             _ => Err(FsError::BadFd),
         }
+    }
+
+    /// What identifies the file behind a slot: mount id and inode.
+    pub fn file_key(&self, fd: usize) -> FsResult<(u32, u64)> {
+        self.file(fd).map(|f| (f.mount, f.ino))
+    }
+
+    /// `file_key` by path (a last symlink is not followed).
+    pub fn path_key(&mut self, path: &str) -> FsResult<(u32, u64)> {
+        let (mi, ino) = self.walk(path, false)?;
+        Ok((self.mounts[mi].id, ino))
+    }
+
+    /// `statfs` by descriptor: the numbers, the file system's name, read-only.
+    pub fn statfs_fd(&mut self, fd: usize) -> FsResult<(StatFs, &'static str, bool)> {
+        let mid = self.file(fd)?.mount;
+        let mi = self.mount_index(mid)?;
+        let fs = &mut self.mounts[mi].fs;
+        Ok((fs.statfs()?, fs.fs_name(), fs.read_only()))
+    }
+
+    /// Positional `write_behind`: the description's offset does not move, and
+    /// O_APPEND does not matter (POSIX).
+    pub fn pwrite_behind(&mut self, fd: usize, off: u64, data: &[u8]) -> FsResult<usize> {
+        let f = self.file(fd)?;
+        if f.flags & O_WRITE == 0 {
+            return Err(FsError::BadFd);
+        }
+        let (mid, ino) = (f.mount, f.ino);
+        let mi = self.mount_index(mid)?;
+        self.mounts[mi].fs.write_behind(ino, off, data)
     }
 
     /// The frame behind page `index` of an open file (MAP_SHARED, phase 2.2).

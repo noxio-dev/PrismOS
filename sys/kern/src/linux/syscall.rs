@@ -82,7 +82,7 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
         SYS_READ => -(ENOSYS as i64),
         SYS_WRITE => fd::sys_write(a0, a1, a2),
         SYS_WRITEV => fd::sys_writev(a0, a1, a2),
-        SYS_OPEN => prism_open(a0, a1),
+        SYS_OPEN => prism_open(a0, a1, 0),
         SYS_MMAP => sysc::sys_mmap([
             a0, a1, a2, a3, a4, a5,
         ]),

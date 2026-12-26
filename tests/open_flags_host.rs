@@ -58,7 +58,7 @@ fn fresh() -> Vfs {
 fn open_close(v: &mut Vfs, path: &str, flags: u32) -> FsResult<()> {
     match v.open_desc(path, flags)? {
         Opened::File(fd) => v.close(fd).map(|_| ()),
-        Opened::Dev(_) => Ok(()),
+        Opened::Dev(_) | Opened::Fifo(..) => Ok(()),
     }
 }
 

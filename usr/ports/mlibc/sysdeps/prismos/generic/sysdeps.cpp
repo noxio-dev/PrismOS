@@ -55,8 +55,8 @@
  *     flags, restorer, 8-byte mask -- exactly this port's ksigaction;
  *   * sigprocmask exchanges the low 8 bytes of a sigset_t;
  *   * select takes a struct timeval, poll a millisecond timeout;
- *   * open() takes no mode (mkdir does), and the O_* values are the
- *     kernel's own, defined in this port's abi-bits/fcntl.h.
+ *   * open()'s mode carries a tag in its upper half (open_mode below), and
+ *     the O_* values are the kernel's own (this port's abi-bits/fcntl.h).
  */
 
 namespace {
@@ -114,6 +114,10 @@ struct ksigaction {
  * kernel's SIGSTKFLT and sigtimedwait never saw a child die. */
 inline uint64_t mask_to_kernel(uint64_t m) { return m << 1; }
 inline uint64_t mask_from_kernel(uint64_t m) { return m >> 1; }
+
+/* open()'s mode: "MODE" in the upper half tells the kernel that there is one
+ * (callers of the raw system call may leave garbage in the register). */
+inline unsigned long open_mode(mode_t mode) { return 0x4D4F444500000000UL | (mode & 07777); }
 
 /* "/dev/pts/<index>" into `out`; answers the length (without the NUL), or
  * -1 when it does not fit.  Hand-formatted: the sysdep layer avoids stdio. */
@@ -221,10 +225,9 @@ int Sysdeps<Writev>::operator()(int fd, const struct iovec *iovs, int iovc, ssiz
         return 0;
 }
 
-int Sysdeps<Open>::operator()(const char *pathname, int flags, mode_t, int *fd) {
-        /* The kernel's open() takes two arguments -- no mode (mkdir carries
-         * it); the O_* bits here are already the kernel's own values. */
-        auto ret = sys(PRISM_SYS_OPEN, pathname, flags);
+int Sysdeps<Open>::operator()(const char *pathname, int flags, mode_t mode, int *fd) {
+        /* The O_* bits here are already the kernel's own values. */
+        auto ret = sys(PRISM_SYS_OPEN, pathname, flags, open_mode(mode));
         if(int e = sc_error(ret); e)
                 return e;
         *fd = static_cast<int>(ret);
@@ -1133,9 +1136,8 @@ int Sysdeps<Readlink>::operator()(const char *path, void *buffer, size_t max_siz
         return 0;
 }
 
-int Sysdeps<Openat>::operator()(int dirfd, const char *path, int flags, mode_t, int *fd) {
-        /* Like Open: no mode on the wire; the O_* bits are the kernel's. */
-        auto ret = sys(PRISM_SYS_OPENAT, dirfd, path, flags);
+int Sysdeps<Openat>::operator()(int dirfd, const char *path, int flags, mode_t mode, int *fd) {
+        auto ret = sys(PRISM_SYS_OPENAT, dirfd, path, flags, open_mode(mode));
         if(int e = sc_error(ret); e)
                 return e;
         *fd = static_cast<int>(ret);
@@ -1569,17 +1571,6 @@ int Sysdeps<GetLoadavg>::operator()(double *samples) {
         for(int i = 0; i < 3; i++)
                 samples[i] = parse_load(p);
         return 0;
-}
-
-/* getifaddrs(): PrismOS has no network stack, so the interface list is
- * empty rather than a missing sysdep. */
-int Sysdeps<Getifaddrs>::operator()(struct ifaddrs **out) {
-        *out = nullptr;
-        return 0;
-}
-
-void Sysdeps<Freeifaddrs>::operator()(struct ifaddrs *ifa) {
-        (void)ifa;
 }
 
 int Sysdeps<MemfdCreate>::operator()(const char *name, int flags, int *fd) {

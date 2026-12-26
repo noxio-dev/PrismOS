@@ -73,7 +73,10 @@ pub(crate) fn user_path_at(dirfd: u64, ptr: u64) -> Result<String, i64> {
         return Ok(process::abs_current(&raw));
     }
     let base = dir_base(dirfd)?;
-    Ok(crate::fs::vfs::normalize(&base, &raw))
+    Ok(match process::current_root() {
+        Some(root) => crate::fs::vfs::normalize_in(&root, &base, &raw),
+        None => crate::fs::vfs::normalize(&base, &raw),
+    })
 }
 
 /// An empty path with AT_EMPTY_PATH names the descriptor itself.

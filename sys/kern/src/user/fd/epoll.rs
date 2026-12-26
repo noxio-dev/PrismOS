@@ -21,15 +21,21 @@
 //
 // Not here (answered honestly): epoll_pwait with a signal mask, EPOLLEXCLUSIVE
 // and EPOLLWAKEUP (accepted, no effect), regular files and directories
-// (-EPERM, like Linux).  Edge-triggered readiness is sampled when somebody
-// waits: a rise and fall between two waits is not seen.
+// (-EPERM, like Linux).
+//
+// Edge-triggered readiness is sampled when somebody waits, which alone would
+// lose an edge: the reader drains the file, the writer refills it before the
+// next wait, and both samples say "readable" (the X server then never read
+// that client again).  So a description watched with EPOLLET counts the
+// moments it ran dry or full (`note_in` / `note_out`, called after each read
+// and write), and the core takes "ready" after such a moment for a new edge.
 
 use alloc::rc::{Rc, Weak};
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use super::{copy_in, copy_out, desc_of_or_errno, desc_ready, park_once, uptime_ms, FileDesc, Kind};
-use super::{EINTR, EMFILE, EPERM, WAIT_MAX_MS};
+use super::{EAGAIN, EINTR, EMFILE, EPERM, WAIT_MAX_MS};
 use crate::fs::vfs::{O_READ, O_WRITE};
 use crate::user::epoll_core::*;
 use crate::user::process;
@@ -58,7 +64,7 @@ pub(super) fn new_set() -> Rc<RefCell<Set>> {
 }
 
 /// Readiness of one target as epoll bits; `None` once it is gone.
-fn probe(w: &Weak<FileDesc>) -> Option<u32> {
+fn probe(w: &Weak<FileDesc>) -> Option<Probe> {
     let d = w.upgrade()?;
     let r = desc_ready(&d);
     let mut b = 0;
@@ -74,7 +80,40 @@ fn probe(w: &Weak<FileDesc>) -> Option<u32> {
     if r.hup {
         b |= EPOLLHUP | EPOLLRDHUP;
     }
-    Some(b)
+    Some(Probe { bits: b, drained: d.edge.drained.get(), filled: d.edge.filled.get() })
+}
+
+/// What an edge-triggered watcher has to know about a description.
+#[derive(Default)]
+pub(super) struct Edge {
+    /// Some epoll watches it with EPOLLET: the counters are kept.
+    watched: Cell<bool>,
+    drained: Cell<u32>,
+    filled: Cell<u32>,
+}
+
+/// After a read / recvmsg / accept on `fd` that answered `r`.
+pub fn note_in(fd: u64, r: i64) -> i64 {
+    if let Some(d) = watched(fd) {
+        if r == -EAGAIN || !desc_ready(&d).read {
+            d.edge.drained.set(d.edge.drained.get().wrapping_add(1));
+        }
+    }
+    r
+}
+
+/// After a write / sendmsg on `fd` that answered `r`.
+pub fn note_out(fd: u64, r: i64) -> i64 {
+    if let Some(d) = watched(fd) {
+        if r == -EAGAIN || !desc_ready(&d).write {
+            d.edge.filled.set(d.edge.filled.get().wrapping_add(1));
+        }
+    }
+    r
+}
+
+fn watched(fd: u64) -> Option<Rc<FileDesc>> {
+    super::desc_of(fd as usize).filter(|d| d.edge.watched.get())
 }
 
 /// What an epoll descriptor itself answers to poll / select / epoll: readable
@@ -150,6 +189,9 @@ pub fn sys_epoll_ctl(epfd: u64, op: u64, fd: u64, ev_p: u64) -> i64 {
     }
     if op == EPOLL_CTL_ADD && watches_transitively(&tgt, &ep, 0) {
         return -ELOOP;
+    }
+    if events & EPOLLET != 0 {
+        tgt.edge.watched.set(true);
     }
     let me = Rc::downgrade(&tgt);
     let same = |a: &Weak<FileDesc>, b: &Weak<FileDesc>| a.ptr_eq(b);

@@ -57,6 +57,7 @@ pub const EXT4_EA_INODE_FL: u32 = 0x0020_0000;
 
 // i_mode
 pub const S_IFMT: u16 = 0xF000;
+pub const S_IFIFO: u16 = 0x1000;
 pub const S_IFREG: u16 = 0x8000;
 pub const S_IFDIR: u16 = 0x4000;
 pub const S_IFLNK: u16 = 0xA000;
@@ -109,6 +110,7 @@ pub fn file_type_of(mode: u16) -> FileType {
         S_IFREG => FileType::Regular,
         S_IFDIR => FileType::Dir,
         S_IFLNK => FileType::Symlink,
+        S_IFIFO => FileType::Fifo,
         _ => FileType::Other,
     }
 }
@@ -118,6 +120,7 @@ pub fn dirent_to_file_type(t: u8) -> FileType {
         FT_REG => FileType::Regular,
         FT_DIR => FileType::Dir,
         FT_SYMLINK => FileType::Symlink,
+        5 => FileType::Fifo,
         _ => FileType::Other,
     }
 }

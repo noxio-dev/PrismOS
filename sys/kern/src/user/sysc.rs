@@ -674,6 +674,35 @@ pub fn sys_chdir(path_p: u64) -> i64 {
     }
 }
 
+/// `chroot(path)` (syscall 158): what "/" means from now on for this process
+/// and its children.  Root only (-EPERM).  As on Linux the cwd does not move:
+/// the caller follows with chdir("/").
+pub fn sys_chroot(path_p: u64) -> i64 {
+    let abs = match crate::user::fd::user_path(path_p) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    match crate::fs::fsys::vfs().stat(&abs) {
+        Ok(st) if st.ftype == FileType::Dir => {}
+        Ok(_) => return -ENOTDIR,
+        Err(e) => return -crate::user::fd::fs_errno(e),
+    }
+    // The root is compared with resolved paths: no symlink may stay in it.
+    let real = match crate::fs::fsys::vfs().real_path(&abs) {
+        Ok(p) => p,
+        Err(e) => return -crate::user::fd::fs_errno(e),
+    };
+    let Some(cur) = process::current() else { return -EFAULT };
+    if cur.cred.euid != 0 {
+        return -1; // EPERM
+    }
+    let root = if real == "/" { String::new() } else { real };
+    // One root per process: every thread of the group moves.
+    process::for_siblings(|p| p.root = root.clone());
+    cur.root = root;
+    0
+}
+
 /// `getcwd(buf, size)` (syscall 25): the absolute cwd, NUL-terminated;
 /// returns its length including the NUL (the raw-Linux contract), or
 /// -ERANGE / -EFAULT.
@@ -682,6 +711,9 @@ pub fn sys_getcwd(buf: u64, size: u64) -> i64 {
         let Some(cur) = process::current() else { return -EFAULT };
         if cur.cwd.is_empty() { String::from("/") } else { cur.cwd.clone() }
     };
+    // Inside a chroot: the path from the new root, or -ENOENT when the cwd was
+    // left outside of it (glibc's answer to the kernel's "(unreachable)").
+    let Some(cwd) = process::visible_path(&cwd) else { return -2 };
     let need = cwd.len() + 1;
     if (size as usize) < need {
         return -ERANGE;
@@ -855,6 +887,103 @@ pub fn sys_mprotect(addr: u64, len: u64, prot: u64) -> i64 {
     }
 }
 
+// ---------------------------------------------------------- msync, mremap
+
+/// `msync(addr, len, flags)` (syscall 165).  The only writable shared file
+/// mappings are of tmpfs files, whose frames *are* the file: there is nothing
+/// to write back, so this checks its arguments like Linux and answers 0.
+pub fn sys_msync(addr: u64, len: u64, flags: u64) -> i64 {
+    const MS_ASYNC: u64 = 1;
+    const MS_INVALIDATE: u64 = 2;
+    const MS_SYNC: u64 = 4;
+    if flags & !(MS_ASYNC | MS_INVALIDATE | MS_SYNC) != 0
+        || flags & (MS_ASYNC | MS_SYNC) == (MS_ASYNC | MS_SYNC)
+        || addr & (PAGE - 1) != 0
+    {
+        return -EINVAL;
+    }
+    if len == 0 {
+        return 0;
+    }
+    match lock_range(addr, len) {
+        Some((s, e)) if range_mapped(s, e) => 0,
+        _ => -ENOMEM,
+    }
+}
+
+/// `mremap(old, old_len, new_len, flags, new_addr)` (syscall 166): shrink in
+/// place, grow in place when the space after is free, else (MREMAP_MAYMOVE)
+/// move.  Only private anonymous memory grows or moves; the pages are copied,
+/// the untouched ones stay lazy.  Other mappings answer -ENOMEM.
+pub fn sys_mremap(old: u64, old_len: u64, new_len: u64, flags: u64, new_addr: u64) -> i64 {
+    use crate::mem::vma::{Vma, VmaKind};
+    const MAYMOVE: u64 = 1;
+    const FIXED: u64 = 2;
+    if old & (PAGE - 1) != 0 || flags & !(MAYMOVE | FIXED) != 0 || flags & (MAYMOVE | FIXED) == FIXED {
+        return -EINVAL;
+    }
+    if old_len == 0 || new_len == 0 || old_len > 1 << 30 || new_len > 1 << 30 {
+        return if old_len > 1 << 30 || new_len > 1 << 30 { -ENOMEM } else { -EINVAL };
+    }
+    let (old_len, new_len) = (page_up(old_len), page_up(new_len));
+    let fixed = flags & FIXED != 0;
+    if fixed && (new_addr & (PAGE - 1) != 0 || (new_addr < old + old_len && old < new_addr + new_len)) {
+        return -EINVAL;
+    }
+    match lock_range(old, old_len) {
+        Some((s, e)) if range_mapped(s, e) => {}
+        _ => return -EFAULT,
+    }
+    if new_len == old_len && !fixed {
+        return old as i64;
+    }
+    if new_len < old_len && !fixed {
+        let r = sys_munmap(old + new_len, old_len - new_len);
+        return if r < 0 { r } else { old as i64 };
+    }
+    let Some(cur) = process::current() else { return -EFAULT };
+    let Some(aspace) = cur.aspace.as_mut() else { return -EFAULT };
+    let vma = match aspace.vm_find(old) {
+        Some(v) if v.kind == VmaKind::Anon && aspace.vm_covered(old, old + old_len) => v,
+        _ => return -ENOMEM,
+    };
+    let end = old + old_len;
+    let more = new_len.saturating_sub(old_len);
+    if !fixed && old + new_len <= MMAP_LIMIT && aspace.range_free(end, more) && !aspace.vm_overlaps(end, more) {
+        aspace.vm_insert(Vma { start: end, end: old + new_len, ..vma });
+        return old as i64;
+    }
+    if flags & MAYMOVE == 0 {
+        return -ENOMEM;
+    }
+    let to = match place_mapping(aspace, new_addr, new_len, if fixed { MAP_FIXED } else { 0 }) {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
+    aspace.vm_insert(Vma { start: to, end: to + new_len, w: true, ..vma });
+    let Some(mut page) = crate::user::fd::bulk_buf(PAGE as usize) else {
+        aspace.vm_remove_range(to, to + new_len);
+        return -ENOMEM;
+    };
+    let mut off = 0;
+    while off < old_len.min(new_len) {
+        // No entry at all: never touched, still reads as zeros at the new place.
+        if aspace.pte_raw(old + off).map_or(false, |(_, pte)| pte != 0)
+            && !(aspace.read(old + off, &mut page) && aspace.write(to + off, &page, false))
+        {
+            let _ = sys_munmap(to, new_len);
+            return -ENOMEM;
+        }
+        off += PAGE;
+    }
+    if !vma.w || vma.x {
+        let prot = PROT_READ | if vma.w { PROT_WRITE } else { 0 } | if vma.x { PROT_EXEC } else { 0 };
+        let _ = sys_mprotect(to, new_len, prot);
+    }
+    let _ = sys_munmap(old, old_len);
+    to as i64
+}
+
 // ---------------------------------------------------------- clock_gettime
 
 /// Unix nanoseconds at the clock's zero (boot): the RTC's reading, taken
@@ -885,6 +1014,40 @@ pub(crate) fn realtime_ns() -> u64 {
         unsafe { crate::arch::irq::restore(flags) };
     }
     RTC_ZERO_NS.load(Ordering::Relaxed) + crate::arch::clock::now_ns()
+}
+
+/// `realtime_ns` if something already asked for it, None while the RTC has
+/// not been read (early boot).
+pub(crate) fn realtime_started() -> Option<u64> {
+    if RTC_READ.load(Ordering::Acquire) { Some(realtime_ns()) } else { None }
+}
+
+/// `clock_settime(clk, ts)` (syscall 159): move CLOCK_REALTIME.  Root only.
+/// The RTC chip itself is not written, so the change lasts until the reboot.
+pub fn sys_clock_settime(clk: u64, ts: u64) -> i64 {
+    if clk != 0 {
+        return -EINVAL;
+    }
+    let mut b = [0u8; 16];
+    if !crate::user::fd::copy_in(ts, 0, &mut b) {
+        return -EFAULT;
+    }
+    let sec = i64::from_le_bytes(b[0..8].try_into().unwrap());
+    let nsec = i64::from_le_bytes(b[8..16].try_into().unwrap());
+    if !(0..1i64 << 33).contains(&sec) || !(0..1_000_000_000).contains(&nsec) {
+        return -EINVAL;
+    }
+    if process::current().map_or(true, |p| p.cred.euid != 0) {
+        return -1; // EPERM
+    }
+    let _ = realtime_ns(); // the RTC is read once: make it now, not over this
+    let now = crate::arch::clock::now_ns();
+    let want = sec as u64 * 1_000_000_000 + nsec as u64;
+    if want < now {
+        return -EINVAL; // before the boot: the anchor is unsigned
+    }
+    RTC_ZERO_NS.store(want - now, Ordering::Relaxed);
+    0
 }
 
 /// A DateTime in unix milliseconds (days_from_civil, Howard Hinnant's

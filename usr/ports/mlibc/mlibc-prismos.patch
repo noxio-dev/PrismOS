@@ -16,615 +16,183 @@ index 8e981a3c..78f77343 100644
  else
  	error('No sysdeps defined for OS: ' + host_machine.system())
  endif
-diff --git a/options/rtld/generic/linker.cpp b/options/rtld/generic/linker.cpp
-index cf503ee0..bb74f3e6 100644
---- a/options/rtld/generic/linker.cpp
-+++ b/options/rtld/generic/linker.cpp
-@@ -543,6 +543,17 @@ void ObjectRepository::_fetchFromPhdrs(SharedObject *object, void *phdr_pointer,
- 	// Note: the entry pointer is absolute and not relative to the base address.
- 	object->entry = entry_pointer;
+diff --git a/options/glibc/generic/resolv.cpp b/options/glibc/generic/resolv.cpp
+index 475cc370..87994279 100644
+--- a/options/glibc/generic/resolv.cpp
++++ b/options/glibc/generic/resolv.cpp
+@@ -1,16 +1,52 @@
++#include <netdb.h>
+ #include <resolv.h>
++#include <string.h>
+ #include <bits/ensure.h>
+ #include <mlibc/debug.hpp>
  
-+	// PrismOS (phase 3.3): static PIEs linked `--no-dynamic-linker` carry
-+	// no PT_PHDR (binutils only emits it beside a PT_INTERP), so the loop
-+	// below would leave baseAddress at 0 and every structure the Loader
-+	// touches would land on the raw, unrelocated VMAs -- the kernel's low
-+	// supervisor identity map answers the first read with a page fault.
-+	// For those binaries the ELF header IS the base: the link contract
-+	// puts the first PT_LOAD at vaddr 0, and __ehdr_start is exactly
-+	// where the kernel mapped it.
-+	bool seenPhdr = false;
-+	extern __attribute__((visibility("hidden"))) char __ehdr_start[];
+-int dn_expand(const unsigned char *, const unsigned char *,
+-		const unsigned char *, char *, int) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++// PrismOS: expand a DNS name (RFC 1035, 4.1.4).  Returns how many bytes it
++// takes where it stands, -1 when it is malformed or does not fit.
++int dn_expand(const unsigned char *msg, const unsigned char *end,
++		const unsigned char *src, char *dst, int space) {
++	auto p = src;
++	int used = -1, out = 0;
++	if(space <= 0)
++		return -1;
++	// Every jump goes to a place inside the message; more jumps than there
++	// are bytes means a loop.
++	for(auto hops = end - msg; p < end;) {
++		if(!*p) {
++			dst[out] = 0;
++			return used < 0 ? p + 1 - src : used;
++		}
++		if((*p & 0xc0) == 0xc0) {
++			if(p + 1 >= end || !hops--)
++				return -1;
++			if(used < 0)
++				used = p + 2 - src;
++			auto to = ((*p & 0x3f) << 8) | p[1];
++			if(to >= end - msg)
++				return -1;
++			p = msg + to;
++			continue;
++		}
++		int len = *p++;
++		if(len > 63 || len >= end - p || out + len + (out ? 1 : 0) >= space)
++			return -1;
++		if(out)
++			dst[out++] = '.';
++		memcpy(dst + out, p, len);
++		out += len;
++		p += len;
++	}
++	return -1;
+ }
+ 
++// PrismOS: raw queries are not implemented (getaddrinfo() has its own path);
++// an honest failure, not an abort.
+ int res_query(const char *, int, int, unsigned char *, int) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();	
++	h_errno = NO_RECOVERY;
++	return -1;
+ }
+ 
+ int res_init() {
+@@ -28,9 +64,26 @@ void res_nclose(res_state) {
+ 	return;
+ }
+ 
+-int dn_comp(const char *, unsigned char *, int, unsigned char **, unsigned char **) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++// PrismOS: encode a name.  Never compressed, which is always valid.
++int dn_comp(const char *src, unsigned char *dst, int space, unsigned char **, unsigned char **) {
++	int out = 0;
++	while(*src) {
++		int len = strcspn(src, ".");
++		if(!len && !src[1] && !out)
++			break; // "." alone: the root
++		if(!len || len > 63 || out + len + 2 > space || out + len + 2 > 255)
++			return -1;
++		dst[out++] = len;
++		memcpy(dst + out, src, len);
++		out += len;
++		src += len;
++		if(*src == '.')
++			src++;
++	}
++	if(out >= space)
++		return -1;
++	dst[out++] = 0;
++	return out;
+ }
+ 
+ /* Taken from musl */
+diff --git a/options/glibc/generic/stdio_ext.cpp b/options/glibc/generic/stdio_ext.cpp
+index ccb37257..fed62393 100644
+--- a/options/glibc/generic/stdio_ext.cpp
++++ b/options/glibc/generic/stdio_ext.cpp
+@@ -1,4 +1,5 @@
+ 
++#include <fcntl.h>
+ #include <mlibc/file-io.hpp>
+ #include <stdio_ext.h>
+ #include <bits/ensure.h>
+@@ -22,13 +23,19 @@ int __flbf(FILE *file_base) {
+ 	return file->bufmode() == mlibc::buffer_mode::line_buffer;
+ }
+ 
+-int __freadable(FILE *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++// PrismOS: the stream does not record its mode, the descriptor does.  A
++// stream without one (fmemopen) answers yes to both.
++static bool stream_allows(FILE *file, int only_other) {
++	int fd = fileno(file);
++	int flags = fd < 0 ? -1 : fcntl(fd, F_GETFL);
++	return flags < 0 || (flags & O_ACCMODE) != only_other;
+ }
+-int __fwritable(FILE *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
 +
- 	frg::optional<ptrdiff_t> dynamic_offset;
- 	frg::optional<ptrdiff_t> tls_offset;
++int __freadable(FILE *file) {
++	return stream_allows(file, O_WRONLY);
++}
++int __fwritable(FILE *file) {
++	return stream_allows(file, O_RDONLY);
+ }
  
-@@ -553,6 +564,7 @@ void ObjectRepository::_fetchFromPhdrs(SharedObject *object, void *phdr_pointer,
- 		case PT_PHDR:
- 			// Determine the executable's base address (in the PIE case) by comparing
- 			// the PHDR segment's load address against it's address in the ELF file.
-+			seenPhdr = true;
- 			object->baseAddress = reinterpret_cast<uintptr_t>(phdr_pointer) - phdr->p_vaddr;
- 			if(rtldConfig.debugVerbose)
- 				mlibc::infoLogger() << "rtld: Executable is loaded at "
-@@ -579,6 +591,9 @@ void ObjectRepository::_fetchFromPhdrs(SharedObject *object, void *phdr_pointer,
- 		}
+ int __freading(FILE *file_base) {
+@@ -56,9 +63,9 @@ int __fsetlocking(FILE *file_base, int state) {
  	}
- 
-+	if(!seenPhdr)
-+		object->baseAddress = reinterpret_cast<uintptr_t>(&__ehdr_start);
-+
- 	if(dynamic_offset)
- 		object->dynamic = (elf_dyn *)(object->baseAddress + *dynamic_offset);
- 	if(tls_offset)
-diff --git a/sysdeps/generic-helpers/include/generic-helpers/netlink.hpp b/sysdeps/generic-helpers/include/generic-helpers/netlink.hpp
-index a1af64d0..818cd164 100644
---- a/sysdeps/generic-helpers/include/generic-helpers/netlink.hpp
-+++ b/sysdeps/generic-helpers/include/generic-helpers/netlink.hpp
-@@ -18,58 +18,69 @@ namespace {
-  * Helper class for issuing rtnetlink requests and receiving replies.
-  */
- struct NetlinkHelper {
--	~NetlinkHelper() {
--		if(fd_)
--			close(*fd_);
--	}
--
--	bool send_request(int type) {
--		if(!fd_ || *fd_ == -1) {
--			int fd;
--			if(int e = mlibc::sysdep<Socket>(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE, &fd); e)
--				return false;
--			fd_ = fd;
--		}
--
--		struct NetlinkMessage {
--			nlmsghdr hdr;
--			rtgenmsg msg;
--		} request;
--
--		memset(&request, 0, sizeof(request));
--		request.hdr.nlmsg_flags = NLM_F_DUMP | NLM_F_REQUEST;
--		request.hdr.nlmsg_type = type;
--		request.hdr.nlmsg_len = NLMSG_LENGTH(sizeof(request) - sizeof(nlmsghdr));
--		request.msg.rtgen_family = AF_UNSPEC;
--
--		return send(fd_.value(), reinterpret_cast<void *>(&request), sizeof(request), 0) == sizeof(request);
--	}
--
--	bool recv(void cb(void *, const nlmsghdr *), void *ctx) {
--		ssize_t read;
--
--		while((read = ::recv(fd_.value(), reinterpret_cast<msghdr *>(data_.data()), data_.size(), 0)) > 0) {
--			auto hdr = reinterpret_cast<nlmsghdr *>(data_.data());
--
--			for(; NLMSG_OK(hdr, static_cast<size_t>(read)); hdr = NLMSG_NEXT(hdr, read)) {
--				if(hdr->nlmsg_type == NLMSG_DONE)
--					return true;
--				if(hdr->nlmsg_type == NLMSG_ERROR) {
--					nlmsgerr *err = reinterpret_cast<nlmsgerr *>(NLMSG_DATA(hdr));
--					mlibc::infoLogger() << "mlibc: NetlinkHelper received NLMSG_ERROR " << -err->error << ": "
--						<< strerror(-err->error) << frg::endlog;
--					return false;
--				}
--
--				cb(ctx, hdr);
--			}
--		}
--
--		return false;
--	}
-+        ~NetlinkHelper() {
-+                if(fd_)
-+                        close(*fd_);
-+        }
-+
-+        bool send_request(int type) {
-+                // PrismOS (phase 3.4): NetlinkHelper is a plain (non-template)
-+                // class, so the `if constexpr (usesRtNetlink)` at the call sites
-+                // (net-if.cpp's if_nameindex) cannot keep its methods out of the
-+                // build -- a sysdep that declares usesRtNetlink = false and still
-+                // builds mlibc's linux option would trip sysdep<Socket>'s static
-+                // assert while *compiling* this header.  The guard belongs here,
-+                // where the body lives: only a netlink-speaking sysdep compiles it.
-+                if constexpr (mlibc::SysdepTraits::usesRtNetlink) {
-+                        if(!fd_ || *fd_ == -1) {
-+                                int fd;
-+                                if(int e = mlibc::sysdep<Socket>(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE, &fd); e)
-+                                        return false;
-+                                fd_ = fd;
-+                        }
-+
-+                        struct NetlinkMessage {
-+                                nlmsghdr hdr;
-+                                rtgenmsg msg;
-+                        } request;
-+
-+                        memset(&request, 0, sizeof(request));
-+                        request.hdr.nlmsg_flags = NLM_F_DUMP | NLM_F_REQUEST;
-+                        request.hdr.nlmsg_type = type;
-+                        request.hdr.nlmsg_len = NLMSG_LENGTH(sizeof(request) - sizeof(nlmsghdr));
-+                        request.msg.rtgen_family = AF_UNSPEC;
-+
-+                        return send(fd_.value(), reinterpret_cast<void *>(&request), sizeof(request), 0) == sizeof(request);
-+                } else {
-+                        return false;
-+                }
-+        }
-+
-+        bool recv(void cb(void *, const nlmsghdr *), void *ctx) {
-+                ssize_t read;
-+
-+                while((read = ::recv(fd_.value(), reinterpret_cast<msghdr *>(data_.data()), data_.size(), 0)) > 0) {
-+                        auto hdr = reinterpret_cast<nlmsghdr *>(data_.data());
-+
-+                        for(; NLMSG_OK(hdr, static_cast<size_t>(read)); hdr = NLMSG_NEXT(hdr, read)) {
-+                                if(hdr->nlmsg_type == NLMSG_DONE)
-+                                        return true;
-+                                if(hdr->nlmsg_type == NLMSG_ERROR) {
-+                                        nlmsgerr *err = reinterpret_cast<nlmsgerr *>(NLMSG_DATA(hdr));
-+                                        mlibc::infoLogger() << "mlibc: NetlinkHelper received NLMSG_ERROR " << -err->error << ": "
-+                                                << strerror(-err->error) << frg::endlog;
-+                                        return false;
-+                                }
-+
-+                                cb(ctx, hdr);
-+                        }
-+                }
-+
-+                return false;
-+        }
- private:
--	frg::optional<int> fd_;
--	frg::array<uint8_t, 8192> data_;
-+        frg::optional<int> fd_;
-+        frg::array<uint8_t, 8192> data_;
- };
- 
- /**
-@@ -78,125 +89,125 @@ private:
-  * This can be used for implementing `sys_getifaddrs` if the OS supports rtnetlink.
-  */
- struct IfaddrHelper {
--	ifaddrs ifa = {};
-+        ifaddrs ifa = {};
- 
--	int if_index_;
-+        int if_index_;
- 
--	sockaddr_storage addr_;
--	sockaddr_storage netmask_;
--	sockaddr_storage broadcast_;
--	sockaddr_storage dest_addr_;
-+        sockaddr_storage addr_;
-+        sockaddr_storage netmask_;
-+        sockaddr_storage broadcast_;
-+        sockaddr_storage dest_addr_;
- 
--	char name_[IFNAMSIZ + 1];
-+        char name_[IFNAMSIZ + 1];
- 
- public:
--	explicit IfaddrHelper(ifaddrs **list) {
--		// append ourselves to the end of the chain
--		ifaddrs *last = *list;
--
--		if(last) {
--			while(last->ifa_next)
--				last = last->ifa_next;
--
--			last->ifa_next = &this->ifa;
--		} else {
--			*list = &this->ifa;
--		}
--	}
--
--	void set_broadcast_addr(int family, const void *data, size_t byteCount) {
--		ifa.ifa_broadaddr = copy_addr(family, data, byteCount, &broadcast_);
--	}
--
--	/**
--	 * Handler for IFA_ADDRESS.
--	 *
--	 * Sets the destination address, and provides the fallback for the local address if
--	 * it is not separately specified, via IFA_LOCAL and its handler.
--	 */
--	void set_addr(int family, const void *data, size_t bytes) {
--		if(ifa.ifa_addr == nullptr)
--			ifa.ifa_addr = copy_addr(family, data, bytes, &addr_);
--
--		ifa.ifa_dstaddr = copy_addr(family, data, bytes, &dest_addr_);
--	}
--
--	/**
--	 * Handler for IFA_LOCAL.
--	 *
--	 * Also sets the destination address, if appropriate; this will be overridden if a
--	 * destination address is specified, via IFA_ADDRESS and its handler.
--	 */
--	void set_local_address(int family, const void *data, size_t byteCount) {
--		// rtnetlink distinguishes the addresses IFA_ADDRESS and IFA_LOCAL
--		// - IFA_LOCAL is the local interface address.
--		// - IFA_ADDRESS is the prefix address:
--		//   - for a point-to-point connection, this is the destination address,
--		//   - while for a normally configured broadcast interface, it is the same as IFA_LOCAL.
--
--		// if we already have an ifa_addr, move it over to ifa_dstaddr
--		if(ifa.ifa_addr != nullptr)
--			ifa.ifa_dstaddr = reinterpret_cast<sockaddr *>(memcpy(&dest_addr_, &addr_, sizeof(addr_)));
--
--		ifa.ifa_addr = copy_addr(family, data, byteCount, &addr_);
--	}
--
--	void set_netmask(int family, size_t prefix_length) {
--		netmask_.ss_family = family;
--
--		auto dst = sockaddr_bytes(family, &netmask_);
--		// set as many complete bytes as needed to 255
--		memset(dst.data(), 0xFF, prefix_length / 8);
--
--		// if needed, set the last partial byte to its correct mask
--		if(prefix_length % 8)
--			dst[prefix_length/8] = (0xFF << (8 - (prefix_length % 8))) & 0xFF;
--
--		ifa.ifa_netmask = reinterpret_cast<sockaddr *>(&netmask_);
--	}
--
--	void set_packet_attrs(int ifindex, unsigned short hatype, unsigned char halen) {
--		sockaddr_ll *sll = reinterpret_cast<sockaddr_ll *>(&addr_);
--		sll->sll_ifindex = ifindex;
--		sll->sll_hatype = hatype;
--		sll->sll_halen = halen;
--	}
-+        explicit IfaddrHelper(ifaddrs **list) {
-+                // append ourselves to the end of the chain
-+                ifaddrs *last = *list;
-+
-+                if(last) {
-+                        while(last->ifa_next)
-+                                last = last->ifa_next;
-+
-+                        last->ifa_next = &this->ifa;
-+                } else {
-+                        *list = &this->ifa;
-+                }
-+        }
-+
-+        void set_broadcast_addr(int family, const void *data, size_t byteCount) {
-+                ifa.ifa_broadaddr = copy_addr(family, data, byteCount, &broadcast_);
-+        }
-+
-+        /**
-+         * Handler for IFA_ADDRESS.
-+         *
-+         * Sets the destination address, and provides the fallback for the local address if
-+         * it is not separately specified, via IFA_LOCAL and its handler.
-+         */
-+        void set_addr(int family, const void *data, size_t bytes) {
-+                if(ifa.ifa_addr == nullptr)
-+                        ifa.ifa_addr = copy_addr(family, data, bytes, &addr_);
-+
-+                ifa.ifa_dstaddr = copy_addr(family, data, bytes, &dest_addr_);
-+        }
-+
-+        /**
-+         * Handler for IFA_LOCAL.
-+         *
-+         * Also sets the destination address, if appropriate; this will be overridden if a
-+         * destination address is specified, via IFA_ADDRESS and its handler.
-+         */
-+        void set_local_address(int family, const void *data, size_t byteCount) {
-+                // rtnetlink distinguishes the addresses IFA_ADDRESS and IFA_LOCAL
-+                // - IFA_LOCAL is the local interface address.
-+                // - IFA_ADDRESS is the prefix address:
-+                //   - for a point-to-point connection, this is the destination address,
-+                //   - while for a normally configured broadcast interface, it is the same as IFA_LOCAL.
-+
-+                // if we already have an ifa_addr, move it over to ifa_dstaddr
-+                if(ifa.ifa_addr != nullptr)
-+                        ifa.ifa_dstaddr = reinterpret_cast<sockaddr *>(memcpy(&dest_addr_, &addr_, sizeof(addr_)));
-+
-+                ifa.ifa_addr = copy_addr(family, data, byteCount, &addr_);
-+        }
-+
-+        void set_netmask(int family, size_t prefix_length) {
-+                netmask_.ss_family = family;
-+
-+                auto dst = sockaddr_bytes(family, &netmask_);
-+                // set as many complete bytes as needed to 255
-+                memset(dst.data(), 0xFF, prefix_length / 8);
-+
-+                // if needed, set the last partial byte to its correct mask
-+                if(prefix_length % 8)
-+                        dst[prefix_length/8] = (0xFF << (8 - (prefix_length % 8))) & 0xFF;
-+
-+                ifa.ifa_netmask = reinterpret_cast<sockaddr *>(&netmask_);
-+        }
-+
-+        void set_packet_attrs(int ifindex, unsigned short hatype, unsigned char halen) {
-+                sockaddr_ll *sll = reinterpret_cast<sockaddr_ll *>(&addr_);
-+                sll->sll_ifindex = ifindex;
-+                sll->sll_hatype = hatype;
-+                sll->sll_halen = halen;
-+        }
- 
- private:
--	/**
--	 * Copy an address to its storage, and return a pointer to that.
--	 */
--	sockaddr *copy_addr(sa_family_t family, const void *data, size_t byteCount, sockaddr_storage *ss) {
--		ss->ss_family = family;
--
--		auto sb = sockaddr_bytes(family, ss);
--		memcpy(sb.data(), data, frg::min(byteCount, sb.size()));
--
--		if(family == AF_INET6 && (IN6_IS_ADDR_LINKLOCAL(data) || IN6_IS_ADDR_MC_LINKLOCAL(data))) {
--			reinterpret_cast<sockaddr_in6 *>(ss)->sin6_scope_id = if_index_;
--		}
--
--		return reinterpret_cast<sockaddr *>(ss);
--	}
--
--	/**
--	 * Retrieve an appropriately sized span for the sockaddr's addr
--	 */
--	frg::span<uint8_t> sockaddr_bytes(int family, sockaddr_storage *ss) {
--		if(family == AF_INET) {
--			sockaddr_in *ss4 = reinterpret_cast<sockaddr_in *>(ss);
--			return {reinterpret_cast<uint8_t *>(&ss4->sin_addr), sizeof(ss4->sin_addr)};
--		} else if(family == AF_INET6) {
--			sockaddr_in6 *ss6 = reinterpret_cast<sockaddr_in6 *>(ss);
--			return {reinterpret_cast<uint8_t *>(&ss6->sin6_addr), sizeof(ss6->sin6_addr)};
--		} else if(family == AF_PACKET) {
--			sockaddr_ll *sll = reinterpret_cast<sockaddr_ll *>(ss);
--			return {reinterpret_cast<uint8_t *>(&sll->sll_addr), sizeof(sll->sll_addr)};
--		} else {
--			mlibc::panicLogger() << "unimplemented family " << family << frg::endlog;
--			__builtin_unreachable();
--		}
--	}
-+        /**
-+         * Copy an address to its storage, and return a pointer to that.
-+         */
-+        sockaddr *copy_addr(sa_family_t family, const void *data, size_t byteCount, sockaddr_storage *ss) {
-+                ss->ss_family = family;
-+
-+                auto sb = sockaddr_bytes(family, ss);
-+                memcpy(sb.data(), data, frg::min(byteCount, sb.size()));
-+
-+                if(family == AF_INET6 && (IN6_IS_ADDR_LINKLOCAL(data) || IN6_IS_ADDR_MC_LINKLOCAL(data))) {
-+                        reinterpret_cast<sockaddr_in6 *>(ss)->sin6_scope_id = if_index_;
-+                }
-+
-+                return reinterpret_cast<sockaddr *>(ss);
-+        }
-+
-+        /**
-+         * Retrieve an appropriately sized span for the sockaddr's addr
-+         */
-+        frg::span<uint8_t> sockaddr_bytes(int family, sockaddr_storage *ss) {
-+                if(family == AF_INET) {
-+                        sockaddr_in *ss4 = reinterpret_cast<sockaddr_in *>(ss);
-+                        return {reinterpret_cast<uint8_t *>(&ss4->sin_addr), sizeof(ss4->sin_addr)};
-+                } else if(family == AF_INET6) {
-+                        sockaddr_in6 *ss6 = reinterpret_cast<sockaddr_in6 *>(ss);
-+                        return {reinterpret_cast<uint8_t *>(&ss6->sin6_addr), sizeof(ss6->sin6_addr)};
-+                } else if(family == AF_PACKET) {
-+                        sockaddr_ll *sll = reinterpret_cast<sockaddr_ll *>(ss);
-+                        return {reinterpret_cast<uint8_t *>(&sll->sll_addr), sizeof(sll->sll_addr)};
-+                } else {
-+                        mlibc::panicLogger() << "unimplemented family " << family << frg::endlog;
-+                        __builtin_unreachable();
-+                }
-+        }
- };
- 
- // We rely on the appended ifaddrs struct to actually be a IfaddrHelper
-@@ -206,109 +217,109 @@ static_assert(offsetof(IfaddrHelper, ifa) == 0);
-  * Callback function to be used with NetlinkHelper for implementing `sys_getifaddrs` by using rtnetlink.
-  */
- void getifaddrs_callback(void *context, const nlmsghdr *hdr) {
--	ifaddrs **out = reinterpret_cast<ifaddrs **>(context);
--
--	if(hdr->nlmsg_type == RTM_NEWLINK) {
--		ifinfomsg *ifi = reinterpret_cast<ifinfomsg *>(NLMSG_DATA(hdr));
--
--		auto new_addr = frg::construct<IfaddrHelper>(getAllocator(), out);
--		new_addr->if_index_ = ifi->ifi_index;
--		new_addr->ifa.ifa_flags = ifi->ifi_flags;
--
--		rtattr *rta = IFLA_RTA(ifi);
--		size_t rta_len = IFLA_PAYLOAD(hdr);
--
--		while(RTA_OK(rta, rta_len)) {
--			if(rta->rta_type == IFLA_ADDRESS) {
--				if(RTA_PAYLOAD(rta) < sizeof(new_addr->addr_)) {
--					new_addr->set_addr(AF_PACKET, RTA_DATA(rta), RTA_PAYLOAD(rta));
--					new_addr->set_packet_attrs(ifi->ifi_index, ifi->ifi_type, RTA_PAYLOAD(rta));
--				}
--			} else if(rta->rta_type == IFLA_BROADCAST) {
--				if(RTA_PAYLOAD(rta) < sizeof(new_addr->broadcast_)) {
--					new_addr->set_broadcast_addr(AF_PACKET, RTA_DATA(rta), RTA_PAYLOAD(rta));
--					new_addr->set_packet_attrs(ifi->ifi_index, ifi->ifi_type, RTA_PAYLOAD(rta));
--				}
--			} else if(rta->rta_type == IFLA_IFNAME) {
--				if(RTA_PAYLOAD(rta) < sizeof(new_addr->name_)) {
--					memcpy(new_addr->name_, RTA_DATA(rta), RTA_PAYLOAD(rta));
--					new_addr->ifa.ifa_name = new_addr->name_;
--				}
--			}
--
--			rta = RTA_NEXT(rta, rta_len);
--		}
--	} else if(hdr->nlmsg_type == RTM_NEWADDR) {
--		ifaddrmsg *msg = reinterpret_cast<ifaddrmsg*>(NLMSG_DATA(hdr));
--
--		const IfaddrHelper *current = reinterpret_cast<const IfaddrHelper *>(*out);
--		while (current != nullptr && current->if_index_ != static_cast<int>(msg->ifa_index)) {
--			current = reinterpret_cast<const IfaddrHelper*>(current->ifa.ifa_next);
--		}
--
--		IfaddrHelper *new_addr = frg::construct<IfaddrHelper>(getAllocator(), out);
--		new_addr->if_index_ = static_cast<int>(msg->ifa_index);
--
--		if(current != nullptr) {
--			strcpy(new_addr->name_, current->name_);
--			new_addr->ifa.ifa_name = new_addr->name_;
--			new_addr->ifa.ifa_flags = current->ifa.ifa_flags;
--		}
--
--		rtattr *rta = IFA_RTA(msg);
--		size_t rta_len = IFA_PAYLOAD(hdr);
--
--		while(RTA_OK(rta, rta_len)) {
--			if(rta->rta_type == IFA_ADDRESS) {
--				if(msg->ifa_family == AF_INET || msg->ifa_family == AF_INET6) {
--					new_addr->set_addr(msg->ifa_family, RTA_DATA(rta), RTA_PAYLOAD(rta));
--					new_addr->set_netmask(msg->ifa_family, msg->ifa_prefixlen);
--				}
--			} else if(rta->rta_type == IFA_BROADCAST) {
--				if(msg->ifa_family == AF_INET) {
--					new_addr->set_broadcast_addr(msg->ifa_family, RTA_DATA(rta), RTA_PAYLOAD(rta));
--					if(current == nullptr) {
--						new_addr->ifa.ifa_flags |= IFF_BROADCAST;
--					}
--				}
--			} else if(rta->rta_type == IFA_LOCAL) {
--				if(msg->ifa_family == AF_INET || msg->ifa_family == AF_INET6) {
--					new_addr->set_local_address(msg->ifa_family, RTA_DATA(rta), RTA_PAYLOAD(rta));
--				}
--			} else if(rta->rta_type == IFA_LABEL) {
--				if(RTA_PAYLOAD(rta) < sizeof(new_addr->name_)) {
--					memcpy(new_addr->name_, RTA_DATA(rta), RTA_PAYLOAD(rta));
--					new_addr->ifa.ifa_name = new_addr->name_;
--				}
--			}
--
--			rta = RTA_NEXT(rta, rta_len);
--		}
--	}
-+        ifaddrs **out = reinterpret_cast<ifaddrs **>(context);
-+
-+        if(hdr->nlmsg_type == RTM_NEWLINK) {
-+                ifinfomsg *ifi = reinterpret_cast<ifinfomsg *>(NLMSG_DATA(hdr));
-+
-+                auto new_addr = frg::construct<IfaddrHelper>(getAllocator(), out);
-+                new_addr->if_index_ = ifi->ifi_index;
-+                new_addr->ifa.ifa_flags = ifi->ifi_flags;
-+
-+                rtattr *rta = IFLA_RTA(ifi);
-+                size_t rta_len = IFLA_PAYLOAD(hdr);
-+
-+                while(RTA_OK(rta, rta_len)) {
-+                        if(rta->rta_type == IFLA_ADDRESS) {
-+                                if(RTA_PAYLOAD(rta) < sizeof(new_addr->addr_)) {
-+                                        new_addr->set_addr(AF_PACKET, RTA_DATA(rta), RTA_PAYLOAD(rta));
-+                                        new_addr->set_packet_attrs(ifi->ifi_index, ifi->ifi_type, RTA_PAYLOAD(rta));
-+                                }
-+                        } else if(rta->rta_type == IFLA_BROADCAST) {
-+                                if(RTA_PAYLOAD(rta) < sizeof(new_addr->broadcast_)) {
-+                                        new_addr->set_broadcast_addr(AF_PACKET, RTA_DATA(rta), RTA_PAYLOAD(rta));
-+                                        new_addr->set_packet_attrs(ifi->ifi_index, ifi->ifi_type, RTA_PAYLOAD(rta));
-+                                }
-+                        } else if(rta->rta_type == IFLA_IFNAME) {
-+                                if(RTA_PAYLOAD(rta) < sizeof(new_addr->name_)) {
-+                                        memcpy(new_addr->name_, RTA_DATA(rta), RTA_PAYLOAD(rta));
-+                                        new_addr->ifa.ifa_name = new_addr->name_;
-+                                }
-+                        }
-+
-+                        rta = RTA_NEXT(rta, rta_len);
-+                }
-+        } else if(hdr->nlmsg_type == RTM_NEWADDR) {
-+                ifaddrmsg *msg = reinterpret_cast<ifaddrmsg*>(NLMSG_DATA(hdr));
-+
-+                const IfaddrHelper *current = reinterpret_cast<const IfaddrHelper *>(*out);
-+                while (current != nullptr && current->if_index_ != static_cast<int>(msg->ifa_index)) {
-+                        current = reinterpret_cast<const IfaddrHelper*>(current->ifa.ifa_next);
-+                }
-+
-+                IfaddrHelper *new_addr = frg::construct<IfaddrHelper>(getAllocator(), out);
-+                new_addr->if_index_ = static_cast<int>(msg->ifa_index);
-+
-+                if(current != nullptr) {
-+                        strcpy(new_addr->name_, current->name_);
-+                        new_addr->ifa.ifa_name = new_addr->name_;
-+                        new_addr->ifa.ifa_flags = current->ifa.ifa_flags;
-+                }
-+
-+                rtattr *rta = IFA_RTA(msg);
-+                size_t rta_len = IFA_PAYLOAD(hdr);
-+
-+                while(RTA_OK(rta, rta_len)) {
-+                        if(rta->rta_type == IFA_ADDRESS) {
-+                                if(msg->ifa_family == AF_INET || msg->ifa_family == AF_INET6) {
-+                                        new_addr->set_addr(msg->ifa_family, RTA_DATA(rta), RTA_PAYLOAD(rta));
-+                                        new_addr->set_netmask(msg->ifa_family, msg->ifa_prefixlen);
-+                                }
-+                        } else if(rta->rta_type == IFA_BROADCAST) {
-+                                if(msg->ifa_family == AF_INET) {
-+                                        new_addr->set_broadcast_addr(msg->ifa_family, RTA_DATA(rta), RTA_PAYLOAD(rta));
-+                                        if(current == nullptr) {
-+                                                new_addr->ifa.ifa_flags |= IFF_BROADCAST;
-+                                        }
-+                                }
-+                        } else if(rta->rta_type == IFA_LOCAL) {
-+                                if(msg->ifa_family == AF_INET || msg->ifa_family == AF_INET6) {
-+                                        new_addr->set_local_address(msg->ifa_family, RTA_DATA(rta), RTA_PAYLOAD(rta));
-+                                }
-+                        } else if(rta->rta_type == IFA_LABEL) {
-+                                if(RTA_PAYLOAD(rta) < sizeof(new_addr->name_)) {
-+                                        memcpy(new_addr->name_, RTA_DATA(rta), RTA_PAYLOAD(rta));
-+                                        new_addr->ifa.ifa_name = new_addr->name_;
-+                                }
-+                        }
-+
-+                        rta = RTA_NEXT(rta, rta_len);
-+                }
-+        }
  }
  
- /**
-  * Callback function to be used with NetlinkHelper for implementing `sys_if_nameindex` by using rtnetlink.
-  */
- void if_nameindex_callback(void *context, const nlmsghdr *hdr) {
--	auto list = reinterpret_cast<frg::vector<struct if_nameindex, MemoryAllocator> *>(context);
-+        auto list = reinterpret_cast<frg::vector<struct if_nameindex, MemoryAllocator> *>(context);
- 
--	if (hdr->nlmsg_type == RTM_NEWLINK) {
--		ifinfomsg *ifi = reinterpret_cast<ifinfomsg *>(NLMSG_DATA(hdr));
-+        if (hdr->nlmsg_type == RTM_NEWLINK) {
-+                ifinfomsg *ifi = reinterpret_cast<ifinfomsg *>(NLMSG_DATA(hdr));
- 
--		rtattr *rta = IFLA_RTA(ifi);
--		size_t rta_len = IFLA_PAYLOAD(hdr);
-+                rtattr *rta = IFLA_RTA(ifi);
-+                size_t rta_len = IFLA_PAYLOAD(hdr);
- 
--		while (RTA_OK(rta, rta_len)) {
--			if (rta->rta_type == IFLA_IFNAME) {
--				auto name = strndup(reinterpret_cast<char *>(RTA_DATA(rta)), RTA_PAYLOAD(rta));
--				list->emplace_back(ifi->ifi_index, name);
--				return;
--			}
-+                while (RTA_OK(rta, rta_len)) {
-+                        if (rta->rta_type == IFLA_IFNAME) {
-+                                auto name = strndup(reinterpret_cast<char *>(RTA_DATA(rta)), RTA_PAYLOAD(rta));
-+                                list->emplace_back(ifi->ifi_index, name);
-+                                return;
-+                        }
- 
--			rta = RTA_NEXT(rta, rta_len);
--		}
--	}
-+                        rta = RTA_NEXT(rta, rta_len);
-+                }
-+        }
++// PrismOS: flushing every stream includes the line-buffered ones.
+ void _flushlbf(void) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++	fflush(nullptr);
  }
  
- } // namespace
+ // The following functions are defined by musl.
+@@ -71,14 +78,24 @@ size_t __freadahead(FILE *file_base) {
+ 	return file_base->__valid_limit - file_base->__offset;
+ }
+ 
+-const char *__freadptr(FILE *, size_t *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++// PrismOS: what can be read without a system call.  Bytes given back by
++// ungetc() sit in front of the buffer and come first.
++const char *__freadptr(FILE *file_base, size_t *size) {
++	if(file_base->__unget_ptr != file_base->__buffer_ptr) {
++		*size = file_base->__buffer_ptr - file_base->__unget_ptr;
++		return file_base->__unget_ptr;
++	}
++	if(file_base->__io_mode != 0 || file_base->__valid_limit <= file_base->__offset)
++		return nullptr;
++	*size = file_base->__valid_limit - file_base->__offset;
++	return file_base->__buffer_ptr + file_base->__offset;
+ }
+ 
+-void __freadptrinc(FILE *, size_t) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++void __freadptrinc(FILE *file_base, size_t n) {
++	if(file_base->__unget_ptr != file_base->__buffer_ptr)
++		file_base->__unget_ptr += n;
++	else
++		file_base->__offset += n;
+ }
+ 
+ void __fseterr(FILE *file_base) {
+diff --git a/options/internal/generic/charcode.cpp b/options/internal/generic/charcode.cpp
+index ef815a41..a927a1f0 100644
 --- a/options/internal/generic/charcode.cpp
 +++ b/options/internal/generic/charcode.cpp
-@@ -357,10 +357,12 @@
+@@ -357,10 +357,12 @@ constinit mlibc::lazy_eternal<polymorphic_charcode_adapter<struct ascii_charcode
  constinit mlibc::lazy_eternal<polymorphic_charcode_adapter<struct utf8_charcode>> global_utf8_charcode;
  
  polymorphic_charcode *current_charcode() {
@@ -641,84 +209,54 @@ index a1af64d0..818cd164 100644
  	return &global_utf8_charcode.get();
  }
  
-diff --git a/options/posix/generic/sys-wait.cpp b/options/posix/generic/sys-wait.cpp
-index 092790a..30dabad 100644
---- a/options/posix/generic/sys-wait.cpp
-+++ b/options/posix/generic/sys-wait.cpp
-@@ -32,10 +32,9 @@ pid_t wait(int *status) {
+diff --git a/options/internal/generic/charset.cpp b/options/internal/generic/charset.cpp
+index 975f2940..4eb20e9a 100644
+--- a/options/internal/generic/charset.cpp
++++ b/options/internal/generic/charset.cpp
+@@ -79,6 +79,32 @@ uint32_t wctrans_table_lookup(frg::span<const uint32_t> table, uint32_t wc) {
+ 	return wc;
  }
  
- pid_t wait3(int *status, int options, struct rusage *rusage) {
--	(void) rusage;
--	mlibc::infoLogger() << "\e[31mmlibc: wait3() is not implemented correctly\e[39m"
--		<< frg::endlog;
--	return waitpid(-1, status, options);
-+	// wait3(s, o, r) is wait4(-1, s, o, r) by definition; the Waitpid sysdep
-+	// already carries the rusage pointer (PrismOS syscall 66).
-+	return wait4(-1, status, options, rusage);
- }
- 
- pid_t wait4(pid_t pid, int *status, int options, struct rusage *ru) {
-diff --git a/options/linux/generic/sched.cpp b/options/linux/generic/sched.cpp
-index c7db3e0..feed1cd 100644
---- a/options/linux/generic/sched.cpp
-+++ b/options/linux/generic/sched.cpp
-@@ -37,9 +37,12 @@ int unshare(int flags) {
- 	return 0;
- }
- 
--int sched_setaffinity(pid_t, size_t, const cpu_set_t *) {
--	__ensure(!"Not implemented");
--	__builtin_unreachable();
-+int sched_setaffinity(pid_t pid, size_t cpusetsize, const cpu_set_t *mask) {
-+	if(int e = mlibc::sysdep_or_enosys<SetAffinity>(pid, cpusetsize, mask); e) {
-+		errno = e;
-+		return -1;
++// PrismOS: the C locale's wide class tables only know ASCII, and the image
++// ships no locale database, so iswprint(U+00E9) was 0 and ncurses drew a
++// typed e-acute as "M-CM-)".  When the locale's own table has no answer for a
++// non-ASCII character, fall back to a coarse Unicode classification (the
++// console is UTF-8 and draws everything unifont has).  A real locale's table
++// still wins whenever it says yes.
++int fallback_class(uint32_t c, class_bits b) {
++	if (c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF))
++		return 0;
++	if (c < 0xA0)
++		return b == class_bits::cntrl;
++	bool letter = (c >= 0xC0 && c <= 0x24F && c != 0xD7 && c != 0xF7)
++		|| c == 0xAA || c == 0xB5 || c == 0xBA
++		|| (c >= 0x370 && c <= 0x52F)
++		|| (c >= 0x1E00 && c <= 0x1FFF)
++		|| (c >= 0x3040 && c <= 0xD7A3);
++	switch (b) {
++		case class_bits::print: return 1;
++		case class_bits::graph: return c != 0xA0;
++		case class_bits::alpha:
++		case class_bits::alnum: return letter;
++		case class_bits::punct: return c != 0xA0 && !letter;
++		default: return 0;
 +	}
-+	return 0;
++}
++
+ int ctype_class_check(mlibc::codepoint c, class_bits b, mlibc::localeinfo *l) {
+ 	if (c <= 0x7F)
+ 		return l->ctype.ctype_class()[c + 128] & ctype_class_bit(b);
+@@ -86,7 +112,9 @@ int ctype_class_check(mlibc::codepoint c, class_bits b, mlibc::localeinfo *l) {
+ 	auto index = l->ctype.class_offset() + std::to_underlying(b);
+ 	auto entry = l->ctype.class_table(index);
+ 
+-	return wctype_table_lookup(entry, c);
++	if (wctype_table_lookup(entry, c))
++		return 1;
++	return fallback_class(c, b);
  }
  
- int clone(int (*)(void *), void *, int, void *, ...) {
-diff --git a/options/posix/generic/unistd.cpp b/options/posix/generic/unistd.cpp
-index 1810415d..460ac83f 100644
---- a/options/posix/generic/unistd.cpp
-+++ b/options/posix/generic/unistd.cpp
-@@ -981,23 +981,28 @@ long sysconf(int number) {
- 			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_AVPHYS_PAGES) returns fallback value 1024\e[39m" << frg::endlog;
- 			return 1024;
- 		case _SC_NPROCESSORS_ONLN:
--			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_NPROCESSORS_ONLN) returns fallback value 1\e[39m" << frg::endlog;
-+			// PrismOS is single-CPU: quietly answer 1 (no red fallback notice).
- 			return 1;
- 		case _SC_GETPW_R_SIZE_MAX:
- 			return NSS_BUFLEN_PASSWD;
- 		case _SC_GETGR_R_SIZE_MAX:
- 			return 1024;
--		case _SC_CHILD_MAX:
-+		case _SC_CHILD_MAX: {
-+			// Like Linux: the RLIMIT_NPROC soft limit, -1 (errno untouched)
-+			// when there is none.  Only a kernel that cannot say gets the
-+			// old fallback (and its notice).
-+			struct rlimit rl;
-+			if (!getrlimit(RLIMIT_NPROC, &rl))
-+				return rl.rlim_cur == RLIM_INFINITY ? -1 : static_cast<long>(rl.rlim_cur);
- 			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_CHILD_MAX) returns fallback value 25\e[39m" << frg::endlog;
- 			// On linux, it is defined to 25 in most cases, so define it to be 25
- 			return 25;
-+		}
- 		case _SC_CLK_TCK:
--			// TODO: This should be obsolete?
--			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_CLK_TCK) is obsolete and returns arbitrary value 1000000\e[39m" << frg::endlog;
--			return 1000000;
-+			// PrismOS: the PIT ticks at 100 Hz (sys/kern/src/hw/pit.rs).
-+			return 100;
- 		case _SC_NPROCESSORS_CONF:
--			// TODO: actually return a proper value for _SC_NPROCESSORS_CONF
--			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_NPROCESSORS_CONF) unconditionally returns fallback value 1\e[39m" << frg::endlog;
-+			// PrismOS is single-CPU: quietly answer 1 (no red fallback notice).
- 			return 1;
- 		case _SC_SYMLOOP_MAX:
- 			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_SYMLOOP_MAX) unconditionally returns fallback value 8\e[39m" << frg::endlog;
+ } // namespace
 diff --git a/options/internal/generic/getopt.cpp b/options/internal/generic/getopt.cpp
 index bf8126ba..9867a1aa 100644
 --- a/options/internal/generic/getopt.cpp
@@ -780,9 +318,10 @@ index bf8126ba..9867a1aa 100644
  
  		for(;; i++) {
 diff --git a/options/internal/generic/locale-defaults.cpp b/options/internal/generic/locale-defaults.cpp
+index 47c6c2b0..6419d5ea 100644
 --- a/options/internal/generic/locale-defaults.cpp
 +++ b/options/internal/generic/locale-defaults.cpp
-@@ -48,7 +48,13 @@
+@@ -48,7 +48,13 @@ nl_ctype::nl_ctype() {
  	set(_NL_CTYPE_CLASS_NAMES, frg::string_view{defaultCtypeClassNames, sizeof(defaultCtypeClassNames)});
  	set(_NL_CTYPE_MAP_NAMES, frg::string_view{defaultCtypeMapNames, sizeof(defaultCtypeMapNames)});
  	set(_NL_CTYPE_MB_CUR_MAX, uint32_t{1});
@@ -797,67 +336,82 @@ diff --git a/options/internal/generic/locale-defaults.cpp b/options/internal/gen
  	set(_NL_CTYPE_CLASS_OFFSET, uint32_t{72});
  	set(_NL_CTYPE_MAP_OFFSET, uint32_t{84});
  	set(_NL_CTYPE_INDIGITS_MB_LEN, uint32_t{1});
-diff --git a/options/internal/generic/charset.cpp b/options/internal/generic/charset.cpp
-index 975f294..4eb20e9 100644
---- a/options/internal/generic/charset.cpp
-+++ b/options/internal/generic/charset.cpp
-@@ -79,6 +79,32 @@ uint32_t wctrans_table_lookup(frg::span<const uint32_t> table, uint32_t wc) {
- 	return wc;
- }
+diff --git a/options/linux/generic/malloc.cpp b/options/linux/generic/malloc.cpp
+index 065de6c1..26ce81d2 100644
+--- a/options/linux/generic/malloc.cpp
++++ b/options/linux/generic/malloc.cpp
+@@ -1,7 +1,14 @@
+ #include <bits/ensure.h>
++#include <errno.h>
+ #include <malloc.h>
++#include <stdlib.h>
  
-+// PrismOS: the C locale's wide class tables only know ASCII, and the image
-+// ships no locale database, so iswprint(U+00E9) was 0 and ncurses drew a
-+// typed e-acute as "M-CM-)".  When the locale's own table has no answer for a
-+// non-ASCII character, fall back to a coarse Unicode classification (the
-+// console is UTF-8 and draws everything unifont has).  A real locale's table
-+// still wins whenever it says yes.
-+int fallback_class(uint32_t c, class_bits b) {
-+	if (c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF))
-+		return 0;
-+	if (c < 0xA0)
-+		return b == class_bits::cntrl;
-+	bool letter = (c >= 0xC0 && c <= 0x24F && c != 0xD7 && c != 0xF7)
-+		|| c == 0xAA || c == 0xB5 || c == 0xBA
-+		|| (c >= 0x370 && c <= 0x52F)
-+		|| (c >= 0x1E00 && c <= 0x1FFF)
-+		|| (c >= 0x3040 && c <= 0xD7A3);
-+	switch (b) {
-+		case class_bits::print: return 1;
-+		case class_bits::graph: return c != 0xA0;
-+		case class_bits::alpha:
-+		case class_bits::alnum: return letter;
-+		case class_bits::punct: return c != 0xA0 && !letter;
-+		default: return 0;
+-void *memalign(size_t, size_t) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++void *memalign(size_t align, size_t size) {
++	void *p;
++	int e = posix_memalign(&p, align < sizeof(void *) ? sizeof(void *) : align, size);
++	if(e) {
++		errno = e;
++		return nullptr;
 +	}
-+}
-+
- int ctype_class_check(mlibc::codepoint c, class_bits b, mlibc::localeinfo *l) {
- 	if (c <= 0x7F)
- 		return l->ctype.ctype_class()[c + 128] & ctype_class_bit(b);
-@@ -86,7 +112,9 @@ int ctype_class_check(mlibc::codepoint c, class_bits b, mlibc::localeinfo *l) {
- 	auto index = l->ctype.class_offset() + std::to_underlying(b);
- 	auto entry = l->ctype.class_table(index);
- 
--	return wctype_table_lookup(entry, c);
-+	if (wctype_table_lookup(entry, c))
-+		return 1;
-+	return fallback_class(c, b);
++	return p;
  }
- 
- } // namespace
-
-diff --git a/options/posix/generic/pthread.cpp b/options/posix/generic/pthread.cpp
-index 7e586f2f..94bf5ddd 100644
---- a/options/posix/generic/pthread.cpp
-+++ b/options/posix/generic/pthread.cpp
-@@ -363,7 +363,6 @@ int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr) {
- 
- 	a->__guardsize = tcb->guardSize;
- 	a->__detachstate = tcb->isJoinable ? PTHREAD_CREATE_JOINABLE : PTHREAD_CREATE_DETACHED;
--	mlibc::infoLogger() << "pthread_getattr_np(): Implementation is incomplete!" << frg::endlog;
+diff --git a/options/linux/generic/sched.cpp b/options/linux/generic/sched.cpp
+index c7db3e03..feed1cd1 100644
+--- a/options/linux/generic/sched.cpp
++++ b/options/linux/generic/sched.cpp
+@@ -37,9 +37,12 @@ int unshare(int flags) {
  	return 0;
  }
  
+-int sched_setaffinity(pid_t, size_t, const cpu_set_t *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++int sched_setaffinity(pid_t pid, size_t cpusetsize, const cpu_set_t *mask) {
++	if(int e = mlibc::sysdep_or_enosys<SetAffinity>(pid, cpusetsize, mask); e) {
++		errno = e;
++		return -1;
++	}
++	return 0;
+ }
+ 
+ int clone(int (*)(void *), void *, int, void *, ...) {
+diff --git a/options/posix/generic/grp.cpp b/options/posix/generic/grp.cpp
+index 1afa85ef..a4d2a61c 100644
+--- a/options/posix/generic/grp.cpp
++++ b/options/posix/generic/grp.cpp
+@@ -284,6 +284,29 @@ int getgrnam_r(const char *name, struct group *grp, char *buffer, size_t size, s
+ 	return 0;
+ }
+ 
++// PrismOS: the reentrant getgrent().  On ERANGE the entry is not consumed.
++int getgrent_r(struct group *grp, char *buffer, size_t size, struct group **result) {
++	*result = nullptr;
++	if(!open_global_file())
++		return EIO;
++
++	char line[512];
++	while(true) {
++		long at = ftell(global_file);
++		if(!fgets(line, 512, global_file))
++			return ferror(global_file) ? EIO : ENOENT;
++		if(!extract_entry(line, grp))
++			continue;
++		if(int e = copy_to_buffer(grp, buffer, size); e) {
++			clear_entry(grp);
++			fseek(global_file, at, SEEK_SET);
++			return e;
++		}
++		*result = grp;
++		return 0;
++	}
++}
++
+ void setgrent(void) {
+ 	if(!open_global_file()) {
+ 		return;
 diff --git a/options/posix/generic/lookup.cpp b/options/posix/generic/lookup.cpp
 index 7febd687..670890a2 100644
 --- a/options/posix/generic/lookup.cpp
@@ -1645,6 +1199,93 @@ index 198b2adb..11092e5d 100644
  			if (addr_len < sizeof(struct sockaddr_in6))
  				return EAI_FAMILY;
  			auto sockaddr = reinterpret_cast<const struct sockaddr_in6*>(addr);
+diff --git a/options/posix/generic/pthread.cpp b/options/posix/generic/pthread.cpp
+index 7e586f2f..df9f3159 100644
+--- a/options/posix/generic/pthread.cpp
++++ b/options/posix/generic/pthread.cpp
+@@ -363,7 +363,6 @@ int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr) {
+ 
+ 	a->__guardsize = tcb->guardSize;
+ 	a->__detachstate = tcb->isJoinable ? PTHREAD_CREATE_JOINABLE : PTHREAD_CREATE_DETACHED;
+-	mlibc::infoLogger() << "pthread_getattr_np(): Implementation is incomplete!" << frg::endlog;
+ 	return 0;
+ }
+ 
+@@ -450,6 +449,37 @@ int pthread_join(pthread_t thread, void **ret) {
+ 	return mlibc::thread_join(thread, ret);
+ }
+ 
++// PrismOS: join without waiting, and join with a CLOCK_REALTIME deadline.
++int pthread_tryjoin_np(pthread_t thread, void **ret) {
++	auto tcb = reinterpret_cast<Tcb *>(thread);
++	if (__atomic_load_n(&tcb->isJoinable, __ATOMIC_ACQUIRE)
++			&& !__atomic_load_n(&tcb->didExit, __ATOMIC_ACQUIRE))
++		return EBUSY;
++	return mlibc::thread_join(thread, ret);
++}
++
++int pthread_timedjoin_np(pthread_t thread, void **ret, const struct timespec *abstime) {
++	auto tcb = reinterpret_cast<Tcb *>(thread);
++	if (abstime && (abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000))
++		return EINVAL;
++	while (abstime && __atomic_load_n(&tcb->isJoinable, __ATOMIC_ACQUIRE)
++			&& !__atomic_load_n(&tcb->didExit, __ATOMIC_ACQUIRE)) {
++		struct timespec now, left;
++		clock_gettime(CLOCK_REALTIME, &now);
++		left.tv_sec = abstime->tv_sec - now.tv_sec;
++		left.tv_nsec = abstime->tv_nsec - now.tv_nsec;
++		if (left.tv_nsec < 0) {
++			left.tv_nsec += 1000000000;
++			left.tv_sec--;
++		}
++		if (left.tv_sec < 0)
++			return ETIMEDOUT;
++		mlibc::thread_testcancel();
++		mlibc::sysdep<FutexWait>(&tcb->didExit, 0, &left);
++	}
++	return mlibc::thread_join(thread, ret);
++}
++
+ int pthread_detach(pthread_t thread) {
+ 	return mlibc::thread_detach(thread);
+ }
+diff --git a/options/posix/generic/pwd.cpp b/options/posix/generic/pwd.cpp
+index 1a3acb3b..2cefc9e6 100644
+--- a/options/posix/generic/pwd.cpp
++++ b/options/posix/generic/pwd.cpp
+@@ -202,6 +202,32 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buffer, size_t size,
+ 	return ret;
+ }
+ 
++// PrismOS: the reentrant getpwent().  On ERANGE the entry is not consumed.
++int getpwent_r(struct passwd *pwd, char *buffer, size_t size, struct passwd **result) {
++	*result = nullptr;
++	if(!open_global_file())
++		return EIO;
++
++	char line[NSS_BUFLEN_PASSWD];
++	while(true) {
++		long at = ftell(global_file);
++		if(!fgets(line, NSS_BUFLEN_PASSWD, global_file))
++			return ferror(global_file) ? EIO : ENOENT;
++		if(!extract_entry(line, pwd))
++			continue;
++		size_t required_size = strlen(pwd->pw_name) + strlen(pwd->pw_dir)
++			+ strlen(pwd->pw_shell) + strlen(pwd->pw_passwd) + 4;
++		if(size < required_size) {
++			clear_entry(pwd);
++			fseek(global_file, at, SEEK_SET);
++			return ERANGE;
++		}
++		copy_to_buffer(pwd, buffer, size);
++		*result = pwd;
++		return 0;
++	}
++}
++
+ struct passwd *getpwuid(uid_t uid) {
+ 	static passwd entry;
+ 	auto file = fopen("/etc/passwd", "r");
 diff --git a/options/posix/generic/resolv_conf.cpp b/options/posix/generic/resolv_conf.cpp
 index a5c3aa7c..625b0396 100644
 --- a/options/posix/generic/resolv_conf.cpp
@@ -1697,6 +1338,268 @@ index a5c3aa7c..625b0396 100644
  	return ret;
  }
  
+diff --git a/options/posix/generic/sys-mman.cpp b/options/posix/generic/sys-mman.cpp
+index 93b546f4..3ac5708f 100644
+--- a/options/posix/generic/sys-mman.cpp
++++ b/options/posix/generic/sys-mman.cpp
+@@ -9,6 +9,8 @@
+ #include <mlibc-config.h>
+ #include <mlibc/all-sysdeps.hpp>
+ #include <mlibc/debug.hpp>
++#include <prismos/syscall.h>
++#include <stdarg.h>
+ 
+ int mprotect(void *pointer, size_t size, int prot) {
+ 	if(int e = mlibc::sysdep_or_enosys<VmProtect>(pointer, size, prot); e) {
+@@ -124,14 +126,21 @@ int shm_unlink(const char *name) {
+ 
+ #if __MLIBC_LINUX_OPTION
+ void *mremap(void *pointer, size_t size, size_t new_size, int flags, ...) {
+-	__ensure(flags == MREMAP_MAYMOVE);
+-
+-	void *window;
+-	if(int e = mlibc::sysdep_or_enosys<VmRemap>(pointer, size, new_size, &window); e) {
+-		errno = e;
+-		return (void *)-1;
++	// PrismOS: straight to the kernel, the VmRemap tag has no flags.
++	void *fixed = nullptr;
++	if(flags & MREMAP_FIXED) {
++		va_list ap;
++		va_start(ap, flags);
++		fixed = va_arg(ap, void *);
++		va_end(ap);
+ 	}
+-	return window;
++	long r = __do_syscall5(PRISM_SYS_MREMAP, reinterpret_cast<long>(pointer), size, new_size,
++			flags, reinterpret_cast<long>(fixed));
++	if(static_cast<unsigned long>(r) > -4096UL) {
++		errno = -r;
++		return MAP_FAILED;
++	}
++	return reinterpret_cast<void *>(r);
+ }
+ 
+ int remap_file_pages(void *, size_t, int, size_t, int) {
+diff --git a/options/posix/generic/sys-resource.cpp b/options/posix/generic/sys-resource.cpp
+index 4ec13b18..a6d14a09 100644
+--- a/options/posix/generic/sys-resource.cpp
++++ b/options/posix/generic/sys-resource.cpp
+@@ -6,6 +6,7 @@
+ #include <mlibc-config.h>
+ #include <mlibc/all-sysdeps.hpp>
+ #include <mlibc/debug.hpp>
++#include <prismos/syscall.h>
+ 
+ int getpriority(int which, id_t who) {
+ 	int value = 0;
+@@ -55,7 +56,12 @@ int setrlimit(int resource, const struct rlimit *limit) {
+ [[gnu::alias("setrlimit")]] int setrlimit64(int resource, const struct rlimit *limit);
+ #endif /* !__MLIBC_LINUX_OPTION */
+ 
+-int prlimit(pid_t, int, const struct rlimit *, struct rlimit *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++int prlimit(pid_t pid, int resource, const struct rlimit *limit, struct rlimit *old) {
++	long r = __do_syscall4(PRISM_SYS_PRLIMIT64, pid, resource,
++			reinterpret_cast<long>(limit), reinterpret_cast<long>(old));
++	if(r < 0) {
++		errno = -r;
++		return -1;
++	}
++	return 0;
+ }
+diff --git a/options/posix/generic/sys-socket.cpp b/options/posix/generic/sys-socket.cpp
+index 12c742ca..fc7b01b4 100644
+--- a/options/posix/generic/sys-socket.cpp
++++ b/options/posix/generic/sys-socket.cpp
+@@ -3,6 +3,7 @@
+ #include <fcntl.h>
+ #include <limits.h>
+ #include <sys/socket.h>
++#include <time.h>
+ 
+ #include <bits/ensure.h>
+ #include <mlibc/all-sysdeps.hpp>
+@@ -127,9 +128,29 @@ ssize_t recvmsg(int fd, struct msghdr *hdr, int flags) {
+ 	return length;
+ }
+ 
+-int recvmmsg(int, struct mmsghdr *, unsigned int, int, struct timespec *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++// PrismOS: one recvmsg() per message.  Like Linux, an error after the first
++// message ends the call with the count, and the timeout is only looked at
++// between two messages.
++int recvmmsg(int fd, struct mmsghdr *msgs, unsigned int n, int flags, struct timespec *timeout) {
++	struct timespec start = {}, now;
++	if(timeout)
++		clock_gettime(CLOCK_MONOTONIC, &start);
++	unsigned int done = 0;
++	while(done < n) {
++		ssize_t r = recvmsg(fd, &msgs[done].msg_hdr, flags & ~MSG_WAITFORONE);
++		if(r < 0)
++			return done ? static_cast<int>(done) : -1;
++		msgs[done++].msg_len = r;
++		if(flags & MSG_WAITFORONE)
++			flags |= MSG_DONTWAIT;
++		if(timeout) {
++			clock_gettime(CLOCK_MONOTONIC, &now);
++			long long spent = (now.tv_sec - start.tv_sec) * 1000000000LL + now.tv_nsec - start.tv_nsec;
++			if(spent >= timeout->tv_sec * 1000000000LL + timeout->tv_nsec)
++				break;
++		}
++	}
++	return static_cast<int>(done);
+ }
+ 
+ ssize_t send(int fd, const void *buffer, size_t size, int flags) {
+@@ -174,9 +195,15 @@ ssize_t sendmsg(int fd, const struct msghdr *hdr, int flags) {
+ 	return length;
+ }
+ 
+-int sendmmsg(int, struct mmsghdr *, unsigned int, int) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++int sendmmsg(int fd, struct mmsghdr *msgs, unsigned int n, int flags) {
++	unsigned int done = 0;
++	while(done < n) {
++		ssize_t r = sendmsg(fd, &msgs[done].msg_hdr, flags);
++		if(r < 0)
++			return done ? static_cast<int>(done) : -1;
++		msgs[done++].msg_len = r;
++	}
++	return static_cast<int>(done);
+ }
+ 
+ int setsockopt(int fd, int layer, int number,
+diff --git a/options/posix/generic/sys-uio.cpp b/options/posix/generic/sys-uio.cpp
+index 6d11040f..1895e0b0 100644
+--- a/options/posix/generic/sys-uio.cpp
++++ b/options/posix/generic/sys-uio.cpp
+@@ -65,12 +65,29 @@ ssize_t writev(int fd, const struct iovec *iovs, int iovc) {
+ 	return written;
+ }
+ 
+-ssize_t preadv(int, const struct iovec *, int, off_t) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++// PrismOS: one pread() / pwrite() per vector, up to the first short one.
++ssize_t preadv(int fd, const struct iovec *iovs, int iovc, off_t off) {
++	ssize_t done = 0;
++	for(int i = 0; i < iovc; i++) {
++		ssize_t r = pread(fd, iovs[i].iov_base, iovs[i].iov_len, off + done);
++		if(r < 0)
++			return done ? done : -1;
++		done += r;
++		if(static_cast<size_t>(r) < iovs[i].iov_len)
++			break;
++	}
++	return done;
+ }
+ 
+-ssize_t pwritev(int, const struct iovec *, int, off_t) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++ssize_t pwritev(int fd, const struct iovec *iovs, int iovc, off_t off) {
++	ssize_t done = 0;
++	for(int i = 0; i < iovc; i++) {
++		ssize_t r = pwrite(fd, iovs[i].iov_base, iovs[i].iov_len, off + done);
++		if(r < 0)
++			return done ? done : -1;
++		done += r;
++		if(static_cast<size_t>(r) < iovs[i].iov_len)
++			break;
++	}
++	return done;
+ }
+diff --git a/options/posix/generic/sys-wait.cpp b/options/posix/generic/sys-wait.cpp
+index 092790a0..30dabad6 100644
+--- a/options/posix/generic/sys-wait.cpp
++++ b/options/posix/generic/sys-wait.cpp
+@@ -32,10 +32,9 @@ pid_t wait(int *status) {
+ }
+ 
+ pid_t wait3(int *status, int options, struct rusage *rusage) {
+-	(void) rusage;
+-	mlibc::infoLogger() << "\e[31mmlibc: wait3() is not implemented correctly\e[39m"
+-		<< frg::endlog;
+-	return waitpid(-1, status, options);
++	// wait3(s, o, r) is wait4(-1, s, o, r) by definition; the Waitpid sysdep
++	// already carries the rusage pointer (PrismOS syscall 66).
++	return wait4(-1, status, options, rusage);
+ }
+ 
+ pid_t wait4(pid_t pid, int *status, int options, struct rusage *ru) {
+diff --git a/options/posix/generic/unistd.cpp b/options/posix/generic/unistd.cpp
+index 1810415d..460ac83f 100644
+--- a/options/posix/generic/unistd.cpp
++++ b/options/posix/generic/unistd.cpp
+@@ -981,23 +981,28 @@ long sysconf(int number) {
+ 			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_AVPHYS_PAGES) returns fallback value 1024\e[39m" << frg::endlog;
+ 			return 1024;
+ 		case _SC_NPROCESSORS_ONLN:
+-			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_NPROCESSORS_ONLN) returns fallback value 1\e[39m" << frg::endlog;
++			// PrismOS is single-CPU: quietly answer 1 (no red fallback notice).
+ 			return 1;
+ 		case _SC_GETPW_R_SIZE_MAX:
+ 			return NSS_BUFLEN_PASSWD;
+ 		case _SC_GETGR_R_SIZE_MAX:
+ 			return 1024;
+-		case _SC_CHILD_MAX:
++		case _SC_CHILD_MAX: {
++			// Like Linux: the RLIMIT_NPROC soft limit, -1 (errno untouched)
++			// when there is none.  Only a kernel that cannot say gets the
++			// old fallback (and its notice).
++			struct rlimit rl;
++			if (!getrlimit(RLIMIT_NPROC, &rl))
++				return rl.rlim_cur == RLIM_INFINITY ? -1 : static_cast<long>(rl.rlim_cur);
+ 			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_CHILD_MAX) returns fallback value 25\e[39m" << frg::endlog;
+ 			// On linux, it is defined to 25 in most cases, so define it to be 25
+ 			return 25;
++		}
+ 		case _SC_CLK_TCK:
+-			// TODO: This should be obsolete?
+-			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_CLK_TCK) is obsolete and returns arbitrary value 1000000\e[39m" << frg::endlog;
+-			return 1000000;
++			// PrismOS: the PIT ticks at 100 Hz (sys/kern/src/hw/pit.rs).
++			return 100;
+ 		case _SC_NPROCESSORS_CONF:
+-			// TODO: actually return a proper value for _SC_NPROCESSORS_CONF
+-			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_NPROCESSORS_CONF) unconditionally returns fallback value 1\e[39m" << frg::endlog;
++			// PrismOS is single-CPU: quietly answer 1 (no red fallback notice).
+ 			return 1;
+ 		case _SC_SYMLOOP_MAX:
+ 			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_SYMLOOP_MAX) unconditionally returns fallback value 8\e[39m" << frg::endlog;
+diff --git a/options/posix/include/bits/posix/posix_stdlib.h b/options/posix/include/bits/posix/posix_stdlib.h
+index 3bb01f3f..73336c68 100644
+--- a/options/posix/include/bits/posix/posix_stdlib.h
++++ b/options/posix/include/bits/posix/posix_stdlib.h
+@@ -25,6 +25,13 @@ char *setstate(char *__state);
+ void srandom(unsigned int __seed);
+ #endif /* defined(_DEFAULT_SOURCE) || __MLIBC_XOPEN >= 500 */
+ 
++#if defined(_DEFAULT_SOURCE)
++/* PrismOS: over getrandom(). */
++__UINT32_TYPE__ arc4random(void);
++__UINT32_TYPE__ arc4random_uniform(__UINT32_TYPE__ __bound);
++void arc4random_buf(void *__buf, size_t __size);
++#endif /* defined(_DEFAULT_SOURCE) */
++
+ /* ---------------------------------------------------------------------------- */
+ /* Environment. */
+ /* ---------------------------------------------------------------------------- */
+diff --git a/options/posix/include/grp.h b/options/posix/include/grp.h
+index 66885f63..9cbabac5 100644
+--- a/options/posix/include/grp.h
++++ b/options/posix/include/grp.h
+@@ -39,6 +39,7 @@ int putgrent(const struct group *__grp, FILE *__stream);
+ #if defined(_DEFAULT_SOURCE)
+ #include <bits/file.h>
+ struct group *fgetgrent(FILE *__stream);
++int getgrent_r(struct group *__grp, char *__buf, size_t __buflen, struct group **__res);
+ 
+ int setgroups(size_t __size, const gid_t *__list);
+ int initgroups(const char *__user, gid_t __group);
 diff --git a/options/posix/include/mlibc/lookup.hpp b/options/posix/include/mlibc/lookup.hpp
 index a64805a6..b02dbc0e 100644
 --- a/options/posix/include/mlibc/lookup.hpp
@@ -1749,3 +1652,652 @@ index 2a349c78..094e55f2 100644
  
  } // namespace mlibc
  
+diff --git a/options/posix/include/pthread.h b/options/posix/include/pthread.h
+index 38bcb85b..6ab04a07 100644
+--- a/options/posix/include/pthread.h
++++ b/options/posix/include/pthread.h
+@@ -150,6 +150,10 @@ int pthread_equal(pthread_t __a, pthread_t __b);
+ __attribute__ ((__noreturn__)) void pthread_exit(void *__arg);
+ 
+ int pthread_join(pthread_t __thrd, void **__res);
++#if defined(_GNU_SOURCE)
++int pthread_tryjoin_np(pthread_t __thrd, void **__res);
++int pthread_timedjoin_np(pthread_t __thrd, void **__res, const struct timespec *__abstime);
++#endif /* defined(_GNU_SOURCE) */
+ int pthread_detach(pthread_t __thrd);
+ 
+ void pthread_cleanup_push(void (*__fn) (void *__arg), void *__arg);
+diff --git a/options/posix/include/pwd.h b/options/posix/include/pwd.h
+index bb018f50..ddce80c5 100644
+--- a/options/posix/include/pwd.h
++++ b/options/posix/include/pwd.h
+@@ -42,6 +42,7 @@ int getpwuid_r(uid_t __uid, struct passwd *__ret, char *__buf, size_t __buflen,
+ 
+ int putpwent(const struct passwd *__pwd, FILE *__f);
+ struct passwd *fgetpwent(FILE *__f);
++int getpwent_r(struct passwd *__ret, char *__buf, size_t __buflen, struct passwd **__res);
+ #endif /* defined(_DEFAULT_SOURCE) */
+ 
+ #endif /* !__MLIBC_ABI_ONLY */
+diff --git a/options/posix/include/unistd.h b/options/posix/include/unistd.h
+index d72ddf34..6d41707e 100644
+--- a/options/posix/include/unistd.h
++++ b/options/posix/include/unistd.h
+@@ -479,6 +479,11 @@ pid_t gettid(void);
+ 
+ int getentropy(void *__buffer, size_t __size);
+ 
++#if defined(_DEFAULT_SOURCE)
++/* PrismOS: the numbers are in <sys/syscall.h>. */
++long syscall(long __number, ...);
++#endif /* defined(_DEFAULT_SOURCE) */
++
+ int pipe2(int *__pipefd, int __flags);
+ 
+ #if defined(_GNU_SOURCE) || __MLIBC_XOPEN >= 800
+diff --git a/options/rtld/generic/linker.cpp b/options/rtld/generic/linker.cpp
+index cf503ee0..bb74f3e6 100644
+--- a/options/rtld/generic/linker.cpp
++++ b/options/rtld/generic/linker.cpp
+@@ -543,6 +543,17 @@ void ObjectRepository::_fetchFromPhdrs(SharedObject *object, void *phdr_pointer,
+ 	// Note: the entry pointer is absolute and not relative to the base address.
+ 	object->entry = entry_pointer;
+ 
++	// PrismOS (phase 3.3): static PIEs linked `--no-dynamic-linker` carry
++	// no PT_PHDR (binutils only emits it beside a PT_INTERP), so the loop
++	// below would leave baseAddress at 0 and every structure the Loader
++	// touches would land on the raw, unrelocated VMAs -- the kernel's low
++	// supervisor identity map answers the first read with a page fault.
++	// For those binaries the ELF header IS the base: the link contract
++	// puts the first PT_LOAD at vaddr 0, and __ehdr_start is exactly
++	// where the kernel mapped it.
++	bool seenPhdr = false;
++	extern __attribute__((visibility("hidden"))) char __ehdr_start[];
++
+ 	frg::optional<ptrdiff_t> dynamic_offset;
+ 	frg::optional<ptrdiff_t> tls_offset;
+ 
+@@ -553,6 +564,7 @@ void ObjectRepository::_fetchFromPhdrs(SharedObject *object, void *phdr_pointer,
+ 		case PT_PHDR:
+ 			// Determine the executable's base address (in the PIE case) by comparing
+ 			// the PHDR segment's load address against it's address in the ELF file.
++			seenPhdr = true;
+ 			object->baseAddress = reinterpret_cast<uintptr_t>(phdr_pointer) - phdr->p_vaddr;
+ 			if(rtldConfig.debugVerbose)
+ 				mlibc::infoLogger() << "rtld: Executable is loaded at "
+@@ -579,6 +591,9 @@ void ObjectRepository::_fetchFromPhdrs(SharedObject *object, void *phdr_pointer,
+ 		}
+ 	}
+ 
++	if(!seenPhdr)
++		object->baseAddress = reinterpret_cast<uintptr_t>(&__ehdr_start);
++
+ 	if(dynamic_offset)
+ 		object->dynamic = (elf_dyn *)(object->baseAddress + *dynamic_offset);
+ 	if(tls_offset)
+diff --git a/sysdeps/generic-helpers/include/generic-helpers/netlink.hpp b/sysdeps/generic-helpers/include/generic-helpers/netlink.hpp
+index a1af64d0..818cd164 100644
+--- a/sysdeps/generic-helpers/include/generic-helpers/netlink.hpp
++++ b/sysdeps/generic-helpers/include/generic-helpers/netlink.hpp
+@@ -18,58 +18,69 @@ namespace {
+  * Helper class for issuing rtnetlink requests and receiving replies.
+  */
+ struct NetlinkHelper {
+-	~NetlinkHelper() {
+-		if(fd_)
+-			close(*fd_);
+-	}
+-
+-	bool send_request(int type) {
+-		if(!fd_ || *fd_ == -1) {
+-			int fd;
+-			if(int e = mlibc::sysdep<Socket>(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE, &fd); e)
+-				return false;
+-			fd_ = fd;
+-		}
+-
+-		struct NetlinkMessage {
+-			nlmsghdr hdr;
+-			rtgenmsg msg;
+-		} request;
+-
+-		memset(&request, 0, sizeof(request));
+-		request.hdr.nlmsg_flags = NLM_F_DUMP | NLM_F_REQUEST;
+-		request.hdr.nlmsg_type = type;
+-		request.hdr.nlmsg_len = NLMSG_LENGTH(sizeof(request) - sizeof(nlmsghdr));
+-		request.msg.rtgen_family = AF_UNSPEC;
+-
+-		return send(fd_.value(), reinterpret_cast<void *>(&request), sizeof(request), 0) == sizeof(request);
+-	}
+-
+-	bool recv(void cb(void *, const nlmsghdr *), void *ctx) {
+-		ssize_t read;
+-
+-		while((read = ::recv(fd_.value(), reinterpret_cast<msghdr *>(data_.data()), data_.size(), 0)) > 0) {
+-			auto hdr = reinterpret_cast<nlmsghdr *>(data_.data());
+-
+-			for(; NLMSG_OK(hdr, static_cast<size_t>(read)); hdr = NLMSG_NEXT(hdr, read)) {
+-				if(hdr->nlmsg_type == NLMSG_DONE)
+-					return true;
+-				if(hdr->nlmsg_type == NLMSG_ERROR) {
+-					nlmsgerr *err = reinterpret_cast<nlmsgerr *>(NLMSG_DATA(hdr));
+-					mlibc::infoLogger() << "mlibc: NetlinkHelper received NLMSG_ERROR " << -err->error << ": "
+-						<< strerror(-err->error) << frg::endlog;
+-					return false;
+-				}
+-
+-				cb(ctx, hdr);
+-			}
+-		}
+-
+-		return false;
+-	}
++        ~NetlinkHelper() {
++                if(fd_)
++                        close(*fd_);
++        }
++
++        bool send_request(int type) {
++                // PrismOS (phase 3.4): NetlinkHelper is a plain (non-template)
++                // class, so the `if constexpr (usesRtNetlink)` at the call sites
++                // (net-if.cpp's if_nameindex) cannot keep its methods out of the
++                // build -- a sysdep that declares usesRtNetlink = false and still
++                // builds mlibc's linux option would trip sysdep<Socket>'s static
++                // assert while *compiling* this header.  The guard belongs here,
++                // where the body lives: only a netlink-speaking sysdep compiles it.
++                if constexpr (mlibc::SysdepTraits::usesRtNetlink) {
++                        if(!fd_ || *fd_ == -1) {
++                                int fd;
++                                if(int e = mlibc::sysdep<Socket>(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE, &fd); e)
++                                        return false;
++                                fd_ = fd;
++                        }
++
++                        struct NetlinkMessage {
++                                nlmsghdr hdr;
++                                rtgenmsg msg;
++                        } request;
++
++                        memset(&request, 0, sizeof(request));
++                        request.hdr.nlmsg_flags = NLM_F_DUMP | NLM_F_REQUEST;
++                        request.hdr.nlmsg_type = type;
++                        request.hdr.nlmsg_len = NLMSG_LENGTH(sizeof(request) - sizeof(nlmsghdr));
++                        request.msg.rtgen_family = AF_UNSPEC;
++
++                        return send(fd_.value(), reinterpret_cast<void *>(&request), sizeof(request), 0) == sizeof(request);
++                } else {
++                        return false;
++                }
++        }
++
++        bool recv(void cb(void *, const nlmsghdr *), void *ctx) {
++                ssize_t read;
++
++                while((read = ::recv(fd_.value(), reinterpret_cast<msghdr *>(data_.data()), data_.size(), 0)) > 0) {
++                        auto hdr = reinterpret_cast<nlmsghdr *>(data_.data());
++
++                        for(; NLMSG_OK(hdr, static_cast<size_t>(read)); hdr = NLMSG_NEXT(hdr, read)) {
++                                if(hdr->nlmsg_type == NLMSG_DONE)
++                                        return true;
++                                if(hdr->nlmsg_type == NLMSG_ERROR) {
++                                        nlmsgerr *err = reinterpret_cast<nlmsgerr *>(NLMSG_DATA(hdr));
++                                        mlibc::infoLogger() << "mlibc: NetlinkHelper received NLMSG_ERROR " << -err->error << ": "
++                                                << strerror(-err->error) << frg::endlog;
++                                        return false;
++                                }
++
++                                cb(ctx, hdr);
++                        }
++                }
++
++                return false;
++        }
+ private:
+-	frg::optional<int> fd_;
+-	frg::array<uint8_t, 8192> data_;
++        frg::optional<int> fd_;
++        frg::array<uint8_t, 8192> data_;
+ };
+ 
+ /**
+@@ -78,125 +89,125 @@ private:
+  * This can be used for implementing `sys_getifaddrs` if the OS supports rtnetlink.
+  */
+ struct IfaddrHelper {
+-	ifaddrs ifa = {};
++        ifaddrs ifa = {};
+ 
+-	int if_index_;
++        int if_index_;
+ 
+-	sockaddr_storage addr_;
+-	sockaddr_storage netmask_;
+-	sockaddr_storage broadcast_;
+-	sockaddr_storage dest_addr_;
++        sockaddr_storage addr_;
++        sockaddr_storage netmask_;
++        sockaddr_storage broadcast_;
++        sockaddr_storage dest_addr_;
+ 
+-	char name_[IFNAMSIZ + 1];
++        char name_[IFNAMSIZ + 1];
+ 
+ public:
+-	explicit IfaddrHelper(ifaddrs **list) {
+-		// append ourselves to the end of the chain
+-		ifaddrs *last = *list;
+-
+-		if(last) {
+-			while(last->ifa_next)
+-				last = last->ifa_next;
+-
+-			last->ifa_next = &this->ifa;
+-		} else {
+-			*list = &this->ifa;
+-		}
+-	}
+-
+-	void set_broadcast_addr(int family, const void *data, size_t byteCount) {
+-		ifa.ifa_broadaddr = copy_addr(family, data, byteCount, &broadcast_);
+-	}
+-
+-	/**
+-	 * Handler for IFA_ADDRESS.
+-	 *
+-	 * Sets the destination address, and provides the fallback for the local address if
+-	 * it is not separately specified, via IFA_LOCAL and its handler.
+-	 */
+-	void set_addr(int family, const void *data, size_t bytes) {
+-		if(ifa.ifa_addr == nullptr)
+-			ifa.ifa_addr = copy_addr(family, data, bytes, &addr_);
+-
+-		ifa.ifa_dstaddr = copy_addr(family, data, bytes, &dest_addr_);
+-	}
+-
+-	/**
+-	 * Handler for IFA_LOCAL.
+-	 *
+-	 * Also sets the destination address, if appropriate; this will be overridden if a
+-	 * destination address is specified, via IFA_ADDRESS and its handler.
+-	 */
+-	void set_local_address(int family, const void *data, size_t byteCount) {
+-		// rtnetlink distinguishes the addresses IFA_ADDRESS and IFA_LOCAL
+-		// - IFA_LOCAL is the local interface address.
+-		// - IFA_ADDRESS is the prefix address:
+-		//   - for a point-to-point connection, this is the destination address,
+-		//   - while for a normally configured broadcast interface, it is the same as IFA_LOCAL.
+-
+-		// if we already have an ifa_addr, move it over to ifa_dstaddr
+-		if(ifa.ifa_addr != nullptr)
+-			ifa.ifa_dstaddr = reinterpret_cast<sockaddr *>(memcpy(&dest_addr_, &addr_, sizeof(addr_)));
+-
+-		ifa.ifa_addr = copy_addr(family, data, byteCount, &addr_);
+-	}
+-
+-	void set_netmask(int family, size_t prefix_length) {
+-		netmask_.ss_family = family;
+-
+-		auto dst = sockaddr_bytes(family, &netmask_);
+-		// set as many complete bytes as needed to 255
+-		memset(dst.data(), 0xFF, prefix_length / 8);
+-
+-		// if needed, set the last partial byte to its correct mask
+-		if(prefix_length % 8)
+-			dst[prefix_length/8] = (0xFF << (8 - (prefix_length % 8))) & 0xFF;
+-
+-		ifa.ifa_netmask = reinterpret_cast<sockaddr *>(&netmask_);
+-	}
+-
+-	void set_packet_attrs(int ifindex, unsigned short hatype, unsigned char halen) {
+-		sockaddr_ll *sll = reinterpret_cast<sockaddr_ll *>(&addr_);
+-		sll->sll_ifindex = ifindex;
+-		sll->sll_hatype = hatype;
+-		sll->sll_halen = halen;
+-	}
++        explicit IfaddrHelper(ifaddrs **list) {
++                // append ourselves to the end of the chain
++                ifaddrs *last = *list;
++
++                if(last) {
++                        while(last->ifa_next)
++                                last = last->ifa_next;
++
++                        last->ifa_next = &this->ifa;
++                } else {
++                        *list = &this->ifa;
++                }
++        }
++
++        void set_broadcast_addr(int family, const void *data, size_t byteCount) {
++                ifa.ifa_broadaddr = copy_addr(family, data, byteCount, &broadcast_);
++        }
++
++        /**
++         * Handler for IFA_ADDRESS.
++         *
++         * Sets the destination address, and provides the fallback for the local address if
++         * it is not separately specified, via IFA_LOCAL and its handler.
++         */
++        void set_addr(int family, const void *data, size_t bytes) {
++                if(ifa.ifa_addr == nullptr)
++                        ifa.ifa_addr = copy_addr(family, data, bytes, &addr_);
++
++                ifa.ifa_dstaddr = copy_addr(family, data, bytes, &dest_addr_);
++        }
++
++        /**
++         * Handler for IFA_LOCAL.
++         *
++         * Also sets the destination address, if appropriate; this will be overridden if a
++         * destination address is specified, via IFA_ADDRESS and its handler.
++         */
++        void set_local_address(int family, const void *data, size_t byteCount) {
++                // rtnetlink distinguishes the addresses IFA_ADDRESS and IFA_LOCAL
++                // - IFA_LOCAL is the local interface address.
++                // - IFA_ADDRESS is the prefix address:
++                //   - for a point-to-point connection, this is the destination address,
++                //   - while for a normally configured broadcast interface, it is the same as IFA_LOCAL.
++
++                // if we already have an ifa_addr, move it over to ifa_dstaddr
++                if(ifa.ifa_addr != nullptr)
++                        ifa.ifa_dstaddr = reinterpret_cast<sockaddr *>(memcpy(&dest_addr_, &addr_, sizeof(addr_)));
++
++                ifa.ifa_addr = copy_addr(family, data, byteCount, &addr_);
++        }
++
++        void set_netmask(int family, size_t prefix_length) {
++                netmask_.ss_family = family;
++
++                auto dst = sockaddr_bytes(family, &netmask_);
++                // set as many complete bytes as needed to 255
++                memset(dst.data(), 0xFF, prefix_length / 8);
++
++                // if needed, set the last partial byte to its correct mask
++                if(prefix_length % 8)
++                        dst[prefix_length/8] = (0xFF << (8 - (prefix_length % 8))) & 0xFF;
++
++                ifa.ifa_netmask = reinterpret_cast<sockaddr *>(&netmask_);
++        }
++
++        void set_packet_attrs(int ifindex, unsigned short hatype, unsigned char halen) {
++                sockaddr_ll *sll = reinterpret_cast<sockaddr_ll *>(&addr_);
++                sll->sll_ifindex = ifindex;
++                sll->sll_hatype = hatype;
++                sll->sll_halen = halen;
++        }
+ 
+ private:
+-	/**
+-	 * Copy an address to its storage, and return a pointer to that.
+-	 */
+-	sockaddr *copy_addr(sa_family_t family, const void *data, size_t byteCount, sockaddr_storage *ss) {
+-		ss->ss_family = family;
+-
+-		auto sb = sockaddr_bytes(family, ss);
+-		memcpy(sb.data(), data, frg::min(byteCount, sb.size()));
+-
+-		if(family == AF_INET6 && (IN6_IS_ADDR_LINKLOCAL(data) || IN6_IS_ADDR_MC_LINKLOCAL(data))) {
+-			reinterpret_cast<sockaddr_in6 *>(ss)->sin6_scope_id = if_index_;
+-		}
+-
+-		return reinterpret_cast<sockaddr *>(ss);
+-	}
+-
+-	/**
+-	 * Retrieve an appropriately sized span for the sockaddr's addr
+-	 */
+-	frg::span<uint8_t> sockaddr_bytes(int family, sockaddr_storage *ss) {
+-		if(family == AF_INET) {
+-			sockaddr_in *ss4 = reinterpret_cast<sockaddr_in *>(ss);
+-			return {reinterpret_cast<uint8_t *>(&ss4->sin_addr), sizeof(ss4->sin_addr)};
+-		} else if(family == AF_INET6) {
+-			sockaddr_in6 *ss6 = reinterpret_cast<sockaddr_in6 *>(ss);
+-			return {reinterpret_cast<uint8_t *>(&ss6->sin6_addr), sizeof(ss6->sin6_addr)};
+-		} else if(family == AF_PACKET) {
+-			sockaddr_ll *sll = reinterpret_cast<sockaddr_ll *>(ss);
+-			return {reinterpret_cast<uint8_t *>(&sll->sll_addr), sizeof(sll->sll_addr)};
+-		} else {
+-			mlibc::panicLogger() << "unimplemented family " << family << frg::endlog;
+-			__builtin_unreachable();
+-		}
+-	}
++        /**
++         * Copy an address to its storage, and return a pointer to that.
++         */
++        sockaddr *copy_addr(sa_family_t family, const void *data, size_t byteCount, sockaddr_storage *ss) {
++                ss->ss_family = family;
++
++                auto sb = sockaddr_bytes(family, ss);
++                memcpy(sb.data(), data, frg::min(byteCount, sb.size()));
++
++                if(family == AF_INET6 && (IN6_IS_ADDR_LINKLOCAL(data) || IN6_IS_ADDR_MC_LINKLOCAL(data))) {
++                        reinterpret_cast<sockaddr_in6 *>(ss)->sin6_scope_id = if_index_;
++                }
++
++                return reinterpret_cast<sockaddr *>(ss);
++        }
++
++        /**
++         * Retrieve an appropriately sized span for the sockaddr's addr
++         */
++        frg::span<uint8_t> sockaddr_bytes(int family, sockaddr_storage *ss) {
++                if(family == AF_INET) {
++                        sockaddr_in *ss4 = reinterpret_cast<sockaddr_in *>(ss);
++                        return {reinterpret_cast<uint8_t *>(&ss4->sin_addr), sizeof(ss4->sin_addr)};
++                } else if(family == AF_INET6) {
++                        sockaddr_in6 *ss6 = reinterpret_cast<sockaddr_in6 *>(ss);
++                        return {reinterpret_cast<uint8_t *>(&ss6->sin6_addr), sizeof(ss6->sin6_addr)};
++                } else if(family == AF_PACKET) {
++                        sockaddr_ll *sll = reinterpret_cast<sockaddr_ll *>(ss);
++                        return {reinterpret_cast<uint8_t *>(&sll->sll_addr), sizeof(sll->sll_addr)};
++                } else {
++                        mlibc::panicLogger() << "unimplemented family " << family << frg::endlog;
++                        __builtin_unreachable();
++                }
++        }
+ };
+ 
+ // We rely on the appended ifaddrs struct to actually be a IfaddrHelper
+@@ -206,109 +217,109 @@ static_assert(offsetof(IfaddrHelper, ifa) == 0);
+  * Callback function to be used with NetlinkHelper for implementing `sys_getifaddrs` by using rtnetlink.
+  */
+ void getifaddrs_callback(void *context, const nlmsghdr *hdr) {
+-	ifaddrs **out = reinterpret_cast<ifaddrs **>(context);
+-
+-	if(hdr->nlmsg_type == RTM_NEWLINK) {
+-		ifinfomsg *ifi = reinterpret_cast<ifinfomsg *>(NLMSG_DATA(hdr));
+-
+-		auto new_addr = frg::construct<IfaddrHelper>(getAllocator(), out);
+-		new_addr->if_index_ = ifi->ifi_index;
+-		new_addr->ifa.ifa_flags = ifi->ifi_flags;
+-
+-		rtattr *rta = IFLA_RTA(ifi);
+-		size_t rta_len = IFLA_PAYLOAD(hdr);
+-
+-		while(RTA_OK(rta, rta_len)) {
+-			if(rta->rta_type == IFLA_ADDRESS) {
+-				if(RTA_PAYLOAD(rta) < sizeof(new_addr->addr_)) {
+-					new_addr->set_addr(AF_PACKET, RTA_DATA(rta), RTA_PAYLOAD(rta));
+-					new_addr->set_packet_attrs(ifi->ifi_index, ifi->ifi_type, RTA_PAYLOAD(rta));
+-				}
+-			} else if(rta->rta_type == IFLA_BROADCAST) {
+-				if(RTA_PAYLOAD(rta) < sizeof(new_addr->broadcast_)) {
+-					new_addr->set_broadcast_addr(AF_PACKET, RTA_DATA(rta), RTA_PAYLOAD(rta));
+-					new_addr->set_packet_attrs(ifi->ifi_index, ifi->ifi_type, RTA_PAYLOAD(rta));
+-				}
+-			} else if(rta->rta_type == IFLA_IFNAME) {
+-				if(RTA_PAYLOAD(rta) < sizeof(new_addr->name_)) {
+-					memcpy(new_addr->name_, RTA_DATA(rta), RTA_PAYLOAD(rta));
+-					new_addr->ifa.ifa_name = new_addr->name_;
+-				}
+-			}
+-
+-			rta = RTA_NEXT(rta, rta_len);
+-		}
+-	} else if(hdr->nlmsg_type == RTM_NEWADDR) {
+-		ifaddrmsg *msg = reinterpret_cast<ifaddrmsg*>(NLMSG_DATA(hdr));
+-
+-		const IfaddrHelper *current = reinterpret_cast<const IfaddrHelper *>(*out);
+-		while (current != nullptr && current->if_index_ != static_cast<int>(msg->ifa_index)) {
+-			current = reinterpret_cast<const IfaddrHelper*>(current->ifa.ifa_next);
+-		}
+-
+-		IfaddrHelper *new_addr = frg::construct<IfaddrHelper>(getAllocator(), out);
+-		new_addr->if_index_ = static_cast<int>(msg->ifa_index);
+-
+-		if(current != nullptr) {
+-			strcpy(new_addr->name_, current->name_);
+-			new_addr->ifa.ifa_name = new_addr->name_;
+-			new_addr->ifa.ifa_flags = current->ifa.ifa_flags;
+-		}
+-
+-		rtattr *rta = IFA_RTA(msg);
+-		size_t rta_len = IFA_PAYLOAD(hdr);
+-
+-		while(RTA_OK(rta, rta_len)) {
+-			if(rta->rta_type == IFA_ADDRESS) {
+-				if(msg->ifa_family == AF_INET || msg->ifa_family == AF_INET6) {
+-					new_addr->set_addr(msg->ifa_family, RTA_DATA(rta), RTA_PAYLOAD(rta));
+-					new_addr->set_netmask(msg->ifa_family, msg->ifa_prefixlen);
+-				}
+-			} else if(rta->rta_type == IFA_BROADCAST) {
+-				if(msg->ifa_family == AF_INET) {
+-					new_addr->set_broadcast_addr(msg->ifa_family, RTA_DATA(rta), RTA_PAYLOAD(rta));
+-					if(current == nullptr) {
+-						new_addr->ifa.ifa_flags |= IFF_BROADCAST;
+-					}
+-				}
+-			} else if(rta->rta_type == IFA_LOCAL) {
+-				if(msg->ifa_family == AF_INET || msg->ifa_family == AF_INET6) {
+-					new_addr->set_local_address(msg->ifa_family, RTA_DATA(rta), RTA_PAYLOAD(rta));
+-				}
+-			} else if(rta->rta_type == IFA_LABEL) {
+-				if(RTA_PAYLOAD(rta) < sizeof(new_addr->name_)) {
+-					memcpy(new_addr->name_, RTA_DATA(rta), RTA_PAYLOAD(rta));
+-					new_addr->ifa.ifa_name = new_addr->name_;
+-				}
+-			}
+-
+-			rta = RTA_NEXT(rta, rta_len);
+-		}
+-	}
++        ifaddrs **out = reinterpret_cast<ifaddrs **>(context);
++
++        if(hdr->nlmsg_type == RTM_NEWLINK) {
++                ifinfomsg *ifi = reinterpret_cast<ifinfomsg *>(NLMSG_DATA(hdr));
++
++                auto new_addr = frg::construct<IfaddrHelper>(getAllocator(), out);
++                new_addr->if_index_ = ifi->ifi_index;
++                new_addr->ifa.ifa_flags = ifi->ifi_flags;
++
++                rtattr *rta = IFLA_RTA(ifi);
++                size_t rta_len = IFLA_PAYLOAD(hdr);
++
++                while(RTA_OK(rta, rta_len)) {
++                        if(rta->rta_type == IFLA_ADDRESS) {
++                                if(RTA_PAYLOAD(rta) < sizeof(new_addr->addr_)) {
++                                        new_addr->set_addr(AF_PACKET, RTA_DATA(rta), RTA_PAYLOAD(rta));
++                                        new_addr->set_packet_attrs(ifi->ifi_index, ifi->ifi_type, RTA_PAYLOAD(rta));
++                                }
++                        } else if(rta->rta_type == IFLA_BROADCAST) {
++                                if(RTA_PAYLOAD(rta) < sizeof(new_addr->broadcast_)) {
++                                        new_addr->set_broadcast_addr(AF_PACKET, RTA_DATA(rta), RTA_PAYLOAD(rta));
++                                        new_addr->set_packet_attrs(ifi->ifi_index, ifi->ifi_type, RTA_PAYLOAD(rta));
++                                }
++                        } else if(rta->rta_type == IFLA_IFNAME) {
++                                if(RTA_PAYLOAD(rta) < sizeof(new_addr->name_)) {
++                                        memcpy(new_addr->name_, RTA_DATA(rta), RTA_PAYLOAD(rta));
++                                        new_addr->ifa.ifa_name = new_addr->name_;
++                                }
++                        }
++
++                        rta = RTA_NEXT(rta, rta_len);
++                }
++        } else if(hdr->nlmsg_type == RTM_NEWADDR) {
++                ifaddrmsg *msg = reinterpret_cast<ifaddrmsg*>(NLMSG_DATA(hdr));
++
++                const IfaddrHelper *current = reinterpret_cast<const IfaddrHelper *>(*out);
++                while (current != nullptr && current->if_index_ != static_cast<int>(msg->ifa_index)) {
++                        current = reinterpret_cast<const IfaddrHelper*>(current->ifa.ifa_next);
++                }
++
++                IfaddrHelper *new_addr = frg::construct<IfaddrHelper>(getAllocator(), out);
++                new_addr->if_index_ = static_cast<int>(msg->ifa_index);
++
++                if(current != nullptr) {
++                        strcpy(new_addr->name_, current->name_);
++                        new_addr->ifa.ifa_name = new_addr->name_;
++                        new_addr->ifa.ifa_flags = current->ifa.ifa_flags;
++                }
++
++                rtattr *rta = IFA_RTA(msg);
++                size_t rta_len = IFA_PAYLOAD(hdr);
++
++                while(RTA_OK(rta, rta_len)) {
++                        if(rta->rta_type == IFA_ADDRESS) {
++                                if(msg->ifa_family == AF_INET || msg->ifa_family == AF_INET6) {
++                                        new_addr->set_addr(msg->ifa_family, RTA_DATA(rta), RTA_PAYLOAD(rta));
++                                        new_addr->set_netmask(msg->ifa_family, msg->ifa_prefixlen);
++                                }
++                        } else if(rta->rta_type == IFA_BROADCAST) {
++                                if(msg->ifa_family == AF_INET) {
++                                        new_addr->set_broadcast_addr(msg->ifa_family, RTA_DATA(rta), RTA_PAYLOAD(rta));
++                                        if(current == nullptr) {
++                                                new_addr->ifa.ifa_flags |= IFF_BROADCAST;
++                                        }
++                                }
++                        } else if(rta->rta_type == IFA_LOCAL) {
++                                if(msg->ifa_family == AF_INET || msg->ifa_family == AF_INET6) {
++                                        new_addr->set_local_address(msg->ifa_family, RTA_DATA(rta), RTA_PAYLOAD(rta));
++                                }
++                        } else if(rta->rta_type == IFA_LABEL) {
++                                if(RTA_PAYLOAD(rta) < sizeof(new_addr->name_)) {
++                                        memcpy(new_addr->name_, RTA_DATA(rta), RTA_PAYLOAD(rta));
++                                        new_addr->ifa.ifa_name = new_addr->name_;
++                                }
++                        }
++
++                        rta = RTA_NEXT(rta, rta_len);
++                }
++        }
+ }
+ 
+ /**
+  * Callback function to be used with NetlinkHelper for implementing `sys_if_nameindex` by using rtnetlink.
+  */
+ void if_nameindex_callback(void *context, const nlmsghdr *hdr) {
+-	auto list = reinterpret_cast<frg::vector<struct if_nameindex, MemoryAllocator> *>(context);
++        auto list = reinterpret_cast<frg::vector<struct if_nameindex, MemoryAllocator> *>(context);
+ 
+-	if (hdr->nlmsg_type == RTM_NEWLINK) {
+-		ifinfomsg *ifi = reinterpret_cast<ifinfomsg *>(NLMSG_DATA(hdr));
++        if (hdr->nlmsg_type == RTM_NEWLINK) {
++                ifinfomsg *ifi = reinterpret_cast<ifinfomsg *>(NLMSG_DATA(hdr));
+ 
+-		rtattr *rta = IFLA_RTA(ifi);
+-		size_t rta_len = IFLA_PAYLOAD(hdr);
++                rtattr *rta = IFLA_RTA(ifi);
++                size_t rta_len = IFLA_PAYLOAD(hdr);
+ 
+-		while (RTA_OK(rta, rta_len)) {
+-			if (rta->rta_type == IFLA_IFNAME) {
+-				auto name = strndup(reinterpret_cast<char *>(RTA_DATA(rta)), RTA_PAYLOAD(rta));
+-				list->emplace_back(ifi->ifi_index, name);
+-				return;
+-			}
++                while (RTA_OK(rta, rta_len)) {
++                        if (rta->rta_type == IFLA_IFNAME) {
++                                auto name = strndup(reinterpret_cast<char *>(RTA_DATA(rta)), RTA_PAYLOAD(rta));
++                                list->emplace_back(ifi->ifi_index, name);
++                                return;
++                        }
+ 
+-			rta = RTA_NEXT(rta, rta_len);
+-		}
+-	}
++                        rta = RTA_NEXT(rta, rta_len);
++                }
++        }
+ }
+ 
+ } // namespace

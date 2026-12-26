@@ -99,6 +99,7 @@ impl Ext4 {
         }
     }
 
+    /// A new regular file or FIFO: `mode` carries the type bits.
     pub(super) fn op_create(&mut self, dir: u32, name: &str, mode: u16) -> FsResult<u32> {
         self.check_rw()?;
         validate_name(name)?;
@@ -106,7 +107,7 @@ impl Ext4 {
         self.must_not_exist(dir, name)?;
         let ino = self.alloc_inode(self.inode_group(dir), false)?;
         self.ext_cache = None;
-        let mut i = self.new_inode(ino, S_IFREG | (mode & 0o7777), 1, true);
+        let mut i = self.new_inode(ino, mode, 1, mode & S_IFMT == S_IFREG);
         self.write_inode(&mut i)?;
         if let Err(e) = self.dir_add(&mut d, name.as_bytes(), ino, i.mode()) {
             let _ = self.kill_inode(&mut i);

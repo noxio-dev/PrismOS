@@ -724,11 +724,16 @@ pub fn winsize(which: Term) -> crate::user::winsize_core::Winsize {
 }
 
 /// TIOCSWINSZ: remember a size for `which` (all zeros = forget it).
-/// Deviation: Linux also sends SIGWINCH to the foreground group when the
-/// size changes; the kernel has no group-signal path for that yet.
+/// When the size really changes the foreground group gets SIGWINCH, which is
+/// how a full-screen program knows it must redraw.
 pub fn set_winsize(which: Term, ws: crate::user::winsize_core::Winsize) {
+    let before = crate::user::winsize_core::pack(winsize(which));
     // SAFETY: atomic store on a static.
     unsafe { tty_of(which).winsz.store(crate::user::winsize_core::pack(ws), Ordering::Relaxed) };
+    let fg = fg_pgrp(which);
+    if fg != 0 && crate::user::winsize_core::pack(winsize(which)) != before {
+        crate::user::signal::signal_pgrp(fg, crate::user::signal::SIGWINCH);
+    }
 }
 
 /// Text grid of a terminal (TIOCGWINSZ): the framebuffer's own geometry,

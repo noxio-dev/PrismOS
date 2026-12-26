@@ -269,9 +269,11 @@ fn load_path_inner(
         if let Some(a) = arg {
             nargv.push(a.into_bytes());
         }
-        nargv.push(path.as_bytes().to_vec());
+        // Inside a chroot the interpreter must be given the path it can open.
+        nargv.push(crate::user::process::visible_path(path).map_or_else(|| path.as_bytes().to_vec(), String::into_bytes));
         nargv.extend(argv.iter().skip(1).cloned());
         // AT_EXECFN stays the script path, like on Linux.
+        let interp = crate::user::process::abs_current(&interp);
         return load_path_inner(&interp, execfn, &nargv, envp, depth + 1);
     }
     // The ELF's ABI picks the loader, before anything is mapped (user/
@@ -600,7 +602,7 @@ fn load_src(src: &dyn Source, execfn: &[u8], argv: &[Vec<u8>], envp: &[Vec<u8>])
     let interp: Option<Program> = match p.interp {
         Some(s) => {
             let path = interp_string(src.head(), s)?;
-            Some(read_program(&path)?)
+            Some(read_program(&crate::user::process::abs_current(&path))?)
         }
         None => None,
     };

@@ -108,6 +108,10 @@ pub(crate) mod signalfd;
 pub(crate) mod sigio;
 /// The *at() family (openat, fstatat, mkdirat, ...).
 pub(crate) mod at;
+/// pread / pwrite / fstatfs / flock.
+pub(crate) mod pos;
+/// Named pipes (mknodat and the open side).
+pub(crate) mod fifo;
 
 // ------------------------------------------------------------- limits
 
@@ -122,6 +126,9 @@ const MAX_RW: usize = 4096;
 /// native gcc's `specs` file (30 KB) came back truncated mid-spec (phase
 /// 5.2).  Pipes, ttys and devices keep MAX_RW.
 const MAX_RW_FILE: usize = 256 * 1024;
+/// Upper half of open()'s mode argument ("MODE"): the call had no mode for a
+/// long time, and a program that does not pass one leaves garbage there.
+const OPEN_MODE_TAG: u64 = 0x4D4F_4445;
 /// Kernel scratch per chunk (a syscall must not eat the 16 KiB stack).
 /// Shared with the Linux layer's write (linux/user/fd.rs), which uses the
 /// same scratch size for its own paths.
@@ -222,6 +229,8 @@ pub(crate) enum Kind {
     Evdev(Rc<crate::input::EvFile>),
     PipeRead(Rc<RefCell<Pipe>>),
     PipeWrite(Rc<RefCell<Pipe>>),
+    /// A FIFO opened O_RDWR: both ends in one description.
+    Fifo(Rc<RefCell<Pipe>>),
     /// An AF_UNIX stream socket (user/fd/unix.rs).
     Unix(Rc<RefCell<unix::UnixSock>>),
     /// An AF_INET socket (user/fd/inet.rs).
@@ -262,17 +271,19 @@ pub struct FileDesc {
     path: Option<String>,
     /// SIGIO state (F_SETOWN / F_SETSIG / O_ASYNC), shared by every dup.
     aio: sigio::Aio,
+    /// Edge bookkeeping for EPOLLET watchers, shared by every dup.
+    edge: epoll::Edge,
 }
 
 impl FileDesc {
     fn new(kind: Kind, flags: u32) -> FileDesc {
-        FileDesc { kind, flags: Cell::new(flags), path: None, aio: sigio::Aio::new() }
+        FileDesc { kind, flags: Cell::new(flags), path: None, aio: sigio::Aio::new(), edge: Default::default() }
     }
 
     /// A VFS description with its open path recorded (phase 3.3.6): the
     /// string /proc/<pid>/fd/N points at.
     fn with_path(kind: Kind, flags: u32, path: String) -> FileDesc {
-        FileDesc { kind, flags: Cell::new(flags), path: Some(path), aio: sigio::Aio::new() }
+        FileDesc { kind, flags: Cell::new(flags), path: Some(path), aio: sigio::Aio::new(), edge: Default::default() }
     }
 
     pub(crate) fn flags(&self) -> u32 {
@@ -298,6 +309,7 @@ pub fn desc_of(fd: usize) -> Option<Rc<FileDesc>> {
 
 impl Drop for FileDesc {
     fn drop(&mut self) {
+        pos::release_owner(self);
         // The last clone is gone: release what the description held.  A VFS
         // slot close is in-memory only (no disk I/O), so this is safe from
         // the exit paths too.  Pipe ends just keep the peer counts honest.
@@ -312,6 +324,14 @@ impl Drop for FileDesc {
             }
             Kind::PipeWrite(p) => {
                 p.borrow_mut().writers -= 1;
+                unix::notify();
+            }
+            Kind::Fifo(p) => {
+                {
+                    let mut p = p.borrow_mut();
+                    p.readers -= 1;
+                    p.writers -= 1;
+                }
                 unix::notify();
             }
             Kind::PtyMaster(n) => tty::pty_close_master(*n),
@@ -330,6 +350,26 @@ pub(crate) struct Pipe {
     buf: VecDeque<u8>,
     readers: u32,
     writers: u32,
+    /// Opens so far of each end: how a FIFO's open() sees a peer that came
+    /// and went while it was parked.
+    r_opens: u32,
+    w_opens: u32,
+    /// The FIFO node (mount, inode) behind it, None for pipe().
+    node: Option<(u32, u64)>,
+}
+
+impl Pipe {
+    fn new(node: Option<(u32, u64)>) -> Pipe {
+        Pipe { buf: VecDeque::new(), readers: 0, writers: 0, r_opens: 0, w_opens: 0, node }
+    }
+}
+
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        if let Some(key) = self.node {
+            fifo::gone(key);
+        }
+    }
 }
 
 /// One slot of the per-process table: the shared description plus the one
@@ -457,7 +497,7 @@ impl FdInner {
                     Kind::Drm(_) => String::from("/dev/dri/card0"),
                     Kind::Vt(h) => alloc::format!("/dev/tty{}", h.num()),
                     Kind::Evdev(e) => alloc::format!("/dev/input/event{}", e.dev()),
-                    Kind::PipeRead(_) | Kind::PipeWrite(_) => String::from("pipe"),
+                    Kind::PipeRead(_) | Kind::PipeWrite(_) | Kind::Fifo(_) => String::from("pipe"),
                     Kind::Unix(_) => unix::proc_name(),
                     Kind::Inet(_) => inet::proc_name(),
                     Kind::Epoll(_) => String::from("anon_inode:[eventpoll]"),
@@ -685,7 +725,7 @@ pub fn sys_read(fd: u64, buf: u64, len: u64) -> i64 {
         Kind::DevRandom(blocking) => read_random(*blocking, desc.flags() & O_NONBLOCK != 0, buf, len),
         Kind::Drm(f) => crate::drm::read(f, buf, len, desc.flags() & O_NONBLOCK != 0),
         Kind::Evdev(f) => crate::input::read(f, buf, len, desc.flags() & O_NONBLOCK != 0),
-        Kind::PipeRead(p) => read_pipe(p, &desc, buf, len),
+        Kind::PipeRead(p) | Kind::Fifo(p) => read_pipe(p, &desc, buf, len),
         Kind::PipeWrite(_) => -EBADF,
         Kind::Unix(s) => unix::read(s, &desc, buf, len),
         Kind::Inet(s) => inet::read(s, &desc, buf, len),
@@ -1042,7 +1082,7 @@ pub fn sys_write(fd: u64, buf: u64, len: u64) -> i64 {
             }
             -ENOSPC
         }
-        Kind::PipeWrite(p) => write_pipe(p, &desc, buf, len),
+        Kind::PipeWrite(p) | Kind::Fifo(p) => write_pipe(p, &desc, buf, len),
         Kind::PipeRead(_) => -EBADF,
         Kind::Unix(s) => unix::write(s, &desc, buf, len),
         Kind::Inet(s) => inet::write(s, &desc, buf, len),
@@ -1260,18 +1300,19 @@ pub(crate) fn write_pipe(pipe: &Rc<RefCell<Pipe>>, desc: &Rc<FileDesc>, buf: u64
 
 // -------------------------------------------------------------- open/close
 
-/// `open(path, flags)` (syscall 14).  Flags are the kernel's own O_ values
+/// `open(path, flags, mode)` (syscall 14).  `mode` is read with its tag only,
+/// see `OPEN_MODE_TAG`.  Flags are the kernel's own O_ values
 /// (see fs/vfs.rs), now including O_NONBLOCK (kept on the description) and
 /// O_CLOEXEC (phase 3.1, kept on the fd number).  Relative paths resolve
 /// against the *process's* cwd.  Devices resolve through /dev (devfs): the
 /// node gives the id, the id gives the descriptor.
-pub fn sys_open(path_p: u64, flags: u64) -> i64 {
-    sys_openat(at::AT_FDCWD as u64, path_p, flags)
+pub fn sys_open(path_p: u64, flags: u64, mode: u64) -> i64 {
+    sys_openat(at::AT_FDCWD as u64, path_p, flags, mode)
 }
 
-/// `openat(dirfd, path, flags)` (syscall 130): `open` with a relative path
+/// `openat(dirfd, path, flags, mode)` (syscall 130): `open` with a relative path
 /// resolved against `dirfd` (see fd/at.rs).
-pub fn sys_openat(dirfd: u64, path_p: u64, flags: u64) -> i64 {
+pub fn sys_openat(dirfd: u64, path_p: u64, flags: u64, mode: u64) -> i64 {
     const KNOWN: u32 = O_READ
         | O_WRITE
         | O_CREATE
@@ -1298,13 +1339,22 @@ pub fn sys_openat(dirfd: u64, path_p: u64, flags: u64) -> i64 {
         Err(e) => return e,
     };
     let mask = process::current().map_or(0o022, |p| p.umask);
-    crate::fs::fsys::vfs().create_mode = 0o666 & !mask;
+    let want = if mode >> 32 == OPEN_MODE_TAG { mode as u16 & 0o7777 } else { 0o666 };
+    crate::fs::fsys::vfs().create_mode = want & !mask;
     let opened = match crate::fs::fsys::vfs().open_desc(&abs, flagbits) {
         Ok(o) => o,
         Err(e) => return -fs_errno(e),
     };
     let kind = match opened {
         Opened::File(slot) => Kind::Vfs(slot),
+        Opened::Fifo(mount, ino) => {
+            let desc = match fifo::open((mount, ino), flagbits) {
+                Ok(d) => d,
+                Err(e) => return e,
+            };
+            let Some(cur) = process::current() else { return -EFAULT };
+            return cur.fds.install(desc, cloexec).map_or(-EMFILE, |fd| fd as i64);
+        }
         Opened::Dev(id) => match id {
             // /dev/console: the kernel console, serial tee and all.
             DEV_CONSOLE => Kind::Console,
@@ -1472,7 +1522,11 @@ pub fn sys_dup2(old: u64, new: u64) -> i64 {
 /// as `fds[0] = read end, fds[1] = write end` (the POSIX order).  On any
 /// failure both are closed again, so the pair is all-or-nothing.
 pub fn sys_pipe(ptr: u64) -> i64 {
-    let pipe = Rc::new(RefCell::new(Pipe { buf: VecDeque::new(), readers: 1, writers: 1 }));
+    let pipe = Rc::new(RefCell::new(Pipe::new(None)));
+    {
+        let mut p = pipe.borrow_mut();
+        (p.readers, p.writers) = (1, 1);
+    }
     let r = Rc::new(FileDesc::new(Kind::PipeRead(pipe.clone()), O_READ));
     let w = Rc::new(FileDesc::new(Kind::PipeWrite(pipe), O_WRITE));
     let installed = {
@@ -1672,6 +1726,7 @@ pub fn sys_fstat(fd: u64, buf: u64) -> i64 {
         }
         Kind::PipeRead(_)
         | Kind::PipeWrite(_)
+        | Kind::Fifo(_)
         | Kind::Epoll(_)
         | Kind::EventFd(_)
         | Kind::TimerFd(_)
@@ -1832,6 +1887,7 @@ pub fn sys_getdents(fd: u64, buf: u64, len: u64) -> i64 {
             FileType::Regular => 8,  // DT_REG
             FileType::Dir => 4,      // DT_DIR
             FileType::Symlink => 10, // DT_LNK
+            FileType::Fifo => 1, // DT_FIFO
             FileType::Dev(_) => 2,   // DT_CHR
             _ => 0,                  // DT_UNKNOWN
         };
@@ -2096,7 +2152,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> i64 {
         }
         TIOCSWINSZ => {
             // struct winsize in; stored per terminal and read back by
-            // TIOCGWINSZ (bash's tcsetwinsize).  No SIGWINCH yet.
+            // TIOCGWINSZ (bash's tcsetwinsize).  A change sends SIGWINCH.
             let mut b = [0u8; 8];
             if arg == 0 || !copy_in(arg, 0, &mut b) {
                 return -EFAULT;
@@ -2353,6 +2409,7 @@ pub fn sys_fsync(fd: u64) -> i64 {
         }
         Kind::PipeRead(_)
         | Kind::PipeWrite(_)
+        | Kind::Fifo(_)
         | Kind::Unix(_)
         | Kind::Inet(_)
         | Kind::Epoll(_)
@@ -2651,6 +2708,11 @@ pub fn sys_statfs(path_p: u64, buf: u64) -> i64 {
         }
         Err(e) => return -fs_errno(e),
     };
+    put_statfs(buf, &st, name, ro)
+}
+
+/// The 120-byte answer of statfs and fstatfs.
+fn put_statfs(buf: u64, st: &crate::fs::vfs::StatFs, name: &str, ro: bool) -> i64 {
     let mut out = [0u8; STATFS_LEN];
     fn put64(out: &mut [u8; STATFS_LEN], off: usize, v: u64) {
         out[off..off + 8].copy_from_slice(&v.to_le_bytes())
@@ -2755,6 +2817,10 @@ fn desc_ready(desc: &Rc<FileDesc>) -> Ready {
         // POLLIN = a flip / vblank event is due; the device is never writable.
         Kind::Drm(d) => Ready { read: crate::drm::readable(d), write: false, err: false, hup: false },
         Kind::Evdev(e) => Ready { read: crate::input::readable(e), write: f & O_WRITE != 0, err: false, hup: false },
+        Kind::Fifo(p) => {
+            let p = p.borrow();
+            Ready { read: !p.buf.is_empty(), write: p.buf.len() < PIPE_CAPACITY, err: false, hup: false }
+        }
         Kind::PipeRead(p) => {
             let p = p.borrow();
             let eof = p.writers == 0;

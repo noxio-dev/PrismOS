@@ -354,7 +354,7 @@ impl TmpFs {
     /// still holds the (regular) file -- then `close_ref` finishes it.
     fn release_inode(&mut self, ino: u64) {
         let keep = match self.nodes.get(&ino) {
-            Some(n) => n.opens > 0 && n.ftype == FileType::Regular,
+            Some(n) => n.opens > 0 && matches!(n.ftype, FileType::Regular | FileType::Fifo),
             None => false,
         };
         if !keep {
@@ -552,6 +552,14 @@ impl FileSystem for TmpFs {
         validate_name(name)?;
         self.must_not_exist(dir, name)?;
         let ino = self.alloc_node(dir, FileType::Regular, mode, Payload::File(FileData::new()))?;
+        self.link_into(dir, name, ino)?;
+        Ok(ino)
+    }
+
+    fn mkfifo(&mut self, dir: u64, name: &str, mode: u16) -> FsResult<u64> {
+        validate_name(name)?;
+        self.must_not_exist(dir, name)?;
+        let ino = self.alloc_node(dir, FileType::Fifo, mode, Payload::File(FileData::new()))?;
         self.link_into(dir, name, ino)?;
         Ok(ino)
     }

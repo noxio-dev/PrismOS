@@ -30,6 +30,7 @@ pub fn current_cred() -> Cred {
 /// Install the VFS hook (called once at boot).
 pub fn init() {
     crate::fs::vfs::set_cred_hook(current_cred);
+    crate::fs::vfs::set_root_hook(process::current_root);
 }
 
 fn id_arg(v: u64) -> u32 {

@@ -96,6 +96,7 @@ pub const SIGALRM: u64 = 14;
 pub const SIGTERM: u64 = 15;
 pub const SIGCHLD: u64 = 17;
 pub const SIGURG: u64 = 23;
+pub const SIGWINCH: u64 = 28;
 pub const SIGIO: u64 = 29;
 
 /// `signal()` / `sigaction` dispositions beyond a plain handler (phase 3.1):
@@ -133,6 +134,7 @@ pub const SIG_SETMASK: u64 = 2;
 pub const SI_USER: i32 = 0;
 pub const SI_KERNEL: i32 = 0x80;
 pub const SI_TKILL: i32 = -6;
+pub const SI_QUEUE: i32 = -1;
 
 /// `sigaltstack` flags and the smallest area it accepts (Linux values;
 /// `MINSIGSTKSZ` is 2048 in mlibc's x86-64 `abi-bits/signal.h` too).
@@ -218,17 +220,19 @@ pub struct SigInfoRec {
     pub uid: u32,
     /// `si_addr` of a fault signal (0 otherwise).
     pub addr: u64,
+    /// `si_value` of sigqueue() and of a POSIX timer (0 otherwise).
+    pub value: u64,
 }
 
 impl SigInfoRec {
     /// Raised by the kernel itself: timers, the tty, the exit path.
-    pub const KERNEL: SigInfoRec = SigInfoRec { code: SI_KERNEL, pid: 0, uid: 0, addr: 0 };
+    pub const KERNEL: SigInfoRec = SigInfoRec { code: SI_KERNEL, pid: 0, uid: 0, addr: 0, value: 0 };
 
     /// `kill()`-family from the running process: its thread-group id and
     /// real uid (what Linux reports in si_pid / si_uid).
     pub fn from_current(code: i32) -> SigInfoRec {
         match process::current() {
-            Some(p) => SigInfoRec { code, pid: p.tgid as u32, uid: p.cred.uid, addr: 0 },
+            Some(p) => SigInfoRec { code, pid: p.tgid as u32, uid: p.cred.uid, addr: 0, value: 0 },
             None => SigInfoRec::KERNEL,
         }
     }
@@ -682,6 +686,63 @@ pub fn sys_kill(pid: u64, sig: u64) -> i64 {
     0 // everything else is ignored by default (no core dumps)
 }
 
+/// `sigsuspend(mask)` (syscall 152): swap the blocked mask for `mask` and
+/// wait for a signal that acts, atomically -- the kernel is not preemptible,
+/// so nothing slips in between the swap and the first look.  Always -EINTR;
+/// the caller's mask is back once the handler has run.  An ignored signal
+/// does not end the wait.
+pub fn sys_sigsuspend(mask_p: u64) -> i64 {
+    let mut raw = [0u8; 8];
+    if !crate::user::fd::copy_in(mask_p, 0, &mut raw) {
+        return -EFAULT;
+    }
+    let Some(old) = swap_mask(u64::from_le_bytes(raw)) else { return -EFAULT };
+    while !sleep_should_end() {
+        // Drop the ignored bits here: each would end the next park at once.
+        let _ = with_current(|s| {
+            for sig in 1..NSIG {
+                if s.actions[sig].handler == SIG_IGN {
+                    s.pending &= !(1u32 << sig) | s.blocked;
+                }
+            }
+        });
+        process::sleep_current(1000);
+    }
+    restore_mask_after_delivery(old);
+    -4 // EINTR
+}
+
+/// `sigpending(set)` (syscall 153): the signals raised while blocked, 8 bytes
+/// in the kernel's bit order.
+pub fn sys_sigpending(set_p: u64) -> i64 {
+    let v = with_current(|s| ((s.pending | s.dflt_pending) & s.blocked) as u64).unwrap_or(0);
+    if crate::user::fd::copy_out(set_p, 0, &v.to_le_bytes()) {
+        0
+    } else {
+        -EFAULT
+    }
+}
+
+/// `sigqueue(pid, sig, value)` (syscall 154): `kill` for one process, with a
+/// value the handler finds in `si_value`.  Standard signals coalesce: only
+/// the latest value of a pending signal is kept.
+pub fn sys_sigqueue(pid: u64, sig: u64, value: u64) -> i64 {
+    if pid as i64 <= 0 || sig >= NSIG as u64 {
+        return -EINVAL;
+    }
+    // The checks and the default actions are kill()'s own.
+    let Some(true) = process::with_pid_mut(pid, |p| p.tgid == pid && p.signals.queues(sig.max(1)) && sig != 0) else {
+        return sys_kill(pid, sig);
+    };
+    let r = sys_kill(pid, 0); // existence and permission
+    if r != 0 {
+        return r;
+    }
+    let rec = SigInfoRec { value, ..SigInfoRec::from_current(SI_QUEUE) };
+    process::post_signal_from(pid, sig, rec);
+    0
+}
+
 pub fn sys_sigtimedwait(set_p: u64, info_p: u64, ts_p: u64, sz: u64) -> i64 {
     if sz != 8 {
         return -EINVAL;
@@ -1041,7 +1102,7 @@ pub fn deliver_fault(frame: &mut TrapFrame, sig: u64, code: i32, addr: u64, cr2:
     if action.handler == 0 || action.handler == SIG_IGN || blocked {
         return false;
     }
-    let rec = SigInfoRec { code, pid: 0, uid: 0, addr };
+    let rec = SigInfoRec { code, pid: 0, uid: 0, addr, value: 0 };
     matches!(push_handler(frame, sig, action, rec, cr2), Push::Entered)
 }
 
@@ -1148,6 +1209,7 @@ fn build_siginfo(sig: u64, rec: SigInfoRec) -> [u8; SI_SIZE] {
     } else {
         si[16..20].copy_from_slice(&rec.pid.to_le_bytes());
         si[20..24].copy_from_slice(&rec.uid.to_le_bytes());
+        si[24..32].copy_from_slice(&rec.value.to_le_bytes()); // si_value
     }
     si
 }
