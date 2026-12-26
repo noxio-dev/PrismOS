@@ -183,7 +183,8 @@ Beyond (nice to have)
   - [x] Realtek `RTL8111/8168` and 8139C+ (`sys/modules/r8169`, C), tested on QEMU's 8139C+ and a software 8168H (`make r8169test`)
   - [x] first try on a real RTL8168H: loaded, but no frame passed. Found: PCI bridges were never given the bus master bit, and DHCP waited up to 32 s after a link that came up late (`make latelinktest`)
   - [x] second try: the link comes up at 1000 Mb/s and router advertisements give an IPv6 address
-  - [ ] an IPv4 lease on a real RTL8168: no answer to DHCP yet. The log now gives the card's own counters
+  - [x] third try: an IPv4 lease, but no answer to ping. Suspect: the card's address filter, which the driver read but never wrote
+  - [ ] ping and a transfer on a real RTL8168
   - [ ] display driver interface (modes, video memory, command submission) with `virtio-gpu` as its first driver
   - [ ] much later: Wi-Fi (firmware, WPA) and real GPUs (Intel; NVIDIA needs its signed firmware, memory and command management, and Mesa on top). The kernel is GPL-3.0-or-later: GPL-2.0-only Linux code cannot be copied in, BSD and MIT code can
 - [ ] AArch64 port of the kernel and loader (started: `docs/ARM64.md`)

@@ -108,6 +108,7 @@ static struct {
 	uint32_t tcr, rcr, misc, macocp, phyocp, e8de;
 	uint64_t txring, rxring, tally;
 	uint16_t phy[32];
+	uint8_t filter[8], broken;
 	int link, line; /* line: what the MSI was raised for is still there */
 	uint32_t txi, rxi;
 	int interrupts, tx_frames, aneg;
@@ -154,11 +155,16 @@ static void transmit(void)
 	}
 }
 
+static const uint8_t mac[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+
 /* A frame from the wire; 0 when the card drops it. */
 static int receive(const uint8_t *f, uint32_t len, uint32_t err)
 {
 	struct desc *r = (struct desc *)c.rxring;
 	if (!(c.cr & CR_RE) || (c.misc & 0x00080000) || (c.mcu & 0x80) || !(c.rcr & RCR_AB))
+		return 0;
+	/* the filter: empty after a reset, whatever the registers read */
+	if (!memcmp(f, mac, 6) && !(c.rcr & RCR_AAP) && (c.broken || memcmp(c.filter, mac, 6)))
 		return 0;
 	if (!(r[c.rxi].opts1 & D_OWN)) {
 		c.isr |= INT_RDU;
@@ -179,7 +185,6 @@ static int receive(const uint8_t *f, uint32_t len, uint32_t err)
 
 static uint32_t reg_read(uint32_t r, int size)
 {
-	static const uint8_t mac[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
 	(void)size;
 	if (r < 6) return mac[r];
 	switch (r) {
@@ -208,12 +213,15 @@ static void reg_write(uint32_t r, int size, uint32_t v)
 		assert(size == 1);
 		if (v & CR_RST) {
 			assert(c.misc & 0x00080000); /* gate closed first */
+			memset(c.filter, 0, 8);
 			c.imr = c.isr = 0; c.cr = 0; c.txring = c.rxring = 0; c.txi = c.rxi = 0; c.line = 0;
 		} else {
 			assert(c.txring && c.rxring && !(c.mcu & 0x80));
 			c.cr = v;
 		}
 		return;
+	case R_IDR: assert(!on && c.cfg == 0xC0 && c.filter[4]); memcpy(c.filter, &v, 4); return;
+	case R_IDR + 4: assert(!on && c.cfg == 0xC0); memcpy(c.filter + 4, &v, 4); return;
 	case R_DTCCR + 4: c.tally = (uint64_t)v << 32; return;
 	case R_DTCCR: {
 		assert(v & 8);
@@ -333,6 +341,25 @@ int main(void)
 	c.tppoll_lost = 0;
 	assert(nic->net.send(nic, frame(100, 7), 100) == 0 && c.tx_frames == 1001 + TX_COUNT + 1);
 	puts("PASS lost kicks are repeated");
+
+	uint8_t us[60] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+	assert(receive(us, 60, 0) && nic->net.recv(nic, buf, sizeof(buf)) == 60);
+	now += 9000000;
+	assert(nic->net.recv(nic, buf, sizeof(buf)) == 0 && !(c.rcr & RCR_AAP)); /* it works: left alone */
+	unload();
+	power_on();
+	c.link = c.broken = 1;
+	load();
+	assert(!receive(us, 60, 0));
+	now += 9000000;
+	assert(nic->net.recv(nic, buf, sizeof(buf)) == 0 && (c.rcr & RCR_AAP));
+	assert(receive(us, 60, 0) && nic->net.recv(nic, buf, sizeof(buf)) == 60);
+	assert(strstr(last_log, "for our address now"));
+	unload();
+	power_on();
+	c.link = 1;
+	load();
+	puts("PASS address filter filled, and opened when it does not work");
 
 	for (uint32_t i = 0; i < 1000; i++) {
 		assert(receive(frame(60 + i % 1455, i), 60 + i % 1455, 0));

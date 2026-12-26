@@ -70,6 +70,7 @@ enum {
 #define TCR_AUTO_FIFO (1u << 7)
 #define XID_EVL 0x2C800000u /* 8168E-VL */
 #define XID_G 0x4C000000u   /* 8168G */
+#define RCR_AAP 0x01 /* every frame */
 #define RCR_APM 0x02 /* frames to us, multicast, broadcast */
 #define RCR_AM 0x04
 #define RCR_AB 0x08
@@ -141,6 +142,9 @@ struct nic {
 	uint8_t msi;
 	volatile uint8_t masked; /* interrupts wait for recv to find nothing */
 	uint8_t link;
+	uint8_t to_us;	/* a frame for our own address came in */
+	uint8_t open;	/* the card's address filter is off */
+	uint64_t since; /* when the link last changed */
 	uint64_t looked; /* when the link was looked at */
 	volatile struct tally *tally;
 	uint64_t tally_bus;
@@ -320,6 +324,11 @@ static int start(struct nic *n)
 	km_mb();
 
 	wr8(n, R_CFG9346, CFG_UNLOCK);
+	/* The reset may have emptied the address filter behind these registers;
+	 * writing them, the upper half first, fills it. */
+	wr32(n, R_IDR + 4, n->net.mac[4] | (uint32_t)n->net.mac[5] << 8);
+	wr32(n, R_IDR, n->net.mac[0] | (uint32_t)n->net.mac[1] << 8 | (uint32_t)n->net.mac[2] << 16 |
+			       (uint32_t)n->net.mac[3] << 24);
 	/* First of all: it says how the rest is understood. */
 	wr16(n, R_CPCR, n->c39 ? CPCR_MRW | CPCR_TXENB | CPCR_RXENB : CPCR_MRW | CPCR_NO_STATS | CPCR_TXENB);
 	if (!n->c39) {
@@ -397,22 +406,6 @@ static const char *speed(struct nic *n)
 	return s & 0x10 ? "1000 Mb/s" : s & 0x08 ? "100 Mb/s" : s & 0x04 ? "10 Mb/s" : "up";
 }
 
-/* Log the link's changes. */
-static void watch(struct nic *n)
-{
-	uint64_t now = km_now_us();
-	int up;
-
-	if (now - n->looked < 250000)
-		return;
-	n->looked = now;
-	up = link_up(n) != 0;
-	if (up != n->link) {
-		n->link = (uint8_t)up;
-		km_printf("r8169: link %s", speed(n));
-	}
-}
-
 /* Nobody answers: what does the card say?  Its own counters tell a frame that
  * went out on the wire from one it only took from memory. */
 static void r8169_report(void *data)
@@ -439,6 +432,31 @@ static void r8169_report(void *data)
 	km_printf("r8169: the card sent %u (%u failed, %u waiting), received %u for us, %u broadcast, %u multicast, %u bad, %u missed",
 		  (uint32_t)t->tx_ok, (uint32_t)t->tx_err + t->tx_abort + t->tx_underrun, waiting,
 		  (uint32_t)t->rx_unicast, (uint32_t)t->rx_broadcast, t->rx_multicast, t->rx_err, t->rx_missed);
+}
+
+/* Log the link's changes.  A card that has nothing for our address after a while
+ * may have a filter that does not work: take everything, the network stack looks
+ * at the address as well. */
+static void watch(struct nic *n)
+{
+	uint64_t now = km_now_us();
+	int up;
+
+	if (now - n->looked < 250000)
+		return;
+	n->looked = now;
+	up = link_up(n) != 0;
+	if (up != n->link) {
+		n->link = (uint8_t)up;
+		n->since = now;
+		km_printf("r8169: link %s", speed(n));
+	}
+	if (up && !n->to_us && !n->open && now - n->since > 8000000) {
+		n->open = 1;
+		km_printf("r8169: no frame for our address in 8 s, address filter off");
+		r8169_report(n);
+		wr32(n, R_RCR, rd32(n, R_RCR) | RCR_AAP);
+	}
 }
 
 /* Nothing (more) was received. */
@@ -470,8 +488,15 @@ static long r8169_recv(void *data, void *buf, size_t size)
 	if ((st & (D_FS | D_LS)) != (D_FS | D_LS) || (st & (n->c39 ? D_ERR39 : D_ERR)) ||
 	    len <= 0 || (size_t)len > size || len > BUF_SIZE - 4)
 		len = -KM_EIO;
-	else
-		memcpy(buf, n->rx_buf + n->rx_next * BUF_SIZE, (size_t)len);
+	else {
+		const uint8_t *f = n->rx_buf + n->rx_next * BUF_SIZE;
+		memcpy(buf, f, (size_t)len);
+		if (!n->to_us && !memcmp(f, n->net.mac, 6)) {
+			n->to_us = 1;
+			if (n->open)
+				km_printf("r8169: frames for our address now");
+		}
+	}
 	d->opts2 = 0;
 	km_mb();
 	d->opts1 = D_OWN | (n->rx_next == RX_COUNT - 1 ? D_EOR : 0) | BUF_SIZE;
@@ -540,7 +565,7 @@ static int r8169_probe(const struct km_pci_dev *dev, void **data)
 	if (rc == 0) {
 		const uint8_t *m = n->net.mac;
 		n->link = link_up(n) != 0;
-		n->looked = km_now_us();
+		n->looked = n->since = km_now_us();
 		n->msi = km_irq_request(dev, KM_MSI, 0, r8169_interrupt, n) == 0;
 		km_printf("r8169: %02x:%02x.%u [%04x:%04x] chip %03x mac %02x:%02x:%02x:%02x:%02x:%02x, link %s, %s",
 			  dev->bus, dev->slot, dev->func, dev->vendor, dev->device, rd32(n, R_TCR) >> 20 & 0xFCF,
