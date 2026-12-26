@@ -22,7 +22,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// Interior-mutable global for state only touched from the (single) shell
 /// context: no IRQ handler and no second CPU ever looks at it.
@@ -277,15 +277,34 @@ pub fn mount(f: &Found, path: &str, read_only: bool) -> Result<(), FsError> {
     vfs().mount(path, Box::new(fs))
 }
 
-/// The volume PrismOS lives on: the first ext volume that holds the system
-/// (`/sbin/init` or `/boot/loader.conf`).  Each candidate is probed
-/// read-only (no journal replay, nothing written to a foreign Linux root);
-/// with no match the first volume is used, as before.
-fn pick_root(found: &[Found]) -> Option<Found> {
-    find_system(found).or_else(|| found.first().copied())
+/// Disk that holds "/" (usize::MAX: none, or a root in memory).
+static ROOT_DISK: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+pub fn root_disk() -> Option<usize> {
+    Some(ROOT_DISK.load(Ordering::Relaxed)).filter(|&d| d != usize::MAX)
 }
 
-/// The first volume of `found` that holds the system.
+/// The volume PrismOS lives on.  The loader names the one it read the kernel
+/// from: that one or none, never another system's root.  Without a name (the
+/// kernel came from a FAT volume, arm64) it is the first one that holds the
+/// loader's files, which a foreign root does not have.
+fn pick_root(bi: Option<&BootInfo>, found: &[Found]) -> Option<Found> {
+    match bi.and_then(|b| b.root()) {
+        Some(r) => find_uuid(r, found),
+        None => find_system(found),
+    }
+}
+
+/// The volume with the loader's UUID.  A disk and its copy share it: the one
+/// that also starts at the same sector comes first.
+fn find_uuid(r: &crate::boot::Root, found: &[Found]) -> Option<Found> {
+    let same = |f: &&Found| open_dev(f).and_then(|d| Ext4::uuid(&*d)) == Some(r.uuid);
+    let hits: Vec<Found> = found.iter().filter(same).copied().collect();
+    hits.iter().find(|f| f.first == r.lba).or(hits.first()).copied()
+}
+
+/// The first volume of `found` that holds a PrismOS boot tree.  Each one is
+/// probed read-only: no journal replay, nothing written to a foreign disk.
 fn find_system(found: &[Found]) -> Option<Found> {
     for f in found {
         let Some(dev) = open_dev(f) else { continue };
@@ -293,7 +312,7 @@ fn find_system(found: &[Found]) -> Option<Found> {
         if vfs().mount("/", Box::new(fs)).is_err() {
             continue;
         }
-        let ours = vfs().exists("/sbin/init") || vfs().exists("/boot/loader.conf");
+        let ours = vfs().exists("/boot/loader.conf") || vfs().exists("/boot/kernel/kernel");
         let _ = vfs().umount("/");
         if ours {
             return Some(*f);
@@ -302,11 +321,24 @@ fn find_system(found: &[Found]) -> Option<Found> {
     None
 }
 
+/// "0a1b2c3d-..." for a volume's UUID.
+struct Uuid<'a>(&'a [u8; 16]);
+
+impl core::fmt::Display for Uuid<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for (i, b) in self.0.iter().enumerate() {
+            let dash = if matches!(i, 4 | 6 | 8 | 10) { "-" } else { "" };
+            write!(f, "{}{:02x}", dash, b)?;
+        }
+        Ok(())
+    }
+}
+
 /// Can `init` already find the system, on the disks registered so far or in
 /// the loader's rootfs module?  Boot context, before `init`.
 #[cfg(target_arch = "x86_64")]
 pub fn system_present(bi: &BootInfo) -> bool {
-    rootfs_module(bi).is_some() || find_system(&scan()).is_some()
+    rootfs_module(bi).is_some() || pick_root(Some(bi), &scan()).is_some()
 }
 
 /// Frames below this many free pages are never handed to a tmpfs: the
@@ -337,7 +369,7 @@ fn tmp_page_ptr(phys: u64) -> *mut u8 {
 const SHM_BYTES: u64 = 32 * 1024 * 1024;
 const SHM_FILES: u64 = 1024;
 
-/// Boot-time setup: install the clock, mount the first ext volume on "/"
+/// Boot-time setup: install the clock, mount the system's volume on "/"
 /// and the device directory on /dev (phase 2.6).
 pub fn init(bi: Option<&BootInfo>) {
     vfs::set_clock(file_time);
@@ -349,8 +381,14 @@ pub fn init(bi: Option<&BootInfo>) {
     let mem_root = try_mem_root(bi);
     if !mem_root {
         let found = scan();
-        let Some(f) = pick_root(&found) else {
-            crate::kprintln!("WARNING: no ext2/3/4 volume found, nothing mounted");
+        let Some(f) = pick_root(bi, &found) else {
+            match bi.and_then(|b| b.root()) {
+                Some(r) => crate::kprintln!(
+                    "WARNING: the volume the kernel was loaded from (UUID {}) is on no disk the kernel can see; nothing mounted",
+                    Uuid(&r.uuid)
+                ),
+                None => crate::kprintln!("WARNING: no volume holds PrismOS, nothing mounted"),
+            }
             return;
         };
         let f = &f;
@@ -362,6 +400,7 @@ pub fn init(bi: Option<&BootInfo>) {
         };
         match mount(f, "/", false) {
             Ok(()) => {
+                ROOT_DISK.store(f.disk, Ordering::Relaxed);
                 let m = vfs().mounts();
                 let st = vfs().statfs("/").unwrap_or_default();
                 crate::kprintln!(

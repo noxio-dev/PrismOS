@@ -147,3 +147,22 @@ fn a_mismatched_entry_size_or_huge_count_yields_nothing() {
     e.mode_count = 100_000;
     assert!(e.modes().is_empty());        // more than DISPLAY_MAX_MODES
 }
+
+#[test]
+fn the_root_volume_follows_the_display() {
+    #[repr(C)]
+    struct Full {
+        head: Blob,
+        root: Root,
+    }
+    assert_eq!(size_of::<Root>(), 24);
+    let mut f = Full { head: *blob(), root: Root { uuid: [7; 16], lba: 206848 } };
+    set_flags(&mut f.head, FLAG_ROOT);
+    let info = |f: &Full| unsafe { BootInfo::from_ptr(f as *const Full as *const BootInfo) }.unwrap().root().copied();
+    assert!(info(&f).is_none()); // an older loader: `size` has no room for it
+    f.head.bi[1] = BOOT_VERSION as u64 | ((size_of::<Full>() as u64) << 32);
+    let r = info(&f).expect("root");
+    assert_eq!((r.uuid, r.lba), ([7; 16], 206848));
+    set_flags(&mut f.head, FLAG_DISPLAY);
+    assert!(info(&f).is_none());
+}

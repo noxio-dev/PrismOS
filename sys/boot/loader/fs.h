@@ -21,6 +21,8 @@ typedef struct fs_file fs_file;
 typedef int (*fs_dir_cb)(const char *name, int isdir, uint64_t size, void *arg);
 
 int  fs_init(void);                                /* mount the boot volume */
+/* identity of the boot volume when it is ext4 (0), or -1 */
+int  fs_root_id(uint8_t uuid[16], uint64_t *lba);
 int  fs_open(const char *path, fs_file **out);
 long fs_read(fs_file *f, void *buf, size_t n);
 int  fs_seek(fs_file *f, uint64_t off);

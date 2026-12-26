@@ -309,6 +309,7 @@ int boot_kernel(const char *cmdline, const char **err)
     bi->module_entry_size = sizeof(struct prism_module);
 
     plat_fill_bootinfo(bi);
+    if (fs_root_id(bi->root.uuid, &bi->root.lba) == 0) bi->flags |= PRISM_FLAG_ROOT;
     kms_setup(bi, (void *)(bd + BD_KMS), KMS_AREA_SIZE);   /* before build_tables: it maps bi->fb */
     build_tables(bd, bi);
 

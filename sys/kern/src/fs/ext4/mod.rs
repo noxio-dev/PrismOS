@@ -145,6 +145,13 @@ impl Ext4 {
         dev.read(SB_OFFSET / SECTOR as u64, &mut sb).is_ok() && le16(&sb, 0x38) == MAGIC
     }
 
+    /// The UUID in the superblock of the ext volume on `dev`.
+    pub fn uuid(dev: &dyn BlockDev) -> Option<[u8; 16]> {
+        let mut sb = [0u8; SB_SIZE];
+        dev.read(SB_OFFSET / SECTOR as u64, &mut sb).ok()?;
+        (le16(&sb, 0x38) == MAGIC).then(|| core::array::from_fn(|i| sb[0x68 + i]))
+    }
+
     fn do_mount(dev: Box<dyn BlockDev>, force_ro: bool) -> FsResult<Ext4> {
         let mut sb = vec![0u8; SB_SIZE];
         dev.read(SB_OFFSET / SECTOR as u64, &mut sb)?;

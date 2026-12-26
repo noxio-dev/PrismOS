@@ -14,9 +14,10 @@
  * to the ext4 driver until one carries the boot tree (it has /boot/
  * loader.conf or /boot/kernel/kernel -- plain ext4 data disks do not).
  *
- * When nothing matches (legacy single-volume images, the ISO with its el
- * Torito FAT), fall back to the simple file system of the volume this
- * application was started from.
+ * The order: the disk this application was started from; the simple file
+ * system it was started from, when the boot tree is there (legacy
+ * single-volume images, the ISO with its el Torito FAT); the other disks.
+ * So a USB stick never boots the PrismOS installed on the internal disk.
  */
 
 extern EFI_HANDLE efi_image;
@@ -87,17 +88,53 @@ static int try_disk(EFI_BLOCK_IO *b)
     return ext4_mount(0) == 0 && has_boot_tree();
 }
 
-static int ext4_fs_init(void)
+/* length of a device path without its end node; 0 when it makes no sense */
+static size_t path_len(const uint8_t *p)
+{
+    size_t n = 0;
+    while ((p[n] & 0x7F) != 0x7F) {
+        size_t l = p[n + 2] | (size_t)p[n + 3] << 8;
+        if (l < 4 || n + l > 4096) return 0;
+        n += l;
+    }
+    return n;
+}
+
+static const uint8_t *device_path(EFI_HANDLE h)
+{
+    static const EFI_GUID guid = GUID_DEVICE_PATH;
+    void *p = NULL;
+    return efi_bs->handle_protocol(h, (EFI_GUID *)&guid, &p) == EFI_SUCCESS ? p : NULL;
+}
+
+/* is `disk` the one that holds the volume we were started from? */
+static int is_own_disk(EFI_HANDLE disk)
+{
+    static const EFI_GUID li_guid = GUID_LOADED_IMAGE;
+    EFI_LOADED_IMAGE_PROTOCOL *li;
+    const uint8_t *d, *v;
+    size_t n;
+    if (efi_bs->handle_protocol(efi_image, (EFI_GUID *)&li_guid, (void **)&li) != EFI_SUCCESS) return 0;
+    if (disk == li->device_handle) return 1;
+    d = device_path(disk);
+    v = device_path(li->device_handle);
+    if (!d || !v) return 0;
+    n = path_len(d);
+    return n && n <= path_len(v) && !memcmp(d, v, n);
+}
+
+/* look for the boot tree on our own disk, or on all the others */
+static int ext4_fs_init(int own)
 {
     static const EFI_GUID bio_guid = GUID_BLOCK_IO;
     EFI_HANDLE *handles = NULL;
     UINTN count = 0;
     EFI_PHYSICAL_ADDRESS addr = 0;
 
-    if (efi_bs->allocate_pages(AllocateAnyPages, EfiLoaderData,
+    if (!bounce && efi_bs->allocate_pages(AllocateAnyPages, EfiLoaderData,
                                64 * 1024 / 4096, &addr) != EFI_SUCCESS)
         return -1;
-    bounce = (uint8_t *)(uintptr_t)addr;
+    if (!bounce) bounce = (uint8_t *)(uintptr_t)addr;
 
     if (efi_bs->locate_handle_buffer(ByProtocol, (EFI_GUID *)&bio_guid, NULL,
                                      &count, &handles) != EFI_SUCCESS)
@@ -109,6 +146,7 @@ static int ext4_fs_init(void)
             continue;
         if (b->media->logical_partition || b->media->block_size != 512)
             continue;              /* partition-level handle, or a CD */
+        if (is_own_disk(handles[i]) != own) continue;
         if (try_disk(b)) {
             efi_bs->free_pool(handles);
             return 0;
@@ -297,12 +335,26 @@ static int use_ext4;
 
 int fs_init(void)
 {
-    if (ext4_fs_init() == 0) {
+    int isdir, legacy;
+    uint64_t size;
+
+    use_ext4 = 1;
+    if (ext4_fs_init(1) == 0) return 0;
+    use_ext4 = 0;
+    legacy = legacy_init();
+    if (legacy == 0 && (legacy_stat("/boot/loader.conf", &isdir, &size) == 0 ||
+                        legacy_stat("/boot/kernel/kernel", &isdir, &size) == 0))
+        return 0;
+    if (ext4_fs_init(0) == 0) {
         use_ext4 = 1;
         return 0;
     }
-    use_ext4 = 0;
-    return legacy_init();
+    return legacy;
+}
+
+int fs_root_id(uint8_t uuid[16], uint64_t *lba)
+{
+    return use_ext4 ? ext4_id(uuid, lba) : -1;
 }
 
 int fs_stat(const char *path, int *isdir, uint64_t *size)

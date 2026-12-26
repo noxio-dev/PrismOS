@@ -33,6 +33,7 @@
 #define PRISM_FLAG_FB       (1u << 0)   /* linear framebuffer valid */
 #define PRISM_FLAG_VGATEXT  (1u << 1)   /* VGA text mode at 0xB8000 */
 #define PRISM_FLAG_DISPLAY  (1u << 2)   /* struct prism_display (bootinfo tail) is valid */
+#define PRISM_FLAG_ROOT     (1u << 3)   /* struct prism_root (bootinfo tail) is valid */
 
 #define PRISM_MEM_USABLE    1
 #define PRISM_MEM_RESERVED  2
@@ -125,6 +126,16 @@ struct prism_display {
     uint64_t edid_phys;
 };
 
+/*
+ * The ext4 volume the loader read the kernel from: the kernel mounts that one
+ * on "/" and no other, whatever else is plugged in (another system's root has
+ * an /sbin/init too).  Not set when the kernel came from a FAT volume.
+ */
+struct prism_root {
+    uint8_t  uuid[16];                  /* s_uuid of its superblock */
+    uint64_t lba;                       /* its first 512-byte sector: tells copies apart */
+};
+
 struct prism_bootinfo {
     uint64_t magic;
     uint32_t version;
@@ -150,6 +161,7 @@ struct prism_bootinfo {
     /* --- appended after protocol version 1 shipped: older kernels simply
      * ignore the tail (they only require size >= their own sizeof) ------- */
     struct prism_display display;       /* valid iff flags & PRISM_FLAG_DISPLAY */
+    struct prism_root root;             /* valid iff flags & PRISM_FLAG_ROOT */
 };
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
@@ -158,6 +170,8 @@ _Static_assert(sizeof(struct prism_display_mode) == 32, "prism_display_mode layo
 _Static_assert(sizeof(struct prism_display) == 48, "prism_display layout");
 /* the Rust mirror's BootInfo (sys/kern/src/boot.rs) ends here: 160 bytes */
 _Static_assert(__builtin_offsetof(struct prism_bootinfo, display) == 160, "bootinfo tail offset");
+_Static_assert(__builtin_offsetof(struct prism_bootinfo, root) == 208, "bootinfo root offset");
+_Static_assert(sizeof(struct prism_root) == 24, "prism_root layout");
 #endif
 
 #endif

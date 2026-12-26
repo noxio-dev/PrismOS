@@ -214,6 +214,11 @@ int fs_init(void)
 
 /* ---- fs.h dispatch ------------------------------------------------------ */
 
+int fs_root_id(uint8_t uuid[16], uint64_t *lba)
+{
+    return mounted == 2 ? ext4_id(uuid, lba) : -1;
+}
+
 int fs_stat(const char *path, int *isdir, uint64_t *size)
 {
     return mounted == 1 ? fat_stat(path, isdir, size)

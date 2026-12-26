@@ -484,14 +484,15 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     // case, and a short wait is enough to pick up slow keyboards -- nothing
     // rescans the ports after boot.  Without a USB controller there is
     // nothing to wait for.  `usbwait=<ms>` overrides, `usbwait=0` skips.
-    if !opt("usb=off") && (hw::xhci::any() || hw::usbhc::any()) && !disk::iter_has_usb() {
+    if !opt("usb=off") && (hw::xhci::any() || hw::usbhc::any()) && !(disk::iter_has_usb() && fsys::system_present(bi)) {
         let limit = bi
             .cmdline()
             .split_whitespace()
             .find_map(|o| o.strip_prefix("usbwait=")?.parse::<u64>().ok())
             .unwrap_or_else(|| if fsys::system_present(bi) { 500 } else { 6000 });
         let mut waited = 0;
-        while waited < limit && !disk::iter_has_usb() {
+        // Another USB disk is not enough: the one we came from may be slower.
+        while waited < limit && !(disk::iter_has_usb() && fsys::system_present(bi)) {
             hw::hal::delay_ms(250);
             waited += 250;
             hw::xhci::rescan();

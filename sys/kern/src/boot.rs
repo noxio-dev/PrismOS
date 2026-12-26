@@ -19,6 +19,8 @@ pub const FLAG_FB: u32 = 1 << 0;
 pub const FLAG_VGATEXT: u32 = 1 << 1;
 /// `BootInfo::display()` is valid (the loader ran its boot-time KMS).
 pub const FLAG_DISPLAY: u32 = 1 << 2;
+/// `BootInfo::root()` is valid (the kernel came from an ext4 volume).
+pub const FLAG_ROOT: u32 = 1 << 3;
 
 pub const MEM_USABLE: u32 = 1;
 pub const MEM_RESERVED: u32 = 2;
@@ -149,6 +151,15 @@ impl Display {
     }
 }
 
+/// The ext4 volume the loader read the kernel from (after `Display`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Root {
+    pub uuid: [u8; 16],
+    /// Its first 512-byte sector, to tell two copies of a disk apart.
+    pub lba: u64,
+}
+
 #[repr(C)]
 pub struct BootInfo {
     pub magic: u64,
@@ -209,6 +220,16 @@ impl BootInfo {
             return None;
         }
         Some(d)
+    }
+
+    /// The volume to mount on "/", when the loader named one.
+    pub fn root(&self) -> Option<&Root> {
+        let at = core::mem::size_of::<BootInfo>() + core::mem::size_of::<Display>();
+        if self.flags & FLAG_ROOT == 0 || (self.size as usize) < at + core::mem::size_of::<Root>() {
+            return None;
+        }
+        // SAFETY: `size` says the loader wrote the tail, in the same allocation.
+        Some(unsafe { &*((self as *const BootInfo as *const u8).add(at) as *const Root) })
     }
 
     pub fn firmware_name(&self) -> &'static str {

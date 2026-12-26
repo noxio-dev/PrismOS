@@ -67,9 +67,14 @@ static IO_ERRORS: AtomicU64 = AtomicU64::new(0);
 
 /// Scan every disk for a "PrismOS swap" GPT partition and enable it.
 /// Called once from the boot sequence, after the disk drivers have probed.
-/// The first matching partition wins; more are ignored.
+/// The first matching partition wins; more are ignored.  With "/" on a disk,
+/// only that disk counts: another one may be another PrismOS's.
 pub fn init_autodetect() -> bool {
+    let root = crate::fs::fsys::root_disk();
     for i in 0..crate::hw::disk::count() {
+        if root.is_some_and(|r| r != i) {
+            continue;
+        }
         let Some(d) = crate::hw::disk::get(i) else { continue };
         let mut ents = [GptEntry { type_guid: [0; 16], first: 0, last: 0 }; 16];
         let n = read_gpt(&d, &mut ents);
