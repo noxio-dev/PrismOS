@@ -63,6 +63,7 @@
 static struct {
     int mounted;
     uint64_t base;              /* LBA of the partition start */
+    uint8_t  uuid[16];          /* s_uuid */
     uint32_t bs;                /* filesystem block size */
     uint32_t spb;               /* 512-byte sectors per block */
     uint64_t blocks;            /* filesystem blocks */
@@ -552,6 +553,7 @@ int ext4_mount(uint64_t part_lba)
     e4.tmp = malloc(bs);
     if (!e4.gbuf || !e4.ibuf || !e4.tmp) goto fail;
     e4.base = part_lba;
+    memcpy(e4.uuid, sb + 0x68, sizeof e4.uuid);
     e4.bs = bs;
     e4.spb = bs / 512;
     e4.blocks = blocks;
@@ -574,6 +576,15 @@ fail:
     free(e4.gbuf); free(e4.ibuf); free(e4.tmp);
     memset(&e4, 0, sizeof e4);
     return r;
+}
+
+int ext4_id(uint8_t uuid[16], uint64_t *lba)
+{
+    static const uint8_t none[16];
+    if (!e4.mounted || !memcmp(e4.uuid, none, 16)) return -1;
+    memcpy(uuid, e4.uuid, 16);
+    *lba = e4.base;
+    return 0;
 }
 
 /* ---- fs.h (dispatched by bios/disk.c) -------------------------------------- */

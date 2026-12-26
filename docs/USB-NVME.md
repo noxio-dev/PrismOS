@@ -9,7 +9,12 @@ Drivers: `sys/kern/src/hw/{nvme,xhci,usbhid,usbmsc,disk,hal}.rs`.
   mass storage (Bulk-Only / SCSI, LUN 0). Hot plug is manual: `usb rescan`.
 * **Disk registry** (`disk.rs`): SATA, then NVMe, then USB, all as 512-byte
   sector `BlockDev`s; 4 KiB-block devices are adapted (read-modify-write).
-  `fsys` mounts "/" from the first ext volume of any of them.
+  The loader passes the UUID of the ext4 volume it read the kernel from
+  (`struct prism_root`, `sys/include/prism/boot.h`) and `fsys` mounts that one on
+  "/", or nothing when no disk has it: another Linux next to PrismOS is never
+  touched. Without a UUID (kernel on a FAT volume) "/" is the first volume with a
+  `/boot/loader.conf` or `/boot/kernel/kernel`. Swap comes from the same disk only.
+  `make roottest` checks it.
 * **EHCI / OHCI / UHCI** (`usbhc.rs` + `ehci.rs`, `ohci.rs`, `uhci.rs`) -- polling,
   root ports only: HID boot keyboard and Bulk-Only mass storage. EHCI hands
   low/full speed devices to the OHCI/UHCI companions. Only exercised against

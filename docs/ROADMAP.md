@@ -177,6 +177,7 @@ Beyond (nice to have)
   - [ ] more than one network interface; a loader for arm64
   - [x] interrupts for modules: MSI / MSI-X, 32 vectors (`hw/msi.rs`, `/proc/interrupts`), used by virtio-net and the 82574L (`e1000e`). A packet, or one to `127.0.0.1`, wakes the processes waiting on a socket instead of leaving them asleep for up to 10 ms
   - [x] found on the way: the AHCI driver wrote its MSI address at the wrong offset, so completions never raised an interrupt; ext4 could ask the kernel heap for several MiB at once and panic
+  - [x] safe on a PC that has another system: the loader hands over the UUID of the volume it booted from and the kernel mounts only that one (`make roottest`); a UEFI loader starts with its own disk
   - [ ] interrupt pins (INTx) for devices without MSI: needs the ACPI `_PRT`, so an AML interpreter
   - [ ] Realtek `RTL8111/8168` (needs a test on real hardware)
   - [ ] display driver interface (modes, video memory, command submission) with `virtio-gpu` as its first driver

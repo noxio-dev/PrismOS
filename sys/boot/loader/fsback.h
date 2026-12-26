@@ -32,6 +32,7 @@ int  fat_readdir(const char *path, fs_dir_cb cb, void *arg);
 
 /* ext4.c - read-only ext2/3/4 */
 int  ext4_mount(uint64_t part_lba);
+int  ext4_id(uint8_t uuid[16], uint64_t *lba);     /* the mounted volume; -1: none */
 int  ext4_stat(const char *path, int *isdir, uint64_t *size);
 int  ext4_open(const char *path, fs_file **out);
 long ext4_read(fs_file *f, void *buf, size_t n);

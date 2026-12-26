@@ -451,7 +451,11 @@ devtest: $B/$(NAME)-dev.img
 gittest: $B/$(NAME)-dev.img
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) ONLINE=$(ONLINE) $(PYTHON) -u tests/git_test.py $< "$(QEMU)"
 
-.PHONY: run-dev devtest gittest
+# The kernel mounts the volume it came from, next to the disk of another Linux.
+roottest: $B/$(NAME)-dev.img
+	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/root_test.py $< "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
+
+.PHONY: run-dev devtest gittest roottest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);
