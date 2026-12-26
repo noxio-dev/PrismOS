@@ -455,11 +455,15 @@ gittest: $B/$(NAME)-dev.img
 rusttest: $B/$(NAME)-dev.img
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/rust_test.py $< "$(QEMU)"
 
+# A program of a few hundred MiB on build/kernel: the file cache, the swap.
+bigmaptest: $B/$(NAME)-dev.img $B/kernel
+	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/bigmap_test.py $< "$(QEMU)"
+
 # The kernel mounts the volume it came from, next to the disk of another Linux.
 roottest: $B/$(NAME)-dev.img
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/root_test.py $< "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
 
-.PHONY: run-dev devtest gittest rusttest roottest
+.PHONY: run-dev devtest gittest rusttest bigmaptest roottest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);

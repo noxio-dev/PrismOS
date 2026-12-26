@@ -68,7 +68,7 @@ Linux-like, x86-64 `syscall` instruction:
 | # | Call | Notes |
 |---|------|-------|
 | 21 | `brk(addr)` | one break per process, growing up from the end of the image; on failure returns the old break (like Linux) |
-| 22 | `mmap(addr, len, prot, flags, fd, off)` | anonymous (shared or private) and `MAP_PRIVATE` file mappings; `MAP_SHARED` on a file works on tmpfs only (`-ENODEV` elsewhere; never executable; range must lie inside the file); `PROT_WRITE \| PROT_EXEC` is refused (W^X); without `MAP_FIXED` the address is a hint that is ignored |
+| 22 | `mmap(addr, len, prot, flags, fd, off)` | anonymous (shared or private) and `MAP_PRIVATE` file mappings, up to 1 GiB (shared writable ones 16 MiB); a file's pages are shared copy-on-write between processes; `MAP_SHARED` on a file works on tmpfs only (`-ENODEV` elsewhere; never executable; range must lie inside the file); `PROT_WRITE \| PROT_EXEC` is refused (W^X); without `MAP_FIXED` the address is a hint that is ignored |
 | 23 | `munmap(addr, len)` | absent pages are skipped |
 | 40 | `mprotect(addr, len, prot)` | copy-on-write aware |
 

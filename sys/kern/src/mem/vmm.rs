@@ -59,15 +59,14 @@ pub const USER_CODE_BASE: u64 = USER_BASE;
 /// Initial user RSP; the stack grows down, the page under it is a guard.
 pub const USER_STACK_TOP: u64 = USER_END;
 /// The signal-return trampoline page (phase 2.5): 16 bytes of r-x code at a
-/// fixed address far above any loaded image (<= 64 MiB span) and far below
-/// the stack, mapped into every user address space.  A signal handler
+/// fixed address, the last page below the mmap region: above any loaded image
+/// (`elf::MAX_IMAGE_SPAN`) and the `brk` heap, which stops there.  Mapped into every user address space.  A signal handler
 /// "returns" onto this code, which makes the `sigreturn` syscall; the kernel
 /// then restores the register state it pushed on the user stack at delivery.
-pub const USER_SIGCODE: u64 = USER_BASE + (256 << 20);
+pub const USER_SIGCODE: u64 = USER_MMAP_BASE - PAGE;
 /// Where `mmap` hands out anonymous / private file mappings (phase 3.1):
-/// far above any loaded image (the loader caps spans at 64 MiB and the
-/// trampoline sits at +256 MiB) and far below the stack, with the `brk`
-/// heap growing below it.  First-fit, page-granular, upward.
+/// far above any loaded image and far below the stack, with the `brk` heap
+/// growing below it.  First-fit, page-granular, upward.
 pub const USER_MMAP_BASE: u64 = USER_BASE + (4 << 30);
 /// Where the ELF loader (phase 3.2, last step) maps the program interpreter
 /// (`PT_INTERP` -- mlibc's `ld.so`) when the executable is dynamically
@@ -626,7 +625,7 @@ pub fn map_region(virt: u64, size: u64) -> u64 {
         return 0;
     }
     let pages = size.div_ceil(PAGE);
-    let free = crate::mem::pmm::stats_snapshot().free_pages.load(Ordering::Relaxed);
+    let free = crate::mem::pmm::free_pages_for(pages + 256 + pages / 512);
     // Keep 1 MiB + the page-table pages we may need for ourselves.
     if !READY.load(Ordering::Acquire) || virt & (PAGE - 1) != 0 || free < pages + 256 + pages / 512 {
         return 0;
@@ -744,7 +743,7 @@ fn slot_is_kernel(i: usize) -> bool {
 unsafe fn walk_user(table: u64, idx: usize) -> Option<u64> {
     let e = tr_live(table, idx);
     if e & P == 0 {
-        let t = crate::mem::pmm::alloc_page()?;
+        let t = crate::mem::reclaim::alloc_frame()?;
         tw_live(table, idx, t | P | RW | US);
         Some(t)
     } else if e & PS != 0 {
@@ -819,7 +818,7 @@ impl AddressSpace {
         if kpml4 == 0 {
             return None;
         }
-        let pml4 = crate::mem::pmm::alloc_page()?;
+        let pml4 = crate::mem::reclaim::alloc_frame()?;
         // SAFETY: both tables are reached through the direct map; the new
         // one is exclusively ours.
         unsafe {
@@ -1006,47 +1005,29 @@ impl AddressSpace {
         }
     }
 
-    /// Read every swapped-out page of this space back into RAM (fork's
-    /// preamble: the COW clone only duplicates present pages, so nothing
-    /// may be in swap when it runs).  Returns the number of pages brought
-    /// back, or None when a read-back could not get a frame (the caller
-    /// answers -ENOMEM; whatever came back stays resident).
-    pub fn unswap_all(&mut self) -> Option<u64> {
-        if crate::mem::swap::slot_count() == 0 {
-            return Some(0);
-        }
-        // Collect first, mutate after: the scan is read-only over the
-        // tables and `map_page` rewrites the same leaves.  Only *absent*
-        // entries can be swap entries: on a present one bit 9 is the COW
-        // marker, and its physical address is not a slot number (fork runs
-        // on a parent whose writable pages are exactly such COW pages --
-        // decode_pte refuses them too, this stays explicit here).
-        let mut pending: alloc::vec::Vec<(u64, u32)> = alloc::vec::Vec::new();
+    /// The last step of `fork`: the parent's swapped-out pages, which the
+    /// clone of the present ones skipped.  The child gets each in a frame of
+    /// its own, the parent's stay in swap.  Reading them back beforehand
+    /// would not do: making room for one page may evict another.  Here none
+    /// can leave any more, every present page has two owners.
+    fn clone_swapped(&self, child: &mut AddressSpace) -> bool {
+        let mut swapped: alloc::vec::Vec<(u64, u32)> = alloc::vec::Vec::new();
         self.scan_user_leaves(|va, pte, _slot| {
-            if pte & P == 0 {
-                if let Some(s) = crate::mem::swap::decode_pte(pte) {
-                    pending.push((va, s));
-                }
+            // On a present entry bit 9 is the COW marker (decode_pte checks).
+            if let Some(s) = crate::mem::swap::decode_pte(pte) {
+                swapped.push((va, s));
             }
             true
         });
-        let mut n = 0u64;
-        for (va, slot) in pending {
-            let Some(phys) = crate::mem::reclaim::alloc_frame() else { return None };
-            if !crate::mem::swap::read_page(slot, phys) {
-                crate::mem::pmm::free_page(phys);
-                return None;
-            }
+        for (va, slot) in swapped {
+            let Some(phys) = crate::mem::reclaim::alloc_frame() else { return false };
             let (w, x) = self.vm_find(va).map_or((true, false), |v| (v.w, v.x));
-            if !self.map_page(va, phys, w, x) {
+            if !crate::mem::swap::read_page(slot, phys) || !child.map_page(va, phys, w, x) {
                 crate::mem::pmm::free_page(phys);
-                return None;
+                return false;
             }
-            crate::mem::swap::slot_free(slot);
-            crate::mem::swap::note_swap_in();
-            n += 1;
         }
-        Some(n)
+        true
     }
 
     /// Value to load into CR3.
@@ -1097,6 +1078,13 @@ impl AddressSpace {
     /// `unmap` / address-space teardown drop that reference again.
     pub fn map_page_shared(&mut self, virt: u64, phys: u64, w: bool) -> bool {
         self.map_page_flags(virt, phys, w, false, SHARED)
+    }
+
+    /// Map a page of the file cache (mem/filemap.rs) for a private mapping:
+    /// the caller has `cow::track`ed the frame, `w` means "copy on the first
+    /// write", so the cached page itself never changes.
+    pub fn map_page_private(&mut self, virt: u64, phys: u64, w: bool, x: bool) -> bool {
+        self.map_page_flags(virt, phys, false, x, if w { COW } else { 0 })
     }
 
     fn map_page_flags(&mut self, virt: u64, phys: u64, w: bool, x: bool, extra: u64) -> bool {
@@ -1151,7 +1139,7 @@ impl AddressSpace {
         let end = end & !(PAGE - 1);
         let mut v = start;
         while v < end {
-            let Some(phys) = crate::mem::pmm::alloc_page() else { return false };
+            let Some(phys) = crate::mem::reclaim::alloc_frame() else { return false };
             if !self.map_page_none(v, phys) {
                 crate::mem::pmm::free_page(phys);
                 return false;
@@ -1199,7 +1187,7 @@ impl AddressSpace {
         let end = end & !(PAGE - 1);
         let mut v = start;
         while v < end {
-            let Some(phys) = crate::mem::pmm::alloc_page() else { return false };
+            let Some(phys) = crate::mem::reclaim::alloc_frame() else { return false };
             if !self.map_page(v, phys, w, x) {
                 crate::mem::pmm::free_page(phys);
                 return false;
@@ -1423,7 +1411,7 @@ impl AddressSpace {
                 }
                 hit = self.translate(va);
             }
-            let Some((mut phys, mut writable)) = hit else { return false };
+            let Some((mut phys, writable)) = hit else { return false };
             if !writable && !force {
                 // The page may be a copy-on-write leaf left by fork (or a
                 // lazily-filled anonymous page): resolve it here, page by
@@ -1434,15 +1422,20 @@ impl AddressSpace {
                     return false;
                 }
                 match self.translate(va) {
-                    Some((p, true)) => {
-                        phys = p;
-                        writable = true;
-                    }
+                    Some((p, true)) => phys = p,
                     _ => return false,
                 }
             }
-            if !writable && !force {
-                return false;
+            if !writable && force {
+                // The loader patching a read-only page: never one that the
+                // file cache or a fork sibling also maps.
+                if !self.unshare(va) {
+                    return false;
+                }
+                match self.translate(va) {
+                    Some((p, _)) => phys = p,
+                    None => return false,
+                }
             }
             let Some(k) = phys_access(phys) else { return false };
             let off = (va & (PAGE - 1)) as usize;
@@ -1467,6 +1460,10 @@ impl AddressSpace {
     /// Must run in the owning process's context (its CR3 live, interrupts
     /// masked): `handle_cow_fault` needs the right TLB context for invlpg.
     pub fn ensure_writable(&self, virt: u64) -> bool {
+        // Swapped out (a signal frame for a process that slept): back first.
+        if self.translate(virt).is_none() {
+            let _ = self.swap_in_raw(virt);
+        }
         // SAFETY: as the safety contract.
         unsafe {
             let _ = self.handle_cow_fault(virt);
@@ -1482,6 +1479,38 @@ impl AddressSpace {
         // present but read-only is a genuine denial: `lazy_fill_raw` says
         // no and this stays false.
         self.lazy_fill_raw(virt) && matches!(self.translate(virt), Some((_, true)))
+    }
+
+    /// Give this space its own copy of the page at `virt` when the frame has
+    /// other owners, permissions unchanged.  A MAP_SHARED page stays: its
+    /// whole point is that every mapper sees the writes.  False = no memory.
+    fn unshare(&self, virt: u64) -> bool {
+        let Some(slot) = self.pte_slot(virt) else { return false };
+        // SAFETY: the slot of a present leaf of this space.
+        let pte = unsafe { (slot as *const u64).read_volatile() };
+        let phys = pte & PHYS_MASK;
+        if pte & SHARED != 0 || crate::mem::cow::refcount(phys) <= 1 {
+            return true;
+        }
+        let Some(fresh) = crate::mem::reclaim::alloc_frame() else { return false };
+        let (Some(src), Some(dst)) = (phys_access(phys), phys_access(fresh)) else {
+            crate::mem::pmm::free_page(fresh);
+            return false;
+        };
+        // SAFETY: two kernel aliases of whole, distinct pages; then the leaf
+        // read above, with every flag bit kept and one less owner for the
+        // old frame.
+        unsafe {
+            core::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, PAGE as usize);
+            (slot as *mut u64).write_volatile(fresh | (pte & !PHYS_MASK));
+            if crate::mem::cow::release(phys) {
+                crate::mem::pmm::free_page(phys);
+            }
+            if self.is_active() {
+                crate::arch::mmu::flush_page(virt & !(PAGE - 1));
+            }
+        }
+        true
     }
 
     /// Address of the PT entry mapping `virt` (through the direct map), or
@@ -1573,6 +1602,9 @@ impl AddressSpace {
             let cr3 = crate::arch::mmu::root();
             crate::arch::mmu::set_root(cr3);
         }
+        if !self.clone_swapped(&mut child) {
+            return None;
+        }
         Some(child)
     }
 
@@ -1605,7 +1637,7 @@ impl AddressSpace {
             unsafe { (slot as *mut u64).write_volatile((pte | RW) & !COW) };
         } else {
             // Shared: copy it.  No room -> the caller reports the fault.
-            let Some(fresh) = crate::mem::pmm::alloc_page() else { return false };
+            let Some(fresh) = crate::mem::reclaim::alloc_frame() else { return false };
             let (src, dst) = match (phys_access(phys), phys_access(fresh)) {
                 (Some(s), Some(d)) => (s, d),
                 _ => {
@@ -1619,8 +1651,11 @@ impl AddressSpace {
             // the flags (US, NX...) minus COW plus RW.
             unsafe {
                 (slot as *mut u64).write_volatile(fresh | ((pte | RW) & !COW & !PHYS_MASK));
-                // One less owner for the old page.
-                let _ = crate::mem::cow::release(phys);
+                // One less owner for the old page: maybe the last, if making
+                // room for the copy ended the other.
+                if crate::mem::cow::release(phys) {
+                    crate::mem::pmm::free_page(phys);
+                }
             }
         }
         // SAFETY: the TLB may hold the old (read-only) entry.
@@ -1786,8 +1821,9 @@ impl AddressSpace {
     /// (`handle_cow_fault`, in the owner's context); making a *shared*
     /// read-only page writable -- a code page a fork sibling also maps,
     /// `cow::refcount > 1` -- copies it, so the sibling never sees the
-    /// write.  Clearing write clears RW (a COW page keeps its COW bit: the
-    /// next write still copies); NX follows `x`.  A mid-range failure (a
+    /// write.  Clearing write clears RW and COW: a write is then a fault, and
+    /// the frame's owner count is enough to copy it if write comes back.  NX
+    /// follows `x`.  A mid-range failure (a
     /// copy that cannot be made) can leave the pages before it re-protected
     /// -- the false return tells the caller which end not to trust.
     ///
@@ -1840,39 +1876,19 @@ impl AddressSpace {
                     }
                     // SAFETY: as above.
                     pte = unsafe { (slot as *const u64).read_volatile() };
-                } else if pte & SHARED == 0 && crate::mem::cow::refcount(pte & PHYS_MASK) > 1 {
+                } else {
                     // A shared read-only page (code / rodata a fork sibling
-                    // maps too): copy before handing out the write.  A
-                    // MAP_SHARED page (SHARED bit) is the exception: its
-                    // whole point is that every mapper sees the writes.
-                    let phys = pte & PHYS_MASK;
-                    let Some(fresh) = crate::mem::pmm::alloc_page() else { return false };
-                    let (src, dst) = match (phys_access(phys), phys_access(fresh)) {
-                        (Some(s), Some(d)) => (s, d),
-                        _ => {
-                            crate::mem::pmm::free_page(fresh);
-                            return false;
-                        }
-                    };
-                    // SAFETY: two kernel aliases of whole, distinct pages.
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, PAGE as usize)
-                    };
-                    // SAFETY: present leaf slot of this space; the new entry
-                    // keeps every flag bit, swaps the frame, gains RW; one
-                    // less owner for the old page.
-                    unsafe {
-                        let npte = fresh | ((pte | RW) & !PHYS_MASK);
-                        (slot as *mut u64).write_volatile(npte);
-                        let _ = crate::mem::cow::release(phys);
-                        crate::arch::mmu::flush_page(v);
-                        pte = npte; // fall through: the rewrite below is a no-op
+                    // or the file cache holds too): copy before handing out
+                    // the write.
+                    if !self.unshare(v) {
+                        return false;
                     }
+                    // SAFETY: as above.
+                    pte = unsafe { (slot as *const u64).read_volatile() };
                 }
             }
-            // The plain rewrite: keep the frame and the COW bit (a COW page
-            // staying read-only keeps its copy-on-write contract), set /
-            // clear RW and NX per the asked protection.
+            // The plain rewrite: keep the frame, set / clear RW and NX per
+            // the asked protection.
             // PROT_NONE keeps the frame (and its data) but drops U/S.
             let mut npte = (pte & PHYS_MASK) | P | (pte & SHARED);
             if !none {
@@ -1880,9 +1896,6 @@ impl AddressSpace {
             }
             if w {
                 npte |= RW;
-            }
-            if pte & COW != 0 && !w {
-                npte |= COW; // still read-only shared: the contract survives
             }
             if !x {
                 npte |= NX;

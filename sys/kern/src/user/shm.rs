@@ -30,7 +30,7 @@ use crate::user::process;
 use crate::user::shm_core::*;
 use crate::user::usermode::EFAULT;
 
-const MMAP_LIMIT: u64 = vmm::USER_STACK_TOP - (1 << 20);
+const MMAP_LIMIT: u64 = crate::user::elf::MMAP_LIMIT;
 
 /// One mapped attachment of a segment into an address space (`cr3` names it).
 struct Att {
@@ -174,7 +174,7 @@ fn map_segment(id: i32, slot: usize, size: u64, place: Place, w: bool, remap: bo
     if start < sig_lo + PAGE && start + len > sig_lo {
         return -EINVAL;
     }
-    let free = crate::mem::pmm::stats_snapshot().free_pages.load(core::sync::atomic::Ordering::Relaxed);
+    let free = crate::mem::pmm::free_pages_for(64 + n / 512);
     if free < 64 + n / 512 {
         return -ENOMEM;
     }

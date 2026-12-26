@@ -215,15 +215,38 @@ pub fn init(bi: &BootInfo) -> Stats {
 
 /// Take one free physical page (4 KiB), zeroed.  Returns None when no page
 /// is left (or none reachable in the current boot phase).
+///
+/// When RAM runs out, the file cache gives back the pages nobody maps.
 pub fn alloc_page() -> Option<u64> {
-    alloc_page_inner(false)
+    alloc_page_inner(false).or_else(|| {
+        if crate::mem::filemap::shrink(1) == 0 {
+            return None;
+        }
+        alloc_page_inner(false)
+    })
+}
+
+/// Free pages, after asking the file cache for some when there are fewer
+/// than `want`: what "is there room for this" checks compare with.
+pub fn free_pages_for(want: u64) -> u64 {
+    let free = || stats_snapshot().free_pages.load(Ordering::Relaxed);
+    let now = free();
+    if now < want && crate::mem::filemap::shrink(want - now) > 0 {
+        return free();
+    }
+    now
 }
 
 /// Like alloc_page(), but the page is guaranteed to sit below 4 GiB: for DMA
 /// engines that only handle 32-bit addresses (and reachable through the
 /// identity map).
 pub fn alloc_page_low() -> Option<u64> {
-    alloc_page_inner(true)
+    alloc_page_inner(true).or_else(|| {
+        if crate::mem::filemap::shrink(u64::MAX) == 0 {
+            return None;
+        }
+        alloc_page_inner(true)
+    })
 }
 
 /// Take `n` contiguous free pages below 4 GiB, zeroed, or None.  For DMA
@@ -231,6 +254,15 @@ pub fn alloc_page_low() -> Option<u64> {
 /// lists + tables, ...).  First-fit from the rotating hint, like the
 /// single-page path.
 pub fn alloc_pages_low_contig(n: usize) -> Option<u64> {
+    alloc_contig_inner(n).or_else(|| {
+        if crate::mem::filemap::shrink(u64::MAX) == 0 {
+            return None;
+        }
+        alloc_contig_inner(n)
+    })
+}
+
+fn alloc_contig_inner(n: usize) -> Option<u64> {
     if n == 0 {
         return Some(0); // degenerate: no allocation, no address
     }

@@ -47,8 +47,6 @@ const SECT_PER_SLOT: u64 = (4096 / SECTOR) as u64;
 
 struct SwapDev {
     dev: Box<dyn BlockDev>,
-    /// First LBA of the partition.
-    lba0: u64,
     /// Slot count (4 KiB units).
     slots: u64,
     /// Slot bitmap, 1 = used.
@@ -64,6 +62,8 @@ static READY: AtomicBool = AtomicBool::new(false);
 static SWAP_IN: AtomicU64 = AtomicU64::new(0);
 static SWAP_OUT: AtomicU64 = AtomicU64::new(0);
 static IO_ERRORS: AtomicU64 = AtomicU64::new(0);
+/// Time spent reading pages back.
+static READ_NS: AtomicU64 = AtomicU64::new(0);
 
 /// Scan every disk for a "PrismOS swap" GPT partition and enable it.
 /// Called once from the boot sequence, after the disk drivers have probed.
@@ -113,7 +113,6 @@ fn enable(disk: usize, first: u64, slots: u64) -> bool {
         let slot = core::ptr::addr_of_mut!(DEV);
         slot.write(Some(SwapDev {
             dev: Box::new(Partition { dev: d, start: first, len: slots * SECT_PER_SLOT }),
-            lba0: first,
             slots,
             used,
         }));
@@ -227,7 +226,7 @@ pub fn write_page(slot: u32, phys: u64) -> bool {
     let Some(va) = crate::mem::vmm::phys_access(phys) else { return false };
     let buf = unsafe { core::slice::from_raw_parts(va as *const u8, 4096) };
     let ok = with_dev(|d| {
-        let lba = d.lba0 + slot as u64 * SECT_PER_SLOT;
+        let lba = slot as u64 * SECT_PER_SLOT; // `dev` starts at the partition
         Some(d.dev.write(lba, buf).is_ok())
     })
     .unwrap_or(false);
@@ -241,11 +240,13 @@ pub fn write_page(slot: u32, phys: u64) -> bool {
 pub fn read_page(slot: u32, phys: u64) -> bool {
     let Some(va) = crate::mem::vmm::phys_access(phys) else { return false };
     let buf = unsafe { core::slice::from_raw_parts_mut(va as *mut u8, 4096) };
+    let t0 = crate::arch::clock::now_ns();
     let ok = with_dev(|d| {
-        let lba = d.lba0 + slot as u64 * SECT_PER_SLOT;
+        let lba = slot as u64 * SECT_PER_SLOT; // `dev` starts at the partition
         Some(d.dev.read(lba, buf).is_ok())
     })
     .unwrap_or(false);
+    READ_NS.fetch_add(crate::arch::clock::now_ns() - t0, Ordering::Relaxed);
     if !ok {
         IO_ERRORS.fetch_add(1, Ordering::Relaxed);
     }
@@ -258,6 +259,10 @@ pub fn swap_in_count() -> u64 {
 
 pub fn swap_out_count() -> u64 {
     SWAP_OUT.load(Ordering::Relaxed)
+}
+
+pub fn read_ns() -> u64 {
+    READ_NS.load(Ordering::Relaxed)
 }
 
 pub fn io_errors() -> u64 {

@@ -41,7 +41,7 @@ impl Gem {
         if n == 0 || LIVE_PAGES.load(Ordering::Relaxed) + n > MAX_LIVE_PAGES {
             return None;
         }
-        let free = pmm::stats_snapshot().free_pages.load(Ordering::Relaxed);
+        let free = pmm::free_pages_for(n as u64 + KEEP_FREE_PAGES);
         if free < n as u64 + KEEP_FREE_PAGES {
             return None;
         }

@@ -843,7 +843,7 @@ fn spawn_common(
         abi: crate::user::abi::Abi::Prism,
         umask: 0o022,
         rlim: crate::user::rlimit_core::RlimitTable::new(
-            crate::user::usermode::USER_STACK_SIZE,
+            crate::user::elf::ELF_STACK_SIZE,
             crate::user::fd::MAX_FDS as u64,
         ),
         cred: crate::fs::vfs::Cred::ROOT,
@@ -1023,15 +1023,10 @@ pub fn fork_current(frame: &TrapFrame) -> i64 {
     if unsafe { (*addr_of_mut!(TABLE)).len() } >= MAX_PROCS {
         return -EAGAIN;
     }
-    // Rough pre-check: the COW clone needs its own page-table tree (PML4
-    // plus one table per 2 MiB of image).  The walk also fails per page
-    // under pressure, which self-heals (no child, parent COW bits clear
-    // themselves on the next write).
-    {
-        let free = crate::mem::pmm::stats_snapshot().free_pages.load(Ordering::Relaxed);
-        if free < 64 {
-            return -ENOMEM;
-        }
+    // The clone needs its own page tables (one per 2 MiB of the parent, at
+    // best): make room now rather than give up in the middle.
+    if !crate::mem::reclaim::ensure_free(64 + (cur.rss_pages + cur.swap_pages) / 512) {
+        return -ENOMEM;
     }
     // Capture the live FPU state first: the registers still hold what the
     // parent's user code last executed.
@@ -1067,18 +1062,9 @@ pub fn fork_current(frame: &TrapFrame) -> i64 {
     let (cwd, brk_base, brk) = (cur.cwd.clone(), cur.brk_base, cur.brk);
     let (fs_base, gs_base) = (cur.fs_base, cur.gs_base);
     let parent_cr3 = cur.aspace.as_ref().map_or(0, |a| a.cr3());
-    // Phase 6: the COW clone only duplicates *present* pages, so nothing may
-    // sit in swap when it runs.  Read every swapped-out page back first
-    // (rare: reclaim only evicts under pressure) and charge the parent's
-    // accounting for what came home; the child then inherits the RSS.
-    let parent_rss = {
-        let Some(a) = cur.aspace.as_mut() else { return -EFAULT };
-        let Some(n) = a.unswap_all() else { return -ENOMEM };
-        let base = cur.rss_pages + n;
-        cur.rss_pages += n;
-        cur.swap_pages = cur.swap_pages.saturating_sub(n);
-        base
-    };
+    // The child has every page of the parent in RAM: the present ones shared,
+    // the swapped-out ones read back (`fork_cow`).
+    let child_rss = cur.rss_pages + cur.swap_pages;
     let aspace = {
         let Some(a) = cur.aspace.as_mut() else { return -EFAULT };
         match a.fork_cow() {
@@ -1128,7 +1114,7 @@ pub fn fork_current(frame: &TrapFrame) -> i64 {
                 c.pgid = pgid;
                 c.sid = sid;
                 c.ctty = ctty;
-                c.rss_pages = parent_rss; // the COW clone shares every page
+                c.rss_pages = child_rss;
                 c.fault_min = 0;
                 c.fault_maj = 0;
             });

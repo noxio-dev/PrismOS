@@ -43,14 +43,12 @@ use crate::linux::fs::path;
 use crate::linux::uapi::errno::*;
 use crate::mem::vmm::{AddressSpace, PAGE, USER_BASE, USER_CODE_BASE, USER_INTERP_BASE, USER_SIGCODE, USER_STACK_TOP};
 use crate::user::abi::Abi;
-use crate::user::elf::{read_program, ExecError, Loaded, Source, ELF_STACK_SIZE};
+use crate::user::elf::{read_program, ExecError, Loaded, Source, ELF_STACK_SIZE, MAX_IMAGE_SPAN};
 use alloc::string::String;
 use alloc::vec::Vec;
 use error::LoadError;
 use layout::{Layout, Limits};
 
-/// Largest span of one image (the same cap the PrismOS loader uses).
-const MAX_IMAGE_SPAN: u64 = 64 * 1024 * 1024;
 /// File bytes copied per read.
 const COPY_CHUNK: usize = 64 * 1024;
 /// Room kept between the arguments and the bottom of the stack.
@@ -122,11 +120,8 @@ pub fn load_elf_binary(
     }
 
     // ---- the stack
-    if !aspace.alloc_map(stack_bottom, ELF_STACK_SIZE, true, hdr.exec_stack) {
-        return Err(LoadError::new(ENOMEM, "out of memory"));
-    }
-    // Phase 6: the stack carries a VMA (an anonymous region) so reclaim may
-    // evict its pages and the demand service can fault them back.
+    // An anonymous region: its pages appear at the first touch, and reclaim
+    // may evict them.
     aspace.vm_insert(crate::mem::vma::Vma {
         start: stack_bottom,
         end: stack_bottom + ELF_STACK_SIZE,

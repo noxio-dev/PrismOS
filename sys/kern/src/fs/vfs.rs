@@ -396,6 +396,11 @@ pub trait FileSystem {
     fn fs_name(&self) -> &'static str;
     fn root(&self) -> u64;
     fn read_only(&self) -> bool;
+    /// May the kernel keep this file system's file pages in RAM
+    /// (mem/filemap.rs)?  Only when every change to them goes through `Vfs`.
+    fn cacheable(&self) -> bool {
+        false
+    }
     fn statfs(&mut self) -> FsResult<StatFs>;
 
     fn stat(&mut self, ino: u64) -> FsResult<Stat>;
@@ -642,6 +647,13 @@ pub struct FileRef {
     ino: u64,
 }
 
+impl FileRef {
+    /// What identifies the file: mount id and inode.
+    pub fn key(&self) -> (u32, u64) {
+        (self.mount, self.ino)
+    }
+}
+
 pub struct Vfs {
     mounts: Vec<Mount>,
     files: Vec<Option<OpenFile>>,
@@ -735,6 +747,7 @@ impl Vfs {
         }
         self.mounts[i].fs.sync()?;
         self.mounts.remove(i);
+        crate::mem::filemap::invalidate_mount(id);
         announce((id, 0), IN_UNMOUNT, 0, ""); // every inode of it
         Ok(())
     }
@@ -1077,6 +1090,23 @@ impl Vfs {
         Ok((FileRef { mount: self.mounts[mi].id, ino }, st))
     }
 
+    /// The file behind an open descriptor's slot.
+    pub fn file_ref_fd(&self, fd: usize) -> FsResult<FileRef> {
+        self.file(fd).map(|f| FileRef { mount: f.mount, ino: f.ino })
+    }
+
+    /// May the pages of this file be kept in the file cache?
+    pub fn cacheable(&self, r: &FileRef) -> bool {
+        self.mount_index(r.mount).is_ok_and(|mi| self.mounts[mi].fs.cacheable())
+    }
+
+    /// The bytes of a file changed (or the inode is a new file's).
+    fn data_changed(&self, mi: usize, ino: u64) {
+        if self.mounts[mi].fs.cacheable() {
+            crate::mem::filemap::invalidate(self.mounts[mi].id, ino);
+        }
+    }
+
     /// Positional read through a `FileRef` (short reads possible, 0 at EOF).
     pub fn read_ref(&mut self, r: &FileRef, off: u64, buf: &mut [u8]) -> FsResult<usize> {
         let mi = self.mount_index(r.mount)?;
@@ -1149,6 +1179,7 @@ impl Vfs {
         let (mi, dir, leaf) = self.walk_parent(&p)?;
         self.check_dir_write(mi, dir)?;
         let ino = self.mounts[mi].fs.create(dir, &leaf, mode)?;
+        self.data_changed(mi, ino);
         self.own_new(mi, ino);
         self.appeared(mi, dir, &leaf, false);
         Ok(())
@@ -1306,6 +1337,7 @@ impl Vfs {
             }
         }
         self.mounts[mi].fs.truncate(ino, size)?;
+        self.data_changed(mi, ino);
         self.changed(mi, ino, &entry, IN_MODIFY);
         Ok(())
     }
@@ -1447,6 +1479,7 @@ impl Vfs {
         let p = normalize("/", path);
         let (mi, ino, entry) = self.walk_entry(&p, true)?;
         self.mounts[mi].fs.fallocate(ino, start, len, keep_size)?;
+        self.data_changed(mi, ino);
         self.changed(mi, ino, &entry, IN_MODIFY);
         Ok(())
     }
@@ -1505,6 +1538,7 @@ impl Vfs {
                 let (mi, dir, leaf) = self.walk_parent(&p)?;
                 self.check_dir_write(mi, dir)?;
                 let ino = self.mounts[mi].fs.create(dir, &leaf, self.create_mode)?;
+                self.data_changed(mi, ino);
                 self.own_new(mi, ino);
                 created = true;
                 self.appeared(mi, dir, &leaf, false);
@@ -1562,6 +1596,7 @@ impl Vfs {
         }
         if flags & O_TRUNC != 0 && flags & O_WRITE != 0 && !is_dir {
             self.mounts[mi].fs.truncate(ino, 0)?;
+            self.data_changed(mi, ino);
             if !created {
                 self.changed(mi, ino, &entry, IN_MODIFY);
             }
@@ -1628,7 +1663,9 @@ impl Vfs {
         }
         let (mid, ino) = (f.mount, f.ino);
         let mi = self.mount_index(mid)?;
-        let n = self.mounts[mi].fs.write_behind(ino, off, data)?;
+        let n = self.mounts[mi].fs.write_behind(ino, off, data);
+        self.data_changed(mi, ino);
+        let n = n?;
         if n > 0 {
             self.changed_fd(fd, IN_MODIFY);
         }
@@ -1652,6 +1689,7 @@ impl Vfs {
         let (mid, ino) = (f.mount, f.ino);
         let mi = self.mount_index(mid)?;
         self.mounts[mi].fs.fallocate(ino, start, len, keep_size)?;
+        self.data_changed(mi, ino);
         self.changed_fd(fd, IN_MODIFY);
         Ok(())
     }
@@ -1708,7 +1746,9 @@ impl Vfs {
             off = self.mounts[mi].fs.stat(ino)?.size;
         }
         let fs = &mut self.mounts[mi].fs;
-        let n = if behind { fs.write_behind(ino, off, data)? } else { fs.write(ino, off, data)? };
+        let n = if behind { fs.write_behind(ino, off, data) } else { fs.write(ino, off, data) };
+        self.data_changed(mi, ino); // even a write that failed halfway
+        let n = n?;
         if let Some(Some(f)) = self.files.get_mut(fd) {
             f.off = off + n as u64;
         }
@@ -1808,6 +1848,7 @@ impl Vfs {
         let (mid, ino) = (f.mount, f.ino);
         let mi = self.mount_index(mid)?;
         self.mounts[mi].fs.truncate(ino, size)?;
+        self.data_changed(mi, ino);
         self.changed_fd(fd, IN_MODIFY);
         Ok(())
     }

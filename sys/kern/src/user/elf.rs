@@ -51,8 +51,11 @@ use alloc::vec::Vec;
 /// stack than a hello world ever asked for -- 64 KiB (16 pages, the
 /// phase 2.4 number) faulted eight bytes below the stack on a 1.9 MiB
 /// input, measured under `prism_emu` (which runs on exactly this size).
-/// The cost is one anonymous megabyte per process.
-pub const ELF_STACK_SIZE: u64 = 256 * PAGE;
+/// 8 MiB since the Rust port: Linux's default, which compilers recurse into.
+/// Only address space: a page of it exists once it is touched.
+pub const ELF_STACK_SIZE: u64 = 2048 * PAGE;
+/// Upper bound of the mmap region: a megabyte below the stack.
+pub const MMAP_LIMIT: u64 = USER_STACK_TOP - ELF_STACK_SIZE - (1 << 20);
 /// How much of an executable the loader keeps in memory: the ELF header, the
 /// program headers and the `PT_INTERP` string live in the first bytes.  The
 /// segments are streamed from the file, so there is no limit on the file's
@@ -61,11 +64,11 @@ const HEAD_MAX: usize = 64 * 1024;
 /// Bytes copied per step when a segment is streamed into the new address space.
 const COPY_CHUNK: usize = 64 * 1024;
 /// Largest memory footprint of the loaded segments.
-const MAX_IMAGE_SPAN: u64 = 64 * 1024 * 1024;
-/// Limits on what `execve` copies onto the new stack: half of it for all the
+pub(crate) const MAX_IMAGE_SPAN: u64 = 1 << 30;
+/// Limits on what `execve` copies onto the new stack: 512 KiB for all the
 /// arguments and the environment, their pointers included (`arg_cost`).  mlibc's
 /// `sysconf(_SC_ARG_MAX)` says the same.
-pub const MAX_ARG_BYTES: usize = ELF_STACK_SIZE as usize / 2;
+pub const MAX_ARG_BYTES: usize = 512 * 1024;
 /// One string: Linux's limit, since `sh -c` takes a whole recipe as one.
 pub const MAX_STRING: usize = 128 * 1024;
 
@@ -211,6 +214,10 @@ pub(crate) trait Source {
     /// The file's full size.
     fn len(&self) -> u64;
     fn read_at(&self, off: u64, buf: &mut [u8]) -> Result<usize, ExecError>;
+    /// The file behind it, whose pages can be mapped instead of copied.
+    fn file(&self) -> Option<&crate::fs::vfs::FileRef> {
+        None
+    }
 }
 
 /// An executable already in memory (tests, the in-kernel callers of `load`).
@@ -249,6 +256,9 @@ impl Source for Program {
         crate::fs::fsys::vfs()
             .read_ref(&self.file, off, buf)
             .map_err(|e| ExecError::File(e.as_str(), 5)) // EIO
+    }
+    fn file(&self) -> Option<&crate::fs::vfs::FileRef> {
+        Some(&self.file)
     }
 }
 
@@ -551,8 +561,39 @@ fn map_image(
     for s in segs {
         let start = page_down(s.vaddr).wrapping_add(bias);
         let len = page_up(s.vaddr + s.memsz).unwrap() - page_down(s.vaddr);
-        if !aspace.alloc_map(start, len, s.flags & PF_W != 0, s.flags & PF_X != 0) {
+        // Code and constants: the file's own pages, shared by every process
+        // that runs it (mem/filemap.rs).
+        if let Some(f) = src.file().filter(|_| {
+            s.flags & PF_W == 0 && s.filesz == s.memsz && s.filesz > 0 && (s.off ^ s.vaddr) & (PAGE - 1) == 0
+        }) {
+            if s.off + s.filesz > src.len() {
+                return Err(ExecError::Corrupt("segment past the end of the file"));
+            }
+            let vfs = crate::fs::fsys::vfs();
+            if !crate::mem::filemap::map_private(aspace, vfs, f, page_down(s.off), start, len, false, s.flags & PF_X != 0) {
+                return Err(ExecError::NoMemory);
+            }
+            continue;
+        }
+        // The pages past the file's bytes (.bss) are an anonymous region: a
+        // page of it exists once it is touched.
+        let (w, x) = (s.flags & PF_W != 0, s.flags & PF_X != 0);
+        let filled = match s.filesz {
+            0 => 0,
+            n => page_up(s.vaddr + n).unwrap() - page_down(s.vaddr),
+        };
+        if filled > 0 && !aspace.alloc_map(start, filled, w, x) {
             return Err(ExecError::NoMemory);
+        }
+        if filled < len {
+            aspace.vm_insert(crate::mem::vma::Vma {
+                start: start + filled,
+                end: start + len,
+                w,
+                x,
+                locked: false,
+                kind: crate::mem::vma::VmaKind::Anon,
+            });
         }
         // Stream the segment's file bytes in chunks: no whole-file buffer.
         if s.filesz > 0 {
@@ -631,7 +672,7 @@ fn load_src(src: &dyn Source, execfn: &[u8], argv: &[Vec<u8>], envp: &[Vec<u8>])
         }
         let im = map_image(&mut aspace, iimage, &ip, USER_INTERP_BASE, false)?;
         // Belts and braces: program at USER_CODE_BASE, interpreter at
-        // USER_INTERP_BASE -- 2 GiB apart, 64 MiB spans at most, they cannot
+        // USER_INTERP_BASE -- 6 GiB apart, 1 GiB spans at most, they cannot
         // meet.  Check anyway: an overlap would be silent corruption.
         if !(main.load_hi < im.load_lo || im.load_hi < main.load_lo) {
             return Err(ExecError::Unsupported("the program and its interpreter overlap"));
@@ -641,12 +682,9 @@ fn load_src(src: &dyn Source, execfn: &[u8], argv: &[Vec<u8>], envp: &[Vec<u8>])
     }
 
     // ---- stack
+    // An anonymous region: its pages appear at the first touch, and reclaim
+    // may evict them.
     let stack_bottom = USER_STACK_TOP - ELF_STACK_SIZE;
-    if !aspace.alloc_map(stack_bottom, ELF_STACK_SIZE, true, false) {
-        return Err(ExecError::NoMemory);
-    }
-    // Phase 6: the stack carries a VMA (an anonymous region) so reclaim may
-    // evict its pages and the demand service can fault them back.
     aspace.vm_insert(crate::mem::vma::Vma {
         start: stack_bottom,
         end: USER_STACK_TOP,
@@ -711,11 +749,18 @@ fn apply_relocs(aspace: &mut AddressSpace, dynseg: Seg, bias: u64) -> Result<(),
     if relaent != 24 || relasz % 24 != 0 || relasz / 24 > MAX_RELOCS {
         return Err(ExecError::Corrupt("bad relocation table"));
     }
+    // A big static PIE has hundreds of thousands of them: read them in
+    // small batches (the kernel stack is 16 KiB).
+    let mut table = [0u8; 24 * 32];
     for i in 0..relasz / 24 {
-        let mut r = [0u8; 24];
-        if !aspace.read(rela.wrapping_add(bias) + i * 24, &mut r) {
-            return Err(ExecError::Corrupt("unreadable relocation table"));
+        let at = (i % 32) as usize * 24;
+        if at == 0 {
+            let n = (relasz - i * 24).min(table.len() as u64) as usize;
+            if !aspace.read(rela.wrapping_add(bias) + i * 24, &mut table[..n]) {
+                return Err(ExecError::Corrupt("unreadable relocation table"));
+            }
         }
+        let r = &table[at..at + 24];
         let off = u64::from_le_bytes(r[..8].try_into().unwrap());
         let info = u64::from_le_bytes(r[8..16].try_into().unwrap());
         let addend = u64::from_le_bytes(r[16..].try_into().unwrap());

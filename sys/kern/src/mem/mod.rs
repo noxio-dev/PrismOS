@@ -9,6 +9,7 @@
 // swap and the OOM killer, on top of the pieces above.
 pub mod cow;
 pub mod demand;
+pub mod filemap;
 pub mod heap;
 pub mod pmm;
 pub mod reclaim;

@@ -346,9 +346,13 @@ pub fn system_present(bi: &BootInfo) -> bool {
 const TMPFS_PAGE_MARGIN: usize = 256;
 
 fn tmp_page_alloc() -> Option<u64> {
-    let free = crate::mem::pmm::stats_snapshot().free_pages.load(core::sync::atomic::Ordering::Relaxed);
-    if (free as usize) < TMPFS_PAGE_MARGIN {
-        return None;
+    // Short of RAM: programs' idle pages go to swap before a write fails with
+    // ENOSPC.
+    let room = || crate::mem::pmm::free_pages_for(TMPFS_PAGE_MARGIN as u64) >= TMPFS_PAGE_MARGIN as u64;
+    while !room() {
+        if crate::mem::reclaim::sweep_hard(TMPFS_PAGE_MARGIN) == 0 {
+            return None;
+        }
     }
     crate::mem::pmm::alloc_page()
 }

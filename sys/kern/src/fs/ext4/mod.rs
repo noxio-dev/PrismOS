@@ -999,6 +999,9 @@ fn ino32(ino: u64) -> FsResult<u32> {
 }
 
 impl FileSystem for Ext4 {
+    fn cacheable(&self) -> bool {
+        true
+    }
     fn fs_name(&self) -> &'static str {
         if self.g.incompat & INCOMPAT_EXTENTS != 0 {
             "ext4"

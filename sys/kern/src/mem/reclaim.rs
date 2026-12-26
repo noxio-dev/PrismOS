@@ -67,6 +67,9 @@ unsafe fn evict_one(a: &AddressSpace, va: u64, pte: u64, slot_addr: u64) -> bool
     if pte & (COW | SHARED) != 0 {
         return false; // shared with a fork sibling / a device: not ours alone
     }
+    if crate::mem::cow::refcount(pte & PHYS_MASK) > 1 {
+        return false; // a read-only page a fork sibling maps too
+    }
     // A VMA must vouch for the page: anonymous, unlocked.
     let Some(v) = a.vm_find(va) else { return false };
     if v.kind != VmaKind::Anon || v.locked {
@@ -133,6 +136,32 @@ pub fn sweep(max_evict: usize) -> usize {
     total
 }
 
+/// `sweep` until something leaves, or nothing can: a first pass may only
+/// clear accessed bits, the next then finds the pages idle since.
+pub fn sweep_hard(max_evict: usize) -> usize {
+    (0..3).map(|_| sweep(max_evict)).find(|n| *n > 0).unwrap_or(0)
+}
+
+/// Is the machine only moving pages?  When the programs that run need more
+/// RAM than there is, each takes from the other what it is about to touch,
+/// and nothing advances although every allocation succeeds.  True once a
+/// window of `THRASH_NS` went mostly into reading swap back.
+fn thrashing() -> bool {
+    const THRASH_NS: u64 = 4_000_000_000;
+    static SINCE: AtomicU64 = AtomicU64::new(0);
+    static READ_THEN: AtomicU64 = AtomicU64::new(0);
+    let (now, read) = (crate::arch::clock::now_ns(), swap::read_ns());
+    let elapsed = now - SINCE.load(Ordering::Relaxed);
+    if elapsed < THRASH_NS {
+        return false;
+    }
+    let busy = read - READ_THEN.load(Ordering::Relaxed);
+    SINCE.store(now, Ordering::Relaxed);
+    READ_THEN.store(read, Ordering::Relaxed);
+    // A window that spans a quiet time says nothing: its share is low.
+    busy > elapsed / 2
+}
+
 /// One physical frame, reclaiming or killing for it if RAM is out.
 /// The frame is zeroed (the PMM zeroes everything it hands out).
 pub fn alloc_frame() -> Option<u64> {
@@ -141,7 +170,10 @@ pub fn alloc_frame() -> Option<u64> {
     }
     // Out of RAM: reclaim what has not been touched lately.
     if swap::enabled() {
-        sweep(SWEEP_BATCH);
+        if thrashing() {
+            oom_try_kill();
+        }
+        sweep_hard(SWEEP_BATCH);
         if let Some(p) = crate::mem::pmm::alloc_page() {
             return Some(p);
         }
@@ -164,9 +196,13 @@ pub fn ensure_free(pages: u64) -> bool {
         if free >= pages + 256 + pages / 512 {
             return true;
         }
+        // File pages nobody maps cost nothing to give back.
+        if crate::mem::filemap::shrink(pages + 256 + pages / 512 - free) > 0 {
+            continue;
+        }
         let mut freed = 0usize;
         if swap::enabled() {
-            freed = sweep(SWEEP_BATCH);
+            freed = sweep_hard(SWEEP_BATCH);
         }
         if freed == 0 && !oom_try_kill() {
             // Nothing more can move: grant the request only if it fits raw.

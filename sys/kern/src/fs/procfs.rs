@@ -163,8 +163,12 @@ fn meminfo_str() -> String {
     let s = crate::mem::pmm::stats_snapshot();
     let total = s.managed_pages * 4;
     let free = s.free_pages.load(Ordering::Relaxed) * 4;
+    // The file cache: what nobody maps of it is as good as free.
+    let (cached, idle) = crate::mem::filemap::usage();
     let mut out = format!(
-        "MemTotal:       {total} kB\nMemFree:        {free} kB\nMemAvailable:   {free} kB\n"
+        "MemTotal:       {total} kB\nMemFree:        {free} kB\nMemAvailable:   {} kB\nCached:         {} kB\n",
+        free + idle * 4,
+        cached * 4
     );
     // Swap (phase 6): what the swap partition reports.
     let st = crate::mem::swap::slot_count();

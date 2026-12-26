@@ -228,6 +228,6 @@ Kernel checks before M4 (a grep of `sys/kern/src` for each, not a boot):
 - [x] XFCE, second part: the panel, the menu, the settings and an icon theme (`make xfce`)
 - [x] XFCE, third part: xfce4-terminal (VTE), Thunar, `xfdesktop`, Mousepad, Geany, Ristretto, the task manager (`make xfce-apps`)
 - [ ] XFCE, the rest: `xfce4-session`, notifications, a trash that can be opened (GVfs)
-- [ ] faster client start: `mmap` copies the whole file for every process, a page cache would load only the
-      pages used and share them (Mesa's `libgallium` alone is 16.5 MB)
+- [x] faster client start: libraries are read once and shared by every process (`mem/filemap.rs`; Mesa's
+      `libgallium` alone is 16.5 MB)
 - [ ] a real GPU driver (virtio-gpu) to move off the firmware framebuffer, then DRI3 + `memfd` / PRIME

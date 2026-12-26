@@ -1,221 +1,131 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 noxio-dev
 //
-// Shared physical pages (phase 2.5): the refcount table behind copy-on-write.
+// Shared physical pages (phase 2.5): the owner counts behind copy-on-write.
 //
-// The PMM is a bitmap: it knows only "used / free", not how many owners a page
-// has.  `fork` (process.rs) duplicates a whole address space by mapping the
-// *same* physical pages into the child, so ownership of every user page
-// becomes shared between two (or, with several forks, more) address spaces.
-// This module keeps the count for exactly those pages:
+// The PMM is a bitmap: it knows only "used / free", not how many owners a
+// page has.  `fork` maps the parent's pages into the child, the file cache
+// (mem/filemap.rs) maps its pages into every process that maps the file, and
+// a GEM or tmpfs object keeps its frames while they are mapped.  This module
+// counts the owners of those pages:
 //
-//   * an entry exists only while the page is mapped by two or more address
-//     spaces (`track` inserts it at 2, `track` again bumps it);
-//   * `release` drops one owner: the entry is removed when one owner remains
-//     (the survivor frees the page itself, through the plain PMM path, when
-//     its own address space dies) and returns whether the caller was the last
-//     owner (and so must free the page);
-//   * `refcount` is what the #PF handler consults: a COW fault on a page with
-//     no entry means "already exclusively mine" (just make it writable
-//     again), with one it means "copy before writing".
+//   * a count of 0 means "one owner, nothing recorded", the common case;
+//     `track` adds an owner (0 -> 2 -> 3 ...);
+//   * `release` drops one owner and says whether the caller was the last
+//     one, who must then hand the page back to the PMM;
+//   * `refcount` is what the #PF handler consults: 0 = "already exclusively
+//     mine" (just make it writable again), otherwise "copy before writing".
 //
-// Single CPU, no SMP: every mutation runs with interrupts masked (fork and
-// exit paths, the #PF handler), so the table needs no lock of its own.  All
-// operations still take an IrqGuard: the paths that reach us are already
-// masked, and a stray caller from an interrupt context must not tear a
-// rehash apart.
+// One u32 per frame, in pages allocated for each 4 MiB of physical memory the
+// first time a frame there is shared, and kept.  A lookup is two reads,
+// and sharing hundreds of MiB asks nothing of the kernel heap but the
+// table of those pages (8 bytes per 4 MiB).
 //
-// The table is open-addressing with linear probing, allocated from the kernel
-// heap, grown (doubled) at a load factor of 2/3.  Empty slots hold count 0;
-// deleted slots hold the DELETED marker so probe chains stay intact.
+// Single CPU: every mutation runs with interrupts masked (the paths that
+// reach us are already; the IrqGuard is for a stray caller).
 
+use alloc::vec::Vec;
 use core::ptr::addr_of_mut;
 
 use crate::arch::irq::IrqGuard;
 
 const PAGE: u64 = 4096;
+/// Counts in one page.
+const PER_LEAF: u64 = PAGE / 4;
 
-/// One entry: a physical page and how many address spaces map it.
-#[derive(Clone, Copy)]
-struct Entry {
-    phys: u64,
-    count: u32,
-}
+/// Kernel address of the counts of each `PER_LEAF` frames, 0 = none shared yet.
+static mut LEAVES: Vec<u64> = Vec::new();
+static mut SHARED_PAGES: usize = 0;
 
-const DELETED: u32 = u32::MAX;
-
-/// Initial capacity (a power of two, one heap page worth of entries).
-const INITIAL_CAP: usize = 512;
-
-struct Table {
-    slots: *mut Entry,
-    cap: usize,
-    used: usize, // live + deleted
-    live: usize,
-}
-
-static mut TABLE: Table = Table { slots: core::ptr::null_mut(), cap: 0, used: 0, live: 0 };
-
-fn alloc_slots(cap: usize) -> *mut Entry {
-    let Ok(layout) = core::alloc::Layout::array::<Entry>(cap) else { return core::ptr::null_mut() };
-    // SAFETY: the layout is non-zero (cap is a power of two >= 512); a fresh
-    // allocation, zeroed by `alloc_zeroed` so every slot reads "empty".  A
-    // null result (out of memory) is returned as is, never written through.
+/// Where the count of `phys` lives, if its leaf exists.
+fn slot(phys: u64) -> Option<*mut u32> {
+    let pfn = phys / PAGE;
+    // SAFETY: interrupts masked (callers); the leaf is a whole page of ours.
     unsafe {
-        let p = alloc::alloc::alloc_zeroed(layout);
-        if p.is_null() {
-            return core::ptr::null_mut();
-        }
-        p.cast::<Entry>()
+        let leaves = &*addr_of_mut!(LEAVES);
+        let leaf = leaves.get((pfn / PER_LEAF) as usize).copied()?;
+        (leaf != 0).then(|| (leaf as *mut u32).add((pfn % PER_LEAF) as usize))
     }
 }
 
-/// Index of the first empty-or-matching slot for `phys` (linear probing).
-///
-/// # Safety
-/// `slots` must be a valid array of `cap` entries.
-unsafe fn probe(slots: *mut Entry, cap: usize, phys: u64) -> usize {
-    let mut i = ((phys / PAGE) as usize) & (cap - 1);
-    loop {
-        // SAFETY: index within the array.
-        let e = unsafe { slots.add(i).read() };
-        if e.count == 0 || e.phys == phys {
-            return i;
-        }
-        i = (i + 1) & (cap - 1);
+/// Make sure a later `track(phys)` cannot fail nor allocate.
+pub fn prepare(phys: u64) -> bool {
+    let _g = IrqGuard::new();
+    if slot(phys).is_some() {
+        return true;
     }
-}
-
-/// Rebuild the table with twice the capacity (or from scratch).
-///
-/// # Safety
-/// Called with interrupts masked and the old table consistent.
-unsafe fn grow() -> bool {
-    unsafe {
-        let t = &mut *addr_of_mut!(TABLE);
-        let cap = if t.cap == 0 { INITIAL_CAP } else { t.cap * 2 };
-        let slots = alloc_slots(cap);
-        if slots.is_null() {
+    let i = (phys / PAGE / PER_LEAF) as usize;
+    // Before touching the table: the allocator may call the file cache for
+    // memory, which reads counts.
+    let Some(page) = crate::mem::pmm::alloc_page() else { return false };
+    let leaf = crate::mem::vmm::phys_access(page).unwrap_or_else(|| crate::mem::vmm::phys_to_virt(page));
+    // SAFETY: interrupts masked, no reference to the table is alive.
+    let t = unsafe { &mut *addr_of_mut!(LEAVES) };
+    if i >= t.len() {
+        if t.try_reserve(i + 1 - t.len()).is_err() {
+            crate::mem::pmm::free_page(page);
             return false;
         }
-        if !t.slots.is_null() {
-            for k in 0..t.cap {
-                let e = t.slots.add(k).read();
-                if e.count != 0 && e.count != DELETED {
-                    let i = probe(slots, cap, e.phys);
-                    slots.add(i).write(e);
-                }
-            }
-            let old_layout =
-                core::alloc::Layout::array::<Entry>(t.cap).expect("old layout was valid");
-            alloc::alloc::dealloc(t.slots.cast(), old_layout);
-        }
-        t.slots = slots;
-        t.cap = cap;
-        t.used = t.live;
-        true
+        t.resize(i + 1, 0);
     }
+    t[i] = leaf;
+    true
 }
 
-/// A page becomes shared by one more address space (fork).  Returns false
-/// when the table cannot be grown -- the caller must then abort the fork
-/// (an untracked shared page would be freed by both owners later).
+/// One more owner for `phys`.  Returns false when its count cannot be
+/// recorded -- the caller must then not share the page (an untracked shared
+/// page would be freed by both owners later).
 pub fn track(phys: u64) -> bool {
     let _g = IrqGuard::new();
-    // SAFETY: interrupts masked; the table is consistent.
+    if !prepare(phys) {
+        return false;
+    }
+    let Some(p) = slot(phys) else { return false };
+    // SAFETY: a count of ours, interrupts masked.
     unsafe {
-        let t = &mut *addr_of_mut!(TABLE);
-        if t.slots.is_null() && !grow() {
-            return false;
-        }
-        let t = &mut *addr_of_mut!(TABLE);
-        let i = probe(t.slots, t.cap, phys);
-        let e = t.slots.add(i).read();
-        if e.count == 0 {
-            // The page leaves single ownership.
-            t.slots.add(i).write(Entry { phys, count: 2 });
-            t.live += 1;
-            t.used += 1;
-            if t.used * 3 >= t.cap * 2 {
-                if !grow() {
-                    // Undo the insert: better a failed fork than a page
-                    // freed twice.
-                    t.slots.add(i).write(Entry { phys, count: 0 });
-                    t.live -= 1;
-                    t.used -= 1;
-                    return false;
-                }
+        match p.read() {
+            0 => {
+                p.write(2);
+                *addr_of_mut!(SHARED_PAGES) += 1;
             }
-            true
-        } else if e.count != DELETED {
-            // Already shared (fork of a fork): one more owner.
-            t.slots.add(i).write(Entry { phys, count: e.count.saturating_add(1) });
-            true
-        } else {
-            // DELETED tombstone: reuse the slot.
-            t.slots.add(i).write(Entry { phys, count: 2 });
-            t.live += 1;
-            true
+            n => p.write(n.saturating_add(1)),
         }
     }
+    true
 }
 
-/// How many address spaces map `phys` (0 = single owner, untracked).
+/// How many owners `phys` has (0 = single owner, untracked).
 pub fn refcount(phys: u64) -> u32 {
     let _g = IrqGuard::new();
-    // SAFETY: read-only probe.
-    unsafe {
-        let t = &*addr_of_mut!(TABLE);
-        if t.slots.is_null() {
-            return 0;
-        }
-        let i = probe(t.slots, t.cap, phys);
-        let e = t.slots.add(i).read();
-        if e.count != 0 && e.count != DELETED {
-            e.count
-        } else {
-            0
-        }
-    }
+    // SAFETY: a count of ours.
+    slot(phys).map_or(0, |p| unsafe { p.read() })
 }
 
-/// One address space stops mapping `phys`.  Returns true when the caller was
-/// the last owner and must hand the page back to the PMM itself; false when
-/// other owners remain (or the entry bookkeeping ended).
+/// One owner lets go of `phys`.  Returns true when it was the last one and
+/// must hand the page back to the PMM itself; false when others remain.
 pub fn release(phys: u64) -> bool {
     let _g = IrqGuard::new();
-    // SAFETY: interrupts masked; single-owner pages (no entry) are the common
-    // case and leave the table untouched.
+    let Some(p) = slot(phys) else { return true };
+    // SAFETY: a count of ours, interrupts masked.
     unsafe {
-        let t = &mut *addr_of_mut!(TABLE);
-        if t.slots.is_null() {
-            return true;
+        match p.read() {
+            0 => true,
+            // One owner remains: nothing to record any more.
+            1 | 2 => {
+                p.write(0);
+                *addr_of_mut!(SHARED_PAGES) -= 1;
+                false
+            }
+            n => {
+                p.write(n - 1);
+                false
+            }
         }
-        let i = probe(t.slots, t.cap, phys);
-        let e = t.slots.add(i).read();
-        if e.count == 0 || e.count == DELETED {
-            return true; // single owner: the caller frees it
-        }
-        if e.count > 2 {
-            t.slots.add(i).write(Entry { phys, count: e.count - 1 });
-            return false;
-        }
-        if e.count == 2 {
-            // One other owner remains: below the tracking threshold.
-            t.slots.add(i).write(Entry { phys, count: DELETED });
-            t.live -= 1;
-            return false;
-        }
-        // e.count == 1 cannot happen (invariant: entries hold >= 2), but if
-        // it ever did, treat the caller as the last owner.
-        t.slots.add(i).write(Entry { phys, count: DELETED });
-        t.live -= 1;
-        true
     }
 }
 
-/// Live entries, for `meminfo` diagnostics.
+/// Pages with several owners, for `meminfo` diagnostics.
 pub fn shared_pages() -> usize {
     // SAFETY: scalar read.
-    unsafe { (*addr_of_mut!(TABLE)).live }
+    unsafe { *addr_of_mut!(SHARED_PAGES) }
 }

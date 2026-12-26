@@ -92,12 +92,11 @@ const MAP_FIXED: u64 = 0x10;
 const MAP_ANONYMOUS: u64 = 0x20;
 const MAP_KNOWN: u64 = MAP_SHARED | MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS;
 
-/// Largest single mapping (16 MiB: the 256 MiB machine must survive a
-/// program asking for the world; -ENOMEM beyond it).
+/// Largest shared mapping, whose frames all exist from the start (16 MiB: the
+/// 256 MiB machine must survive a program asking for the world; -ENOMEM
+/// beyond it).
 const MAX_MAP: u64 = 16 << 20;
-/// Upper bound of the mmap region: stay clear of the stack at the top of
-/// user space (16 KiB + guard, but a megabyte reads better).
-const MMAP_LIMIT: u64 = vmm::USER_STACK_TOP - (1 << 20);
+use crate::user::elf::MMAP_LIMIT;
 
 fn page_up(x: u64) -> u64 {
     (x + PAGE - 1) & !(PAGE - 1)
@@ -106,7 +105,7 @@ fn page_up(x: u64) -> u64 {
 // ----------------------------------------------------------------- brk
 
 /// `brk(addr)` (syscall 21): set the program break when `addr` is a valid
-/// one (between the image end and USER_MMAP_BASE), answer the current
+/// one (between the image end and USER_SIGCODE), answer the current
 /// break otherwise (Linux: brk(0) is the portable query).  Growth maps
 /// zero pages, shrink unmaps whole pages; the value itself may be
 /// byte-granular -- the pages are rounded up, like everywhere.
@@ -115,7 +114,7 @@ pub fn sys_brk(addr: u64) -> i64 {
     // The break belongs to the process (phase 4.2): the threads of a group
     // move one shared value, kept in the leader's entry.
     let (base, old) = process::brk_bounds();
-    let limit = vmm::USER_MMAP_BASE;
+    let limit = vmm::USER_SIGCODE;
     let new = if addr >= base && addr <= limit { addr } else { old };
     if new == old {
         return old as i64;
@@ -179,9 +178,10 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
     // A DRM buffer (a dumb buffer can be 64 MiB) is not bound by the file /
     // anonymous cap: it is bounded by the object itself, checked below.
     let drm_file = if flags & MAP_ANONYMOUS == 0 { crate::user::fd::drm_file_of(fd as usize) } else { None };
-    // Size caps.  An *eager* mapping (a file, or MAP_SHARED anonymous) pays
-    // its frames at mmap time, so it keeps the small historical cap.  A
-    // private anonymous mapping is fully lazy (phase 6): the syscall only
+    // Size caps.  A shared mapping pays its frames at mmap time, so it keeps
+    // the small historical cap.  A file's pages come from the file cache,
+    // which checks that there is room (mem/filemap.rs).  A private anonymous
+    // mapping is fully lazy (phase 6): the syscall only
     // reserves virtual space -- a VMA, no PTEs, no frames -- and the RAM is
     // consumed at the first touch, where the demand path, reclaim and the
     // OOM killer still gate it.  mlibc's allocator maps each big arena
@@ -191,7 +191,7 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
     // ("__ensure(!sysdep<AnonAllocate>(length, &ptr)) failed") with
     // gigabytes of free RAM and nothing resident.
     const MAX_LAZY_MAP: u64 = 1 << 30; // 1 GiB of *virtual* per reservation
-    let eager = flags & MAP_ANONYMOUS == 0 || flags & MAP_SHARED != 0;
+    let eager = flags & MAP_SHARED != 0 && (flags & MAP_ANONYMOUS != 0 || prot & PROT_WRITE != 0);
     let cap = if eager { MAX_MAP } else { MAX_LAZY_MAP };
     if len > cap && drm_file.is_none() {
         return -ENOMEM;
@@ -309,8 +309,8 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
     // this is what lets a program reserve an arena and pay only for what
     // it uses.  `PROT_NONE` reservations (the loader idiom) are the same
     // thing with kind None: nothing faults in until `mprotect` upgrades it.
-    // Shared anonymous mappings and file mappings stay eager: their frames
-    // must exist / be filled before the mapping is handed out.
+    // Shared anonymous mappings and file mappings have their frames before
+    // the mapping is handed out.
     let pages = len / PAGE;
     if flags & MAP_ANONYMOUS != 0 && file.is_none() {
         let kind = if prot == 0 {
@@ -344,48 +344,16 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
         aspace.vm_insert(crate::mem::vma::Vma { start, end: start + len, w, x, locked: false, kind });
         return start as i64;
     }
-    // Eager path (a file mapping): the PMM margin covers the fill's page
-    // tables too.  Reclaim makes room if the margin is gone.
+    // A file mapping: its pages come from the file cache, writable ones
+    // copy-on-write, zeros beyond EOF (mem/filemap.rs).
     let pages = backed / PAGE;
-    if !crate::mem::reclaim::ensure_free(pages) {
-        return -ENOMEM;
-    }
-    // A file mapping is filled through the kernel alias (write with
-    // force), so the pages can carry the *asked* protection from the
-    // start -- no reprotect pass, no window of writable rodata.
-    if backed != 0 && !aspace.alloc_map(start, backed, w, x) {
-        // SAFETY: syscall context, our CR3 is live.
-        unsafe { aspace.unmap(start, backed) }; // partial map: undo
-        return -ENOMEM;
-    }
-
-    // ---- the file fill: chunked pread (never touching the fd offset),
-    // zeros beyond EOF.
-    if let Some(slot) = file {
+    if let (Some(slot), true) = (file, backed != 0) {
         let vfs = crate::fs::fsys::vfs();
-        let Some(mut chunk) = crate::user::fd::bulk_buf(backed as usize) else {
+        let Ok(f) = vfs.file_ref_fd(slot) else { return -ENODEV };
+        if !crate::mem::filemap::map_private(aspace, vfs, &f, off, start, backed, w, x) {
             // SAFETY: syscall context, our CR3 is live.
-            unsafe { aspace.unmap(start, backed) };
+            unsafe { aspace.unmap(start, backed) }; // partial map: undo
             return -ENOMEM;
-        };
-        let mut pos = 0u64;
-        while pos < backed {
-            let n = (backed - pos).min(chunk.len() as u64) as usize;
-            let got = match vfs.pread(slot, off + pos, &mut chunk[..n]) {
-                Ok(0) => break, // EOF: the rest of the mapping stays zero
-                Ok(k) => k,
-                Err(_) => {
-                    // SAFETY: syscall context, our CR3 is live.
-                    unsafe { aspace.unmap(start, backed) };
-                    return -ENOMEM; // the fill failed: no half-mapped file
-                }
-            };
-            if !aspace.write(start + pos, &chunk[..got], true) {
-                // SAFETY: syscall context, our CR3 is live.
-                unsafe { aspace.unmap(start, backed) };
-                return -EFAULT;
-            }
-            pos += got as u64;
         }
     }
     // The eager pages are resident from here: charge them (the fault path
@@ -488,7 +456,7 @@ fn mmap_shared_file(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u6
     };
     // Page tables are the only fresh memory this needs (the frames exist
     // already, or the file allocates them on first touch below).
-    let free = crate::mem::pmm::stats_snapshot().free_pages.load(core::sync::atomic::Ordering::Relaxed);
+    let free = crate::mem::pmm::free_pages_for(64 + n / 512);
     if free < 64 + n / 512 {
         return -ENOMEM;
     }
