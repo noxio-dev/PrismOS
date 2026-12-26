@@ -94,7 +94,7 @@ Phase 4 — toolchain (phase 3.2 already ships cross binutils 2.44 and gcc 14.2.
   - [x] run on the kernel: `ls` (coreutils 9.5), `make` 4.4.1, `diff` (diffutils 3.10) boot and work in QEMU
   - [x] `tests/boot_test.py` adapted to GNU `ls` (`--color=never -l`, `root root`)
   - [x] `find` fixed: `find /` printed `/` then `Invalid argument` because `sys_openat` refused every flag bit it did not know, and gnulib's `fts` opens each directory with `O_NOCTTY` (and `O_NOFOLLOW`, plus `O_SEARCH` = the port's `O_PATH` for the descriptor it `fchdir`s through).  The kernel now honours `O_NOFOLLOW` (ELOOP on a final symlink, ENOTDIR first with `O_DIRECTORY`, like Linux) and `O_PATH` (no access mode, no permission on the file itself, read / write answer EBADF) in `Vfs::open_desc`, and accepts-and-ignores `O_NOCTTY` / `O_LARGEFILE` / `O_NOATIME` (`user/open_flags_core.rs`); `O_SYNC`, `O_DIRECT`, `O_TMPFILE`, `O_DSYNC` stay `EINVAL`.  `make openflagstest` (14 checks, the real VFS on a tmpfs).  `prism_emu` translates these bits to the host's, which is why the emulator never showed the failure
-  - [x] bash's two missing sysdeps (first `bash` run printed `__ensure(Library function fails due to missing sysdep)` for them): `gethostname` (`Sysdeps<GetHostname>` over `uname`'s node name, ENAMETOOLONG when it does not fit, like glibc) and `tcsetwinsize` (`Sysdeps<Tcsetwinsize>` over a new `TIOCSWINSZ` 0x5414: the size is stored per terminal and `TIOCGWINSZ` reports it back, all zeros forgets it -- `user/winsize_core.rs`, `make winsizetest`).  Not yet: `SIGWINCH` to the foreground group on a change (no group-signal path in the kernel); `sysconf(_SC_CHILD_MAX)` still prints the mlibc fallback notice (25)
+  - [x] bash's two missing sysdeps (first `bash` run printed `__ensure(Library function fails due to missing sysdep)` for them): `gethostname` (`Sysdeps<GetHostname>` over `uname`'s node name, ENAMETOOLONG when it does not fit, like glibc) and `tcsetwinsize` (`Sysdeps<Tcsetwinsize>` over a new `TIOCSWINSZ` 0x5414: the size is stored per terminal and `TIOCGWINSZ` reports it back, all zeros forgets it -- `user/winsize_core.rs`, `make winsizetest`).  A change sends `SIGWINCH` to the foreground group (added later); `sysconf(_SC_CHILD_MAX)` still prints the mlibc fallback notice (25)
   - [x] bash exited right after its prompt: readline's `rl_getc` calls `pselect(fd + 1, &readfds, NULL, NULL, NULL, &empty_mask)` before every `read`, and `Sysdeps<Pselect>` answered `ENOSYS` for any non-null mask without entering the kernel; readline reads a failed pselect as end of file (a syscall trace showed no `read(0)` at all; `bash --noediting` worked, `TERM=dumb` and `INPUTRC=/dev/null` did not).  New syscall 145 `pselect` (`fd::sys_pselect`: `sys_select` under `signal::swap_mask`, the `epoll_pwait` pattern); the sysdep sends the shifted mask to it
 - [x] Phase 4.5 — a "dev" image: the sysroot embedded in the boot image, preparing phase 5
   - [x] `ports/toolchain/devroot.sh` (`make devroot`): copies `build/root` and adds the development half of the sysroot so that on the target the sysroot is simply `/` (what phase 5.2's native gcc is configured with): mlibc + Linux headers in `/usr/include`, libstdc++'s in `/usr/include/c++`, `libc.a` / `libm.a` and the crt sandwich in `/usr/lib`, `libgcc.a` / `libgcc_eh.a` / `crtbegin*` / `crtend*` + gcc's `include/` in `/usr/lib/gcc/x86_64-prismos/<ver>`, `libstdc++.a` when built; asks the real cross gcc where its files are (`-print-libgcc-file-name`), strips archive debug info, writes `/usr/share/prismos/dev-image`, and proves `<stdio.h>` resolves with `--sysroot=<dev tree>`
@@ -144,14 +144,25 @@ Beyond (nice to have)
 - [ ] networking, next: raw sockets, netlink, interrupts instead of polling, SACK, DHCPv6, IPv6 privacy addresses, IP fragments
 - [x] USB (xHCI) keyboard and mass storage, NVMe (polling drivers; root ports only, no hubs, see docs/USB-NVME.md)
 - [ ] other file systems: FAT32 R/W in the kernel
-- [ ] graphics: framebuffer userspace API, a minimal window system
+- [x] graphics: DRM/KMS for userspace (`docs/XORG.md`), with Xorg as the window system instead of one of our own
 - [x] desktop, first step: Xorg (`docs/XORG.md`) on DRM/KMS with evdev input, Mesa software GLX, `startx` / `xinit`, started at multi-user boot with twm, xterm and xclock; also xcalc, xeyes, feh, glxgears; keyboard layouts through `setxkbmap` and `xmodmap`, dead keys, copy and paste (`xterm`, `xclip`)
-- [ ] desktop, next: XFCE (the window manager, the panel, the menu and the settings work: `make xfwm4`, `make xfce`; the terminal, Thunar, the desktop icons, Geany, Mousepad, Ristretto and the task manager: `make xfce-apps`; the session manager is not ported), then a real GPU driver
+- [x] desktop, second step: XFCE 4.20 on GTK3: xfwm4, the panel, the menu, the settings and an icon theme (`make xfwm4`, `make xfce`)
+- [x] desktop, third step: the programs (`make xfce-apps`, `usr/ports/xfce-apps/README.md`): xfce4-terminal, Thunar with thumbnails, the desktop icons, Geany, Mousepad, Ristretto and the task manager
+- [ ] desktop, next:
+  - [ ] `xfce4-session` (log out, restore the session) and notifications
+  - [ ] GVfs: the trash that Thunar cannot open yet (deleted files do go to `~/.local/share/Trash`)
+  - [ ] a PDF reader, SVG pictures (librsvg is in Rust), a spell checker
+  - [ ] a real GPU driver (see the modules below)
 - [x] start-up time: kernel boot from 8.2 s to about 0.1 s (`bootprof` on the kernel command line prints where the time goes), Xorg from 4.4 s to about 0.3 s, both under QEMU/KVM
 - [x] desktop stalls: contended futexes block instead of spinning, interactive programs get the CPU first, `mmap` finds a free range without probing every page (`stall` on the kernel command line prints who holds or waits for the CPU, in `/proc/stalls`)
 - [x] libc gaps closed: `SIGWINCH` on resize, positional I/O, `flock`, named pipes, `sigsuspend`, POSIX timers, priorities, `chroot`, `mremap`, the interface list (list in `usr/ports/mlibc/README.md`)
 - [x] inotify (syscalls 167-169, `make inotifytest`): the VFS announces every change, GLib, Thunar and the panel see new files at once
-- [ ] known gaps: futex timed waits stop at 10 s; no message queues, extended attributes, `iconv` or `gettext` in the libc
+- [x] pseudoterminal packet mode (`TIOCPKT`), which VTE needs; a master reports no hangup before its slave was first opened
+- [ ] known gaps:
+  - [ ] futex timed waits stop at 10 s; a message on a Unix socket wakes every parked process
+  - [ ] no message queues, extended attributes, `splice`, `iconv` or `gettext` in the libc
+  - [ ] creating `name/` (trailing slash, no such directory) makes a file instead of failing: `cp x missing/`
+  - [ ] `make keytest` no longer compiles (`tests/keymap_host.rs`)
 - [ ] loadable kernel modules, so that drivers need not all be built into the kernel (AHCI, NVMe and ext4 stay built in: the disk must be readable before a module can be loaded):
   - [ ] driver hooks: a `NetDev` interface between `net/mod.rs` and the network cards (virtio-net is called directly today), a PCI "device id -> driver" table, dynamic registration of disks in `hw/disk.rs`
   - [ ] module loader: relocatable ELF objects (`.kmod`, Rust or C) in `/lib/modules/<version>/`, mapped within 2 GiB of the kernel, code never writable and data never executable; a small versioned C interface (log, memory, DMA, PCI, interrupts, registration), no Rust `trait` across the boundary; root only

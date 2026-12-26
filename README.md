@@ -11,12 +11,13 @@ PrismOS is a UNIX-like operating system built from the ground up:
 - **Kernel**: written in **Rust** (`no_std`), with its own memory manager, a
   preemptive priority scheduler, SMP, ring 3 processes (`fork`, `execve`,
   signals, pipes), a VFS with tmpfs and journaled ext4 (read/write, crash
-  recovery, commits grouped for up to one second).
+  recovery, commits grouped for up to one second) and inotify.
 - **Network**: IPv4 and IPv6, TCP, UDP, DHCP and DNS over virtio-net, with
   `curl` and HTTPS.
 - **Desktop**: Xorg with evdev input and Mesa (software GLX), started at boot
-  with XFCE on xfwm4 (or twm): panel, menu, settings, desktop icons, terminal, file
-  manager, code editor, task manager, picture viewer.
+  with XFCE on xfwm4 (or twm): panel, menu, settings and desktop icons, plus
+  xfce4-terminal, Thunar (files), Geany (code), Mousepad (text), Ristretto
+  (pictures) and a task manager.
 - **Userspace**: a POSIX-flavoured ABI (Linux-shaped syscalls) with a port of
   [mlibc](https://github.com/managarm/mlibc), a cross toolchain
   (`x86_64-prismos`: binutils + gcc) and dynamic linking (`ld.so`, `libc.so`).
@@ -48,6 +49,10 @@ itself.
 | 6.4 – 6.7 | Swap partition, page reclaim, OOM killer, in-kernel tests | done |
 | – | Network: TCP/IP (IPv4, IPv6), DHCP, DNS, sockets, curl with HTTPS | done |
 | – | Xorg desktop: DRM/KMS, evdev, twm, xterm, glxgears, keyboard layouts (`setxkbmap`) | done |
+| – | XFCE desktop: GTK3, xfwm4, panel, menu, settings (`make xfce`) | done |
+| – | Desktop programs: desktop icons, terminal, file manager, code and text editors, task manager, picture viewer (`make xfce-apps`) | done |
+| – | XFCE, the rest: session manager, notifications, a trash that can be opened | todo |
+| – | Loadable kernel modules and drivers (network cards, GPU) | todo |
 | – | Fast start: kernel boot in about 0.1 s, Xorg in about 0.3 s (QEMU/KVM) | done |
 
 The detailed checklist, with the notes behind every step, lives in
@@ -60,9 +65,18 @@ make              # build build/prismos.img
 make run          # boot it in QEMU (BIOS)
 make run-kvm      # boot it in QEMU/KVM (BIOS)
 make run-uefi     # boot it in QEMU with OVMF
-make run-kvm-uefi # boot it in QEMU/KVM with OVMF
+make run-uefi-kvm # boot it in QEMU/KVM with OVMF
 make test         # automated boot tests
 make nettest      # host-side tests of the network protocol core
+```
+
+The XFCE desktop is optional, and goes into the image once it is built:
+
+```sh
+make xfce-apps    # GTK3, XFCE and its programs (slow the first time)
+make              # put them in the image
+make dev          # the same image with the native gcc and headers
+make run-dev-kvm  # boot that one in QEMU/KVM
 ```
 
 On Wayland the run targets use QEMU's SDL display: its GTK backend cannot
@@ -70,7 +84,7 @@ confine a grabbed pointer, so the host cursor can leave the window even after
 Ctrl+Alt+G.  Override the backend with `QEMU_DISPLAY=gtk`, `sdl` or `none`.
 
 Host-side tests that need no QEMU: `make fstest` (VFS + ext4 checked with
-`e2fsck`, power cuts included), `make bintest` (binutils port) and `make busyboxtest` (BusyBox port).
+`e2fsck`, power cuts included), `make inotifytest`, `make bintest` (binutils port) and `make busyboxtest` (BusyBox port).
 
 ## License
 
