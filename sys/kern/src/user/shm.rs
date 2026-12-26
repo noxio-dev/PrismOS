@@ -161,17 +161,10 @@ fn map_segment(id: i32, slot: usize, size: u64, place: Place, w: bool, remap: bo
             a
         }
         Place::Any => {
-            let mut v = vmm::USER_MMAP_BASE;
-            loop {
-                if v + len > MMAP_LIMIT {
-                    return -ENOMEM;
-                }
-                if aspace.range_free(v, len) {
-                    break;
-                }
-                v += PAGE;
+            match aspace.find_gap(vmm::USER_MMAP_BASE, len, MMAP_LIMIT) {
+                Some(v) => v,
+                None => return -ENOMEM,
             }
-            v
         }
     };
     let sig_lo = vmm::USER_SIGCODE & !(PAGE - 1);

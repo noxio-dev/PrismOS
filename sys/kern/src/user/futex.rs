@@ -18,11 +18,10 @@
 //
 //   * FUTEX_WAIT parks the caller when the word still equals the value it
 //     quoted (-EAGAIN otherwise, the classic lost-wakeup check).  Parking
-//     follows the house rule every bounded blocker here follows (the pipes,
-//     the console): ~20 ms naps re-checked on every wake, at most
-//     MAX_WAIT_MS in total, then -ETIMEDOUT -- nothing may wait forever,
-//     because the shell is blocked while its children run.  mlibc treats a
-//     spurious -ETIMEDOUT like a spurious wakeup: re-check the word, retry.
+//     lasts until a wake, a signal (-EINTR) or the deadline, at most
+//     MAX_WAIT_MS, then -ETIMEDOUT -- nothing may wait forever, because the
+//     shell is blocked while its children run.  mlibc treats a spurious
+//     -ETIMEDOUT like a spurious wakeup: re-check the word, retry.
 //     A `struct timespec` timeout (NULL = forever) bounds the park -- relative
 //     for FUTEX_WAIT, absolute for FUTEX_WAIT_BITSET (against the uptime
 //     clock, the only one we have; a CLOCK_REALTIME absolute value is
@@ -54,6 +53,7 @@ use core::ptr::addr_of_mut;
 use crate::user::process;
 use crate::user::usermode::{EFAULT, EINVAL};
 
+const EINTR: i64 = 4;
 const EAGAIN: i64 = 11;
 const ENOSYS: i64 = 38;
 const ETIMEDOUT: i64 = 110;
@@ -73,12 +73,10 @@ const MATCH_ANY: u32 = u32::MAX;
 /// Longest a futex park runs before -ETIMEDOUT (the bounded-blocking house
 /// rule; see the header).
 const MAX_WAIT_MS: u64 = 10_000;
-/// Nap granularity between re-checks (~2 ticks, like the pipes).
-const PARK_MS: u64 = 10;
 
 /// One parked `FUTEX_WAIT`: who (pid), where (address space + word address)
 /// and with which bitset.  `woken` is what FUTEX_WAKE flips: the waiter
-/// re-checks it after every nap and unwinds when it sees it.
+/// re-checks it whenever it runs again and unwinds when it sees it.
 struct Waiter {
     space: u64,
     uaddr: u64,
@@ -236,7 +234,9 @@ fn futex_wait(space: u64, me: u64, uaddr: u64, op: u64, val: u64, timeout_p: u64
     if !read_word(uaddr, &mut word) {
         return -EFAULT;
     }
-    if word as u64 != val {
+    // 32 bits on both sides: the caller's `int` comes sign-extended, and a
+    // contended mlibc mutex has bit 31 set.
+    if word != val as u32 {
         return -EAGAIN;
     }
     // Deadline in uptime milliseconds: FUTEX_WAIT's timespec is relative,
@@ -272,9 +272,12 @@ fn futex_wait(space: u64, me: u64, uaddr: u64, op: u64, val: u64, timeout_p: u64
             remove_waiter(me);
             return -ETIMEDOUT;
         }
-        // The bounded nap: parks us, another process (or the tick) brings
-        // us back, we re-check the flag.
-        process::sleep_current(PARK_MS);
+        if crate::user::signal::sleep_should_end() {
+            remove_waiter(me);
+            return -EINTR;
+        }
+        // Parked until a wake, a signal or the deadline; then re-check.
+        process::sleep_current(deadline.saturating_sub(crate::hw::tick::uptime_ms()).max(1));
     }
 }
 
@@ -333,7 +336,7 @@ fn futex_requeue(
         if !read_word(uaddr, &mut word) {
             return -EFAULT;
         }
-        if word as u64 != val3 {
+        if word != val3 as u32 {
             return -EAGAIN;
         }
     }

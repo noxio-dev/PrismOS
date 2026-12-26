@@ -287,19 +287,10 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
         aspace.vm_remove_range(addr, addr + len);
         addr
     } else {
-        let mut v = vmm::USER_MMAP_BASE;
-        loop {
-            if v + len > MMAP_LIMIT {
-                return -ENOMEM; // no gap big enough
-            }
-            // Both records matter here: resident pages (the PTEs) *and*
-            // lazy reservations (the VMAs, which have no PTEs to probe).
-            if aspace.range_free(v, len) && !aspace.vm_overlaps(v, len) {
-                break;
-            }
-            v += PAGE; // a first-fit probe: fine for pages of small maps
+        match aspace.find_gap(vmm::USER_MMAP_BASE, len, MMAP_LIMIT) {
+            Some(v) => v,
+            None => return -ENOMEM, // no gap big enough
         }
-        v
     };
     if start & (PAGE - 1) != 0 || start < vmm::USER_BASE || start + len > MMAP_LIMIT {
         return -ENOMEM;
@@ -426,18 +417,7 @@ fn place_mapping(aspace: &mut AddressSpace, addr: u64, len: u64, flags: u64) -> 
         aspace.vm_remove_range(addr, addr + len);
         addr
     } else {
-        let mut v = vmm::USER_MMAP_BASE;
-        loop {
-            if v + len > MMAP_LIMIT {
-                return Err(-ENOMEM);
-            }
-            // Resident pages and lazy reservations both block the gap.
-            if aspace.range_free(v, len) && !aspace.vm_overlaps(v, len) {
-                break;
-            }
-            v += PAGE;
-        }
-        v
+        aspace.find_gap(vmm::USER_MMAP_BASE, len, MMAP_LIMIT).ok_or(-ENOMEM)?
     };
     if start & (PAGE - 1) != 0 || start < vmm::USER_BASE || start + len > MMAP_LIMIT {
         return Err(-ENOMEM);
@@ -568,17 +548,10 @@ fn mmap_drm(file: &alloc::rc::Rc<crate::drm::DrmFile>, addr: u64, len: u64, w: b
         unsafe { aspace.unmap(addr, len) };
         addr
     } else {
-        let mut v = vmm::USER_MMAP_BASE;
-        loop {
-            if v + len > MMAP_LIMIT {
-                return -ENOMEM;
-            }
-            if aspace.range_free(v, len) {
-                break;
-            }
-            v += PAGE;
+        match aspace.find_gap(vmm::USER_MMAP_BASE, len, MMAP_LIMIT) {
+            Some(v) => v,
+            None => return -ENOMEM,
         }
-        v
     };
     if start & (PAGE - 1) != 0 || start < vmm::USER_BASE || start + len > MMAP_LIMIT {
         return -ENOMEM;

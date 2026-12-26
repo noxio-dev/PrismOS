@@ -550,6 +550,7 @@ pub extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     bootprof::mark("users, procfs");
     let cmdline = bi.cmdline();
     crate::lib::uts::apply_cmdline(cmdline);
+    crate::lib::stall::init(cmdline);
     vprintln!("Setting hostname: {}.", hostname());
     let mut init = "/sbin/init";
     let mut rescue = false;

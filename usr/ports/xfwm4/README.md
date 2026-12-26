@@ -38,6 +38,7 @@ Alt+F4 closes a window, Alt+F10 maximizes it, Alt+Tab changes window.
 - `defaults.py` ships in `/etc/xdg` the settings xfwm4 would write one by one
   on its first start, which took 4 seconds.
 - `xfwm4-4.20.0.patch`: xfwm4 died of a client whose icon does not exist (xcalc).
+  It also never painted the whole screen when it started, which left the background black.
 
 ## Limits
 

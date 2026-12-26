@@ -338,6 +338,25 @@ fn sys_execve(frame: &mut TrapFrame, path_p: u64, argv_p: u64, envp_p: u64) -> i
 /// The dispatcher: called from `syscall_entry` (usermode.rs) with the trap
 /// frame on the current process's kernel stack.  `exit` never returns.
 pub extern "C" fn dispatch(frame: &mut TrapFrame) {
+    if crate::lib::stall::on() {
+        let nr = frame.syscall_nr();
+        if let Some(p) = process::current() {
+            p.in_kernel = nr;
+        }
+        crate::lib::stall::call(nr);
+        crate::lib::stall::begin();
+        dispatch_call(frame);
+        crate::lib::stall::end(nr);
+        if let Some(p) = process::current() {
+            p.in_kernel = crate::lib::stall::USER;
+        }
+    } else {
+        dispatch_call(frame);
+    }
+    process::resched_on_exit();
+}
+
+fn dispatch_call(frame: &mut TrapFrame) {
     // One hardware entry, two syscall worlds (user/abi.rs): the ABI of the
     // running process picks the dispatcher.  A Linux program's numbers go
     // straight to the Linux implementations (linux/syscall.rs) -- no

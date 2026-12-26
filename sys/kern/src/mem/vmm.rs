@@ -1692,6 +1692,62 @@ impl AddressSpace {
         true
     }
 
+    /// The lowest address from `base` on where `len` bytes fit below `limit`:
+    /// neither resident pages (the PTEs) nor reservations (the VMAs, which
+    /// have no PTEs) in the way.  Each try jumps past the *last* obstacle of
+    /// the window, so its cost follows the number of obstacles, not `len`.
+    pub fn find_gap(&self, base: u64, len: u64, limit: u64) -> Option<u64> {
+        let mut v = base;
+        loop {
+            let end = v.checked_add(len).filter(|e| *e <= limit)?;
+            v = match self.vm.borrow().last_overlap(v, end) {
+                Some(e) => e,
+                None => match self.last_mapped(v, end) {
+                    Some(page) => page + PAGE,
+                    None => return Some(v),
+                },
+            };
+        }
+    }
+
+    /// The last page of `[start, end)` that has a present entry.
+    fn last_mapped(&self, start: u64, end: u64) -> Option<u64> {
+        const PT_SPAN: u64 = PAGE * 512;
+        let mut v = end;
+        while v > start {
+            let page = v - PAGE;
+            if self.pt_absent(page) {
+                v = page & !(PT_SPAN - 1); // no page table: 2 MiB of nothing
+                continue;
+            }
+            if self.pte_slot(page).is_some() || self.translate(page).is_some() {
+                return Some(page);
+            }
+            v = page;
+        }
+        None
+    }
+
+    /// No page table covers `virt`.
+    fn pt_absent(&self, virt: u64) -> bool {
+        let i4 = ((virt >> 39) & 0x1FF) as usize;
+        if slot_is_kernel(i4) {
+            return false;
+        }
+        // SAFETY: read-only walk through the direct map.
+        unsafe {
+            let e = tr_live(self.pml4, i4);
+            if e & P == 0 {
+                return true;
+            }
+            let e = tr_live(e & PHYS_MASK, ((virt >> 30) & 0x1FF) as usize);
+            if e & P == 0 || e & PS != 0 {
+                return e & P == 0;
+            }
+            tr_live(e & PHYS_MASK, ((virt >> 21) & 0x1FF) as usize) & P == 0
+        }
+    }
+
     /// `mprotect`'s engine (phase 3.2): change the protection bits of the
     /// pages covering `[virt, virt + len)`.  With `skip_absent` false (the
     /// original contract) every page of the range must be present (false =
