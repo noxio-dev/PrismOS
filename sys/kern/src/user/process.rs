@@ -2704,7 +2704,14 @@ pub fn run_until_idle() {
                 None => {
                     if table.iter().any(|p| p.state == State::Sleeping) {
                         // Only sleepers left: let the tick wake one up.
-                        crate::net::background_pump();
+                        if crate::net::background_pump() {
+                            // Somebody may be ready now.  Let the clock in, or
+                            // a flood of packets would stop it.
+                            crate::arch::irq::enable();
+                            core::hint::spin_loop();
+                            crate::arch::irq::disable();
+                            continue;
+                        }
                         crate::fs::fsys::background_commit();
                         crate::arch::irq::idle_wait();
                     } else if table.iter().any(|p| p.state == State::Waiting) {

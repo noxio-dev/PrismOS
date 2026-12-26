@@ -10,8 +10,8 @@
 // feature is negotiated, so no checksum offload, no TSO, no mergeable buffers:
 // every frame is preceded by the plain 10-byte `virtio_net_hdr`, all zero.
 //
-// No interrupt is used.  The network layer drains the receive queue from its
-// wait loops, and a transmit waits for the device to consume the buffer
+// A frame received raises an interrupt when the card has MSI-X; otherwise the
+// network layer looks at the receive queue from time to time.  A transmit waits for the device to consume the buffer
 // (microseconds on QEMU) before returning.
 //
 // It only knows the module interface (`kmod`): built as a module by lib.rs,
@@ -37,7 +37,11 @@ const R_QUEUE_SEL: u16 = 0x0E;
 const R_QUEUE_NOTIFY: u16 = 0x10;
 const R_STATUS: u16 = 0x12;
 const R_ISR: u16 = 0x13;
-const R_CONFIG: u16 = 0x14; // MAC at +0 (no MSI-X)
+const R_CONFIG: u16 = 0x14; // MAC at +0, while MSI-X is off
+// With MSI-X on, these two come there instead: a message number each.
+const R_CONFIG_VECTOR: u16 = 0x14;
+const R_QUEUE_VECTOR: u16 = 0x16;
+const NO_VECTOR: u16 = 0xFFFF;
 
 const ST_ACK: u8 = 1;
 const ST_DRIVER: u8 = 2;
@@ -172,6 +176,7 @@ impl Vq {
 struct Nic {
     net: NetDev,
     io: u16,
+    irq: bool,
     rx: Vq,
     tx: Vq,
     rx_mem: *mut u8,
@@ -208,7 +213,7 @@ extern "C" fn probe(dev: *const PciDev, data: *mut *mut c_void) -> c_int {
         }
         let io = bar.addr as u16;
         km_pci_enable(dev, PCI_IO | PCI_MASTER);
-        let nic = match start(io) {
+        let nic = match start(dev, io) {
             Ok(n) => n,
             Err(e) => {
                 outb(io + R_STATUS, ST_FAILED);
@@ -217,12 +222,13 @@ extern "C" fn probe(dev: *const PciDev, data: *mut *mut c_void) -> c_int {
         };
         let m = &(*nic).net.mac;
         log(format_args!(
-            "virtio_net: {:02x}:{:02x}.{} mac {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, rx/tx queues {}/{}",
-            d.bus, d.slot, d.func, m[0], m[1], m[2], m[3], m[4], m[5], (*nic).rx.size, (*nic).tx.size
+            "virtio_net: {:02x}:{:02x}.{} mac {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, rx/tx queues {}/{}, {}",
+            d.bus, d.slot, d.func, m[0], m[1], m[2], m[3], m[4], m[5], (*nic).rx.size, (*nic).tx.size,
+            if (*nic).irq { "MSI-X" } else { "polled" }
         ));
         let rc = km_net_register(&(*nic).net);
         if rc != 0 {
-            stop(nic);
+            stop(dev, nic);
             return rc;
         }
         *data = nic as *mut c_void;
@@ -230,7 +236,7 @@ extern "C" fn probe(dev: *const PciDev, data: *mut *mut c_void) -> c_int {
     }
 }
 
-unsafe fn start(io: u16) -> Result<*mut Nic, c_int> {
+unsafe fn start(dev: *const PciDev, io: u16) -> Result<*mut Nic, c_int> {
     outb(io + R_STATUS, 0); // reset
     outb(io + R_STATUS, ST_ACK);
     outb(io + R_STATUS, ST_ACK | ST_DRIVER);
@@ -275,6 +281,20 @@ unsafe fn start(io: u16) -> Result<*mut Nic, c_int> {
         rx.push_avail(i);
     }
 
+    // Message 0 for the receive queue, none for the rest.
+    let mut irq = km_irq_request(dev, MSIX, 0, interrupt, nic as *mut c_void) == 0;
+    if irq {
+        outw(io + R_CONFIG_VECTOR, NO_VECTOR);
+        outw(io + R_QUEUE_SEL, 1);
+        outw(io + R_QUEUE_VECTOR, NO_VECTOR);
+        outw(io + R_QUEUE_SEL, 0);
+        outw(io + R_QUEUE_VECTOR, 0);
+        if inw(io + R_QUEUE_VECTOR) != 0 {
+            km_irq_free(dev, 0); // the device has no room for it
+            irq = false;
+        }
+    }
+
     // Hand the queues to the device (queue select, then page frame number).
     outw(io + R_QUEUE_SEL, 0);
     outl(io + R_QUEUE_PFN, (rx.bus >> 12) as u32);
@@ -284,16 +304,19 @@ unsafe fn start(io: u16) -> Result<*mut Nic, c_int> {
     outw(io + R_QUEUE_NOTIFY, 0); // the receive queue has buffers
 
     let net = NetDev { name: c"virtio-net".as_ptr(), data: nic as *mut c_void, mac, send, recv };
-    nic.write(Nic { net, io, rx, tx, rx_mem, rx_bus, tx_mem, tx_bus });
+    nic.write(Nic { net, io, irq, rx, tx, rx_mem, rx_bus, tx_mem, tx_bus });
     Ok(nic)
 }
 
 /// Reset the card, which makes it forget its queues, then free them.
-unsafe fn stop(nic: *mut Nic) {
+unsafe fn stop(dev: *const PciDev, nic: *mut Nic) {
     let n = &*nic;
     outb(n.io + R_STATUS, 0);
     while inb(n.io + R_STATUS) != 0 {
         core::hint::spin_loop();
+    }
+    if n.irq {
+        km_irq_free(dev, 0);
     }
     n.rx.free();
     n.tx.free();
@@ -302,13 +325,20 @@ unsafe fn stop(nic: *mut Nic) {
     km_free(nic as *mut c_void);
 }
 
-extern "C" fn remove(_dev: *const PciDev, data: *mut c_void) {
+/// Frames arrived.  Only the address of the card is used: it may still be
+/// starting.
+extern "C" fn interrupt(data: *mut c_void) {
+    // SAFETY: the pointer `start` gave, valid until the interrupt is freed.
+    unsafe { km_net_rx(&raw const (*(data as *mut Nic)).net) }
+}
+
+extern "C" fn remove(dev: *const PciDev, data: *mut c_void) {
     let nic = data as *mut Nic;
     // SAFETY: the pointer `probe` gave; nobody calls the card once it is
     // unregistered.
     unsafe {
         km_net_unregister(&(*nic).net);
-        stop(nic);
+        stop(dev, nic);
     }
 }
 
@@ -341,8 +371,9 @@ extern "C" fn recv(data: *mut c_void, buf: *mut u8, cap: usize) -> c_long {
     // holds, and one is reposted only after it was copied.
     unsafe {
         let n = &mut *(data as *mut Nic);
-        // Reading the ISR acknowledges the (masked) interrupt; harmless.
-        let _ = inb(n.io + R_ISR);
+        if !n.irq {
+            let _ = inb(n.io + R_ISR); // acknowledges the interrupt pin, masked
+        }
         let Some((id, len)) = n.rx.pop_used() else { return 0 };
         if id as usize >= RX_BUFS {
             return -EIO as c_long;

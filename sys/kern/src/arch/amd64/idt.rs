@@ -3,8 +3,8 @@
 //
 // Interrupt descriptor table: 256 interrupt gates pointing at the naked stubs
 // of intr.rs.  CPU exceptions use gates 0..=20 (#DF on IST1, NMI on IST2,
-// #MC on IST3), the remapped 8259 lines 0x20..=0x2F, the LAPIC timer 0x30 and
-// the spurious vector 0xFF.
+// #MC on IST3), the remapped 8259 lines 0x20..=0x2F, the LAPIC timer 0x30,
+// the messages of PCI devices 0x40..=0x5F (hw/msi.rs) and the spurious vector 0xFF.
 
 use super::gdt::{PseudoDesc, KERNEL_CS};
 use super::intr as isr;
@@ -85,6 +85,9 @@ pub fn init() {
     set_gate(0x31, isr::stub_ahci, 0);
     set_gate(0x32, isr::stub_ap_timer, 0);
     set_gate(0x33, isr::stub_ap_ipi, 0);
+    for (i, stub) in isr::MSI_STUBS.iter().enumerate() {
+        set_gate(crate::hw::msi::FIRST + i as u8, *stub, 0);
+    }
     set_gate(0xFF, isr::stub_spurious, 0);
 
     // SAFETY: building and loading our own table with interrupts disabled.

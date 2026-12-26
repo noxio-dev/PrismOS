@@ -10,6 +10,7 @@
 
 use crate::hw::driver::{self, DevInfo, PciDriver};
 use crate::hw::hal::{self, PAGE};
+use crate::hw::msi;
 use crate::hw::netdev::{self, NetDev};
 use crate::hw::pci;
 use core::ffi::{c_int, c_void};
@@ -137,6 +138,40 @@ pub extern "C" fn km_net_unregister(nd: *const NetDev) {
     netdev::unregister(nd as usize)
 }
 
+/// Have message `index` of the device call `handler(data)`: `kind` 1 for MSI
+/// (index 0 only), 2 for MSI-X.  0; -ENODEV when the device has none, -EBUSY
+/// when it is taken, or the device uses the other kind.
+#[no_mangle]
+pub unsafe extern "C" fn km_irq_request(
+    dev: *const DevInfo,
+    kind: u32,
+    index: u32,
+    handler: msi::Handler,
+    data: *mut c_void,
+) -> c_int {
+    let kind = match kind {
+        1 => msi::Kind::Msi,
+        2 => msi::Kind::Msix,
+        _ => return -22,
+    };
+    let (Some(d), Ok(index)) = (driver::find(&*dev), u16::try_from(index)) else { return -22 };
+    msi::request(d, kind, index, handler, data).err().unwrap_or(0)
+}
+
+/// Once it returns the handler does not run any more.
+#[no_mangle]
+pub unsafe extern "C" fn km_irq_free(dev: *const DevInfo, index: u32) {
+    if let (Some(d), Ok(index)) = (driver::find(&*dev), u16::try_from(index)) {
+        msi::free(d, index);
+    }
+}
+
+/// Frames are waiting: `recv` is called soon.  For interrupt handlers.
+#[no_mangle]
+pub extern "C" fn km_net_rx(_nd: *const NetDev) {
+    crate::net::kick();
+}
+
 /// Microseconds since boot.
 #[no_mangle]
 pub extern "C" fn km_now_us() -> u64 {
@@ -185,6 +220,7 @@ pub fn symbol(name: &str) -> Option<u64> {
     table!(
         km_log, km_alloc, km_free, km_dma_alloc, km_dma_free, km_mmio_map, km_pci_read32, km_pci_write32,
         km_pci_enable, km_pci_bar, km_pci_register, km_pci_unregister, km_net_register, km_net_unregister,
+        km_irq_request, km_irq_free, km_net_rx,
         km_now_us, km_udelay, km_msleep, km_panic, memcpy, memmove, memset, crate::memcmp, crate::bcmp,
     )
 }

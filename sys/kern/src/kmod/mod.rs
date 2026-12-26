@@ -49,12 +49,15 @@ mod loader {
     pub fn describe(_: u64) -> Option<alloc::string::String> {
         None
     }
+    pub fn name_at(_: u64) -> Option<alloc::string::String> {
+        None
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
 mod loader {
     use super::{api, elf_core, say, String};
-    use crate::hw::{driver, netdev};
+    use crate::hw::{driver, msi, netdev};
     use crate::lib::spin::SpinLock;
     use crate::mem::vmm::{self, pte_flags, KERNBASE};
     use crate::mem::pmm;
@@ -250,6 +253,9 @@ mod loader {
             say(&format!("kmod: {}: left a PCI driver registered", name));
             driver::unregister(d);
         }
+        if msi::free_code(code.clone()) != 0 {
+            say(&format!("kmod: {}: left an interrupt registered", name));
+        }
         if let Some(n) = netdev::owned_by(code) {
             say(&format!("kmod: {}: left a network card registered", name));
             netdev::unregister(n);
@@ -301,6 +307,12 @@ mod loader {
             .collect()
     }
 
+    /// Name of the module an address is in.
+    pub fn name_at(addr: u64) -> Option<String> {
+        let g = MODULES.lock();
+        g.iter().find(|m| (m.base..m.base + m.size as u64).contains(&addr)).map(|m| m.name.clone())
+    }
+
     /// `[name+0xoff]` for an address inside a module, for backtraces.
     pub fn describe(addr: u64) -> Option<String> {
         let g = MODULES.try_lock()?;
@@ -309,4 +321,4 @@ mod loader {
     }
 }
 
-pub use loader::{describe, proc_modules, sys_delete_module, sys_init_module};
+pub use loader::{describe, name_at, proc_modules, sys_delete_module, sys_init_module};

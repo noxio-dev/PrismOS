@@ -553,12 +553,15 @@ impl Ext4 {
     }
 
     /// Write a sorted list of blocks to the device, merging consecutive
-    /// ones into a single write.
+    /// ones into a single write, of a size the kernel heap always has.
     fn write_runs(&mut self, blks: &[u64]) -> FsResult<()> {
+        const RUN_MAX: usize = 512 * 1024;
+        let most = (RUN_MAX / self.bs).max(1);
+        let mut buf = Vec::new();
         let mut i = 0usize;
         while i < blks.len() {
             let mut j = i + 1;
-            while j < blks.len() && blks[j] == blks[j - 1] + 1 {
+            while j < blks.len() && j - i < most && blks[j] == blks[j - 1] + 1 {
                 j += 1;
             }
             let n = j - i;
@@ -568,7 +571,8 @@ impl Ext4 {
                     self.dev.write(blks[i] * self.spb, &d)?;
                 }
             } else {
-                let mut buf = Vec::with_capacity(n * self.bs);
+                buf.clear();
+                buf.reserve_exact(n * self.bs);
                 for b in &blks[i..j] {
                     if let Some((data, _)) = self.cache.map.get(b) {
                         buf.extend_from_slice(data);

@@ -15,6 +15,7 @@ pub mod ehci;
 pub mod hal;
 pub mod kbd;
 pub mod keymap;
+pub mod msi;
 pub mod netdev;
 pub mod nvme;
 pub mod ohci;

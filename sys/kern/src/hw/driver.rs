@@ -3,7 +3,8 @@
 //
 // Which driver has which PCI function.  A driver gives a table of the devices
 // it knows and two functions; `register` calls `probe` for each match that
-// nobody has yet, `unregister` calls `remove` for each device it took.
+// nobody has yet, `unregister` calls `remove` for each device it took.  The
+// device's interrupts go with it.
 //
 // The storage and USB drivers built into the kernel find their controllers by
 // class, before any module is loaded: `built_in` keeps those out of reach.
@@ -112,6 +113,8 @@ pub unsafe fn register(drv: *const PciDriver) -> i32 {
         if probe(&i, &mut data) == 0 {
             BOUND.lock().push(Bound { info: i, data: data as usize, driver: drv as usize, remove });
             taken += 1;
+        } else {
+            crate::hw::msi::free_device(i.bus, i.slot, i.func);
         }
     }
     taken
@@ -125,6 +128,7 @@ pub fn unregister(driver: usize) {
             g.remove(i)
         };
         (b.remove)(&b.info, b.data as *mut c_void);
+        crate::hw::msi::free_device(b.info.bus, b.info.slot, b.info.func);
     }
 }
 
