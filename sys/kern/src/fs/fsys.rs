@@ -570,7 +570,9 @@ pub fn background_commit() {
         crate::arch::irq::arm_timer_at(crate::arch::clock::now_ns() + (COMMIT_MS - age) * 1_000_000);
         return;
     }
+    crate::lib::stall::begin();
     commit_now();
+    crate::lib::stall::end(crate::lib::stall::COMMIT);
 }
 
 /// Commit the pending file writes, if any.

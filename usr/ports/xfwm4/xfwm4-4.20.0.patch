@@ -16,3 +16,20 @@ made an image of the size left on its stack, and died of it.
      surface = get_surface_from_pixmap (screen_info, src_pixmap, w, h, depth);
  
      if (surface && src_mask != None)
+
+The compositor never painted the whole screen when it started: the exposure it
+asks for is not among the events of its output window.  Until some window
+changed everywhere, the background stayed black.
+
+--- a/src/compositor.c
++++ b/src/compositor.c
+@@ -4977,6 +4977,9 @@
+                              screen_info->xroot,
+                              XFixesDisplayCursorNotifyMask);
+ 
++    /* Nothing is painted yet, and what was on screen goes with the overlay */
++    damage_screen (screen_info);
++
+     return TRUE;
+ #else
+     return FALSE;

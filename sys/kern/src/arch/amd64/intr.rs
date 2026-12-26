@@ -305,10 +305,12 @@ fn handle_exception(frame: &mut IsrFrame) {
         // kernel never panics because of user code).
         if v == 14 {
             let cr2 = super::regs::read_cr2();
-            if frame.errcode & 0x2 != 0 && crate::user::process::handle_cow_current(cr2) {
-                return;
-            }
-            if crate::mem::demand::handle_user_fault(cr2, frame.errcode) {
+            crate::lib::stall::begin();
+            let served = frame.errcode & 0x2 != 0 && crate::user::process::handle_cow_current(cr2)
+                || crate::mem::demand::handle_user_fault(cr2, frame.errcode);
+            crate::lib::stall::end(crate::lib::stall::FAULT);
+            if served {
+                crate::user::process::resched_on_exit();
                 return;
             }
         }

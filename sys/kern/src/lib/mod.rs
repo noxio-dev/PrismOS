@@ -14,4 +14,5 @@ pub mod ktest;
 pub mod line;
 pub mod snake;
 pub mod spin;
+pub mod stall;
 pub mod uts;

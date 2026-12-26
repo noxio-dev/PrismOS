@@ -94,6 +94,11 @@ impl VmaList {
         self.vmas.iter().any(|v| v.overlaps(start, end))
     }
 
+    /// End of the last reservation that overlaps `[start, end)`.
+    pub fn last_overlap(&self, start: u64, end: u64) -> Option<u64> {
+        self.vmas.iter().rev().find(|v| v.overlaps(start, end)).map(|v| v.end)
+    }
+
     /// Is every page of `[start, end)` covered by a reservation?
     /// (`mprotect` / `mlock` range check for not-yet-resident regions.)
     pub fn covered(&self, start: u64, end: u64) -> bool {

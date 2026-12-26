@@ -148,6 +148,7 @@ Beyond (nice to have)
 - [x] desktop, first step: Xorg (`docs/XORG.md`) on DRM/KMS with evdev input, Mesa software GLX, `startx` / `xinit`, started at multi-user boot with twm, xterm and xclock; also xcalc, xeyes, feh, glxgears; keyboard layouts through `setxkbmap` and `xmodmap`, dead keys, copy and paste (`xterm`, `xclip`)
 - [ ] desktop, next: XFCE (the window manager, the panel, the menu and the settings work: `make xfwm4`, `make xfce`; the desktop, the session manager and Thunar are not ported), then a real GPU driver
 - [x] start-up time: kernel boot from 8.2 s to about 0.1 s (`bootprof` on the kernel command line prints where the time goes), Xorg from 4.4 s to about 0.3 s, both under QEMU/KVM
+- [x] desktop stalls: contended futexes block instead of spinning, interactive programs get the CPU first, `mmap` finds a free range without probing every page (`stall` on the kernel command line prints who holds or waits for the CPU, in `/proc/stalls`)
 - [x] libc gaps closed: `SIGWINCH` on resize, positional I/O, `flock`, named pipes, `sigsuspend`, POSIX timers, priorities, `chroot`, `mremap`, the interface list (list in `usr/ports/mlibc/README.md`)
 - [ ] known gaps: futex timed waits stop at 10 s; no inotify, message queues, extended attributes, `iconv` or `gettext` in the libc
 - [ ] loadable kernel modules, so that drivers need not all be built into the kernel (AHCI, NVMe and ext4 stay built in: the disk must be readable before a module can be loaded):

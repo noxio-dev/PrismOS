@@ -57,6 +57,8 @@ const LOADAVG: u64 = 13;
 const IF_INET6: u64 = 14;
 const IPV6_ROUTE: u64 = 15;
 const NEIGH: u64 = 16;
+/// The stall profiler (lib/stall.rs).
+const STALLS: u64 = 17;
 
 /// First inode of a pid's block: `pid_base(pid) + n`, n = 0 the directory,
 /// 1 cmdline, 2 stat, 3 status, 4 exe, 5 cwd, 6 the fd directory,
@@ -291,6 +293,7 @@ fn content(ino: u64) -> Option<String> {
         MEMINFO => meminfo_str(),
         STAT => stat_str(),
         LOADAVG => loadavg_str(),
+        STALLS => crate::lib::stall::report(),
         CPUINFO => {
             let b = boot()?;
             format!(
@@ -498,7 +501,7 @@ impl FileSystem for ProcFs {
         match ino {
             ROOT => Ok(stat_of(ROOT, FileType::Dir)),
             VERSION | UPTIME | MEMINFO | CPUINFO | CMDLINE | MOUNTS | PCI | ROUTE | RESOLV
-            | STAT | LOADAVG | IF_INET6 | IPV6_ROUTE | NEIGH => Ok(stat_of(ino, FileType::Regular)),
+            | STAT | LOADAVG | STALLS | IF_INET6 | IPV6_ROUTE | NEIGH => Ok(stat_of(ino, FileType::Regular)),
             SELF => Ok(stat_of(SELF, FileType::Symlink)),
             _ => {
                 let pid = Self::pid_of(ino).ok_or(FsError::NotFound)?;
@@ -524,6 +527,7 @@ impl FileSystem for ProcFs {
                 "cpuinfo" => Ok(CPUINFO),
                 "stat" => Ok(STAT),
                 "loadavg" => Ok(LOADAVG),
+                "stalls" => Ok(STALLS),
                 "pci" => Ok(PCI),
                 "route" => Ok(ROUTE),
                 "resolv.conf" => Ok(RESOLV),
@@ -583,6 +587,7 @@ impl FileSystem for ProcFs {
                 ("cpuinfo", CPUINFO, FileType::Regular),
                 ("stat", STAT, FileType::Regular),
                 ("loadavg", LOADAVG, FileType::Regular),
+                ("stalls", STALLS, FileType::Regular),
                 ("pci", PCI, FileType::Regular),
                 ("route", ROUTE, FileType::Regular),
                 ("resolv.conf", RESOLV, FileType::Regular),

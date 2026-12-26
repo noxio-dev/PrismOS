@@ -22,10 +22,12 @@
 // Scheduling (phase 2.3): preemptive, strict priority + round-robin.
 //
 //   * priorities: `PRIO_LEVELS` levels, 0 is the best.  The CPU always goes
-//     to the best ready process; processes of the same level take turns in
-//     table order.  A lower level only runs when no better process is ready
-//     (strict priority: a never-yielding high priority process starves the
-//     others until its watchdog budget runs out);
+//     to the best ready process; inside a level, those with credit (they
+//     slept more than they ran, see `rank`) go before those that compute,
+//     and equals take turns in table order.  A lower level only runs when
+//     no better process is ready (strict priority: a never-yielding high
+//     priority process starves the others until its watchdog budget runs
+//     out);
 //   * time slice: `SLICE_TICKS` ticks (20 ms at 100 Hz).  The LAPIC timer
 //     tick (tick::on_tick -> `on_tick` below) charges the running process and,
 //     when its slice is used up or a strictly better process became ready,
@@ -41,11 +43,13 @@
 //     ticks, charged only while it runs: sleeping is free) or by a ring 3
 //     exception.
 //
-// The kernel is NOT preemptible: only a tick that interrupted ring 3 may
-// switch.  Syscalls and exception handlers run with IF=0 (SFMASK / interrupt
-// gates) and kernel threads never enable interrupts, so no kernel data
-// structure needs a lock on this single CPU.  That stops being true with SMP
-// or kernel preemption (phase 1.5 / later).
+// The kernel is NOT preemptible: a tick that interrupted ring 3 switches, one
+// that interrupted the kernel only asks for it (`RESCHED`) and the switch
+// happens on the way back to ring 3 (`resched_on_exit`).  Syscalls and
+// exception handlers run with IF=0 (SFMASK / interrupt gates) and kernel
+// threads never enable interrupts, so no kernel data structure needs a lock
+// on this single CPU.  That stops being true with SMP or kernel preemption
+// (phase 1.5 / later).
 //
 // The shell/kernel itself is the implicit PID 0 ("main" context): it runs on
 // the boot stack, `run_until_idle()` drives the run queue until every
@@ -70,12 +74,13 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr::addr_of_mut;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::TrapFrame;
 use crate::mem::vmm::{self, AddressSpace};
 use crate::user::elf::Loaded;
 use crate::arch::context::{switch_ctx, SavedCtx};
+use crate::lib::stall;
 use crate::arch::fpu::FpuState;
 use crate::user::fd::FdTable;
 use crate::user::signal::{self, SignalState, SIGCHLD, WNOHANG};
@@ -93,6 +98,13 @@ pub const PRIO_LEVELS: u8 = 4;
 pub const PRIO_DEFAULT: u8 = 2;
 /// Time slice in ticks (100 Hz: 20 ms).
 pub const SLICE_TICKS: u32 = 2;
+/// Most CPU time a process can save up by sleeping (see `Process::credit_ns`).
+const CREDIT_MAX_NS: i64 = 40_000_000;
+/// What a new process starts with: enough to start quickly on a busy machine.
+const CREDIT_NEW_NS: i64 = 10_000_000;
+/// A process without credit that waited this long for the CPU goes first, so
+/// the ones with credit cannot starve it.
+const STARVED_NS: u64 = 100_000_000;
 /// Longest single `sleep` in milliseconds: the shell is blocked while a
 /// process sleeps, so an absurd request must not wedge the machine.
 pub const MAX_SLEEP_MS: u64 = 10_000;
@@ -283,6 +295,19 @@ pub struct Process {
     /// again; 0 when it is not sleeping on a deadline (phase 3.5.1: this
     /// was a tick count, which made every sleep a multiple of 10 ms).
     wake_ns: u64,
+    /// For lib/stall.rs: when the process was woken and has not run since, 0
+    /// otherwise.
+    woken_ns: u64,
+    /// CPU time saved up by sleeping, spent by running.  A process that has
+    /// some answers events (the X server, a window being used); one that has
+    /// none computes, and leaves the CPU to the first kind.
+    credit_ns: i64,
+    /// Clock time at which the process left the CPU.
+    off_ns: u64,
+    /// It left the CPU to sleep or wait, not because it was preempted.
+    off_slept: bool,
+    /// For lib/stall.rs: the system call it is in (`stall::USER`: none).
+    pub in_kernel: u64,
     /// ITIMER_REAL: tick at which SIGALRM is raised (0 = disarmed) and the
     /// reload interval in ticks (0 = one shot).  setitimer / alarm.
     pub itimer_next: u64,
@@ -316,6 +341,10 @@ static mut MAIN_SAVED: SavedCtx = SavedCtx::ZERO;
 
 /// The process on the CPU, null while the kernel runs.
 static mut CURRENT: *mut Process = core::ptr::null_mut();
+/// Clock time at which it got the CPU.
+static mut RUN_SINCE_NS: u64 = 0;
+/// Somebody became ready while the kernel worked: look at the way out.
+static RESCHED: AtomicBool = AtomicBool::new(false);
 
 /// The process table, in pid order (pushed at spawn, drained by reap).
 static mut TABLE: Vec<Box<Process>> = Vec::new();
@@ -842,6 +871,11 @@ fn spawn_common(
         fault_maj: 0,
         budget: if timeout_ticks == 0 { DEFAULT_TIMEOUT_TICKS } else { timeout_ticks },
         wake_ns: 0,
+        woken_ns: 0,
+        credit_ns: CREDIT_NEW_NS,
+        off_ns: crate::arch::clock::now_ns(),
+        off_slept: false,
+        in_kernel: stall::USER,
         itimer_next: 0,
         itimer_interval: 0,
         switches: 0,
@@ -1468,6 +1502,26 @@ pub(crate) extern "C" fn proc_start() -> ! {
     }
 }
 
+/// `p` leaves the CPU: charge what it ran.
+///
+/// # Safety
+/// Interrupts masked, `p` is the running process.
+unsafe fn account_off(p: &mut Process) {
+    let now = crate::arch::clock::now_ns();
+    p.credit_ns = (p.credit_ns - now.saturating_sub(RUN_SINCE_NS) as i64).max(0);
+    p.off_ns = now;
+    p.off_slept = matches!(p.state, State::Sleeping | State::Waiting);
+}
+
+/// Scheduling rank inside a priority level: 0 goes before 1.
+fn rank(p: &Process, now: u64) -> u8 {
+    let off = now.saturating_sub(p.off_ns);
+    let credit = if p.off_slept { p.credit_ns + off as i64 } else { p.credit_ns };
+    // A millisecond at least, or a process that naps between two bursts of
+    // work would pass for an interactive one at each wake-up.
+    (credit < 1_000_000 && (p.off_slept || off < STARVED_NS)) as u8
+}
+
 /// Publish the CPU-side state for `next` *before* switching to it.  Safe
 /// under any of our CR3s: the kernel half (code, boot stack, heap, direct
 /// map) is shared by every address space.
@@ -1478,11 +1532,28 @@ unsafe fn cpu_state_for(next: *mut Process) {
     // The FPU registers still hold the outgoing process's state (the kernel
     // itself is soft-float and never disturbs them).
     if !CURRENT.is_null() {
+        stall::end((*CURRENT).in_kernel);
+        account_off(&mut *CURRENT);
         (*CURRENT).fpu.save();
     }
     let p = &mut *next;
     CURRENT = next;
+    let now = crate::arch::clock::now_ns();
+    if p.off_slept {
+        p.credit_ns = (p.credit_ns + now.saturating_sub(p.off_ns) as i64).min(CREDIT_MAX_NS);
+        p.off_slept = false;
+    }
+    RUN_SINCE_NS = now;
     p.state = State::Running;
+    if stall::on() {
+        let woken = core::mem::take(&mut p.woken_ns);
+        if woken != 0 {
+            stall::add(stall::WAIT, crate::arch::clock::now_ns().saturating_sub(woken));
+        }
+        if p.in_kernel != stall::USER {
+            stall::begin();
+        }
+    }
     p.slice_left = SLICE_TICKS;
     p.switches += 1;
     match &p.aspace {
@@ -1503,6 +1574,8 @@ unsafe fn cpu_state_for(next: *mut Process) {
 /// Interrupts masked; called from the process being suspended.
 unsafe fn switch_to_main(cur: *mut SavedCtx) {
     if !CURRENT.is_null() {
+        stall::end((*CURRENT).in_kernel);
+        account_off(&mut *CURRENT);
         (*CURRENT).fpu.save();
     }
     CURRENT = core::ptr::null_mut();
@@ -1539,9 +1612,15 @@ pub fn yield_current() {
 
 /// The ready process to run next, or None.  Candidates are ready processes
 /// other than `after` whose level is `limit` or better (numerically <=);
-/// the best level wins, and inside a level the first one in table order after
+/// the best level wins, inside a level the processes with credit go first
+/// (`rank`), and among those the first one in table order after
 /// `after` (round-robin; `after` = 0 means "from the start of the table").
 fn pick_ready(after: u64, limit: u8) -> Option<*mut Process> {
+    pick_ranked(after, (limit, u8::MAX))
+}
+
+/// `pick_ready` with a bound on the (level, rank) pair.
+fn pick_ranked(after: u64, limit: (u8, u8)) -> Option<*mut Process> {
     // SAFETY: table walk with interrupts masked (main context under cli, a
     // syscall, or the tick handler); the pointer stays owned by the table.
     unsafe {
@@ -1552,15 +1631,16 @@ fn pick_ready(after: u64, limit: u8) -> Option<*mut Process> {
         }
         let start = table.iter().position(|p| p.pid == after).unwrap_or(n - 1);
         let mut best: Option<*mut Process> = None;
-        let mut best_prio = u8::MAX;
+        let mut best_key = (u8::MAX, u8::MAX);
+        let now = crate::arch::clock::now_ns();
         for k in 1..=n {
             let p = &mut *table[(start + k) % n];
-            if p.pid != after
-                && p.state == State::Ready
-                && p.prio <= limit
-                && (best.is_none() || p.prio < best_prio)
-            {
-                best_prio = p.prio;
+            if p.pid == after || p.state != State::Ready || p.prio > limit.0 {
+                continue;
+            }
+            let key = (p.prio, rank(p, now));
+            if key <= limit && (best.is_none() || key < best_key) {
+                best_key = key;
                 best = Some(p as *mut Process);
             }
         }
@@ -1769,6 +1849,7 @@ pub fn wake_due(now_ns: u64) -> Option<u64> {
             }
             if now_ns >= p.wake_ns {
                 p.state = State::Ready;
+                p.woken_ns = if stall::on() { now_ns } else { 0 };
             } else {
                 earliest = Some(earliest.map_or(p.wake_ns, |e| e.min(p.wake_ns)));
             }
@@ -2430,6 +2511,8 @@ pub fn wake_parked(pid: u64) {
     let _ = with_pid_mut(pid, |p| {
         if p.state == State::Sleeping {
             p.state = State::Ready;
+            p.woken_ns = if stall::on() { crate::arch::clock::now_ns() } else { 0 };
+            RESCHED.store(true, Ordering::Relaxed);
         }
     });
 }
@@ -2724,35 +2807,59 @@ pub fn on_tick(from_user: bool) {
         if (*cur).aspace.is_some() && (*cur).used >= (*cur).budget {
             exit_current(Outcome::Timeout);
         }
-        if !from_user {
-            return; // the kernel is not preemptible
-        }
-
         if (*cur).slice_left > 0 {
             (*cur).slice_left -= 1;
         }
-        let limit = if (*cur).slice_left == 0 {
-            (*cur).prio
-        } else if (*cur).prio > 0 {
-            (*cur).prio - 1
-        } else {
-            return;
-        };
-        match pick_ready((*cur).pid, limit) {
-            Some(next) => {
-                (*cur).state = State::Ready;
-                (*cur).preempts += 1;
-                cpu_state_for(next);
-                switch_ctx(&mut (*cur).saved, &(*next).saved);
-                // Resumed: whoever switched back republished our CPU state.
-                (*CURRENT).state = State::Running;
-            }
-            None => {
-                if (*cur).slice_left == 0 {
-                    (*cur).slice_left = SLICE_TICKS; // alone at our level: new slice
-                }
-            }
+        if !from_user {
+            RESCHED.store(true, Ordering::Relaxed);
+            return; // the kernel is not preemptible: on its way out
         }
+        resched();
+    }
+}
+
+/// Hand the CPU over when somebody deserves it more than the running process:
+/// a better level, the same one with credit when this one has none, or, once
+/// the slice is used up, anybody as good.
+///
+/// # Safety
+/// Interrupts masked, about to return to the ring 3 of the running process.
+unsafe fn resched() {
+    RESCHED.store(false, Ordering::Relaxed);
+    let cur = CURRENT;
+    if cur.is_null() {
+        return;
+    }
+    let ran = crate::arch::clock::now_ns().saturating_sub(RUN_SINCE_NS) as i64;
+    let mine = ((*cur).prio, ((*cur).credit_ns <= ran) as u8);
+    let over = (*cur).slice_left == 0;
+    let limit = match mine {
+        _ if over => mine,
+        (prio, 1) => (prio, 0),
+        (0, _) => return,
+        (prio, _) => (prio - 1, u8::MAX),
+    };
+    match pick_ranked((*cur).pid, limit) {
+        Some(next) => {
+            (*cur).state = State::Ready;
+            (*cur).preempts += 1;
+            cpu_state_for(next);
+            switch_ctx(&mut (*cur).saved, &(*next).saved);
+            // Resumed: whoever switched back republished our CPU state.
+            (*CURRENT).state = State::Running;
+        }
+        None if over => (*cur).slice_left = SLICE_TICKS, // nobody as good: new slice
+        None => {}
+    }
+}
+
+/// End of a system call or of a page fault: let a process that became ready
+/// meanwhile run now rather than at the next tick.
+#[inline]
+pub fn resched_on_exit() {
+    if RESCHED.load(Ordering::Relaxed) {
+        // SAFETY: called with interrupts masked, right before ring 3.
+        unsafe { resched() }
     }
 }
 
@@ -2760,25 +2867,17 @@ pub fn on_tick(from_user: bool) {
 /// (hw/apic.rs) fired for a sleeper's deadline and `wake_due` has already
 /// made it Ready.  Nothing is charged -- the 10 ms cadence of `on_tick`
 /// still owns time slices and CPU accounting -- but a woken process that is
-/// strictly better than the running one takes the CPU at once, exactly as it
-/// would at a tick (same-level processes wait for the slice to end).  Same
+/// better than the running one (`resched`) takes the CPU at once.  Same
 /// context as `on_tick`: the EOI is sent, interrupts are masked, and the
 /// kernel is not preemptible (`from_user` false: leave).
 pub fn on_wake(from_user: bool) {
     // SAFETY: handler context with IF=0; `CURRENT` and the table are only
     // changed with interrupts masked.
     unsafe {
-        let cur = CURRENT;
-        if cur.is_null() || !from_user || (*cur).prio == 0 {
-            return;
-        }
-        if let Some(next) = pick_ready((*cur).pid, (*cur).prio - 1) {
-            (*cur).state = State::Ready;
-            (*cur).preempts += 1;
-            cpu_state_for(next);
-            switch_ctx(&mut (*cur).saved, &(*next).saved);
-            // Resumed: whoever switched back republished our CPU state.
-            (*CURRENT).state = State::Running;
+        if from_user {
+            resched();
+        } else {
+            RESCHED.store(true, Ordering::Relaxed);
         }
     }
 }
