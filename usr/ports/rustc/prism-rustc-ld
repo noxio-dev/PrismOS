@@ -20,6 +20,7 @@ import os
 import shlex
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
@@ -31,6 +32,16 @@ LIBDIR = os.path.join(SYSROOT, "usr", "lib")
 
 # libraries rustc/std ask for by habit that mlibc does not ship as archives
 SKIP_LIBS = {"rt", "pthread", "dl", "util", "gcc_s", "c_nonshared"}
+
+# In a static program mlibc runs .init_array but not _init, where crtbegin
+# registers .eh_frame with libgcc's unwinder: without it no panic unwinds.
+# (Drop this if mlibc's static start-up learns to call _init.)
+INIT = """
+        .section .init_array, "aw", @init_array
+        .balign 8
+        .quad _init
+        .section .note.GNU-stack, "", @progbits
+"""
 
 
 def die(msg):
@@ -63,6 +74,7 @@ def main():
     inputs = []   # objects and archives, in command-line order
     libs = []     # -l names
     ldirs = []    # -L directories
+    strip = []    # -C strip=debuginfo / symbols
     i = 0
     while i < len(args):
         a = args[i]
@@ -82,6 +94,8 @@ def main():
             continue
         elif a.startswith("-l"):
             libs.append(a[2:])
+        elif a.removeprefix("-Wl,") in ("--strip-debug", "--strip-all"):
+            strip = [a.removeprefix("-Wl,")]
         elif not a.startswith("-") and a.endswith((".o", ".obj", ".a", ".rlib")):
             inputs.append(a)
         # everything else (-m64, -pie, -nodefaultlibs, -Wl,..., -Bstatic ...)
@@ -120,21 +134,28 @@ def main():
     if not (libgcc and os.path.isfile(crtbegin) and os.path.isfile(crtend)):
         die("the toolchain's crtbeginS/crtendS/libgcc are not where %s says" % CC)
 
+    tmp = tempfile.TemporaryDirectory()
+    init = os.path.join(tmp.name, "init.o")
+    subprocess.run([CC, "-x", "assembler", "-c", "-o", init, "-"],
+                   input=INIT, text=True, check=True)
+
     cmd = [
         LD, "-m", "elf_x86_64", "-pie", "--no-dynamic-linker",
         "-z", "separate-code", "-z", "max-page-size=4096",
         "-z", "noexecstack", "-z", "norelro", "-e", "_start",
-        "--gc-sections", "--eh-frame-hdr",
+        "--gc-sections", "--eh-frame-hdr", *strip,
         "-o", out,
         os.path.join(LIBDIR, "Scrt1.o"), os.path.join(LIBDIR, "crti.o"),
-        crtbegin,
+        crtbegin, init,
     ]
     cmd += [x for x in inputs if x.endswith((".o", ".obj"))]
     cmd += ["--start-group", libc]
     cmd += [x for x in inputs if not x.endswith((".o", ".obj"))]
     cmd += resolved
     cmd += [libgcc, "--end-group", crtend, os.path.join(LIBDIR, "crtn.o")]
-    sys.exit(subprocess.call(cmd))
+    status = subprocess.call(cmd)
+    tmp.cleanup()
+    sys.exit(status)
 
 
 main()

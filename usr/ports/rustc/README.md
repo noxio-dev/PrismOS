@@ -1,62 +1,69 @@
-# rustc — a simple (untested) port
+# rustc — a cross Rust compiler for PrismOS
 
 ```
 ports/rustc/
-├── build.sh                  fetch → patch → configure → build → stage
-└── overlay/
-    ├── base_prismos.rs       compiler: base target options (os=prismos, env=mlibc, unix)
-    ├── x86_64_unknown_prismos.rs   compiler: the tier-3 target
-    ├── libc_mlibc_mod.rs     libc crate: src/new/mlibc/mod.rs
-    └── libc_mlibc_unistd.rs  libc crate: src/new/mlibc/unistd.rs
+├── build.sh              fetch → patch → check → compiler or std → stage → test
+├── patch_std.py          std's per-system lists learn `prismos`
+├── check_abi.py          the libc module against mlibc's headers
+├── prism-rustc-ld        the linker rustc calls (static PIE on libc.a)
+├── overlay/
+│   ├── base_prismos.rs             compiler: base target options
+│   ├── x86_64_unknown_prismos.rs   compiler: the tier-3 target
+│   ├── libc_prismos_mod.rs         libc crate: types, constants, functions
+│   └── libc_mlibc_{mod,unistd}.rs  libc crate: the mlibc environment
+└── rusttest/rusttest.rs  std's PrismOS-dependent parts, one PASS/FAIL each
 ```
 
-**Status: written, never run.** Nothing here was built or tested.
-
-## What it does
-
-Builds Rust 1.100.1's compiler (stage 1, on the build host) taught a new
-target, `x86_64-unknown-prismos`, plus `std` for it on top of mlibc. The
-result in `build/rustc-out` is a cross compiler:
-
-```
-build/rustc-out/bin/rustc --target x86_64-unknown-prismos hello.rs
-```
-
-linked through `build/toolchain/usr/bin/x86_64-prismos-gcc`.
-
-## How the target is wired
-
-Modelled on Managarm's mlibc target (same libc):
-
-- `Os::Prismos` (`target_os = "prismos"`) and the existing `Env::Mlibc`
-  (`target_env = "mlibc"`), family `unix`, PIE, full RELRO, TLS.
-- libc crate 0.2.189 (the one std 1.100.1 pins) is vendored and patched:
-  `src/unix/prismos/mod.rs` is **copied from the Redox module** as a
-  starting point, and `src/new/mlibc/` provides `unistd` like relibc does.
-  `library/Cargo.toml` gets a `libc = { path = ... }` patch.
-
-## Known gaps — expect to fix these first
-
-1. **libc module is a placeholder.** Struct layouts (`stat`, `dirent`,
-   `termios`, `pthread_*`, `sigaction`…) and constants (`O_*`, `E*`,
-   `SIG*`, `AT_*`) come from Redox and must be checked against
-   `usr/ports/mlibc` abi-bits.
-2. **std's per-OS cfg lists** (`library/std/src/sys`, `library/std/build.rs`,
-   `unwind`, `backtrace`) may not mention `prismos`; the first build will
-   say where.
-3. **Possible exhaustive `match` on `Os`** inside the compiler.
-4. **Unwinding:** whether the sysroot has libgcc_s/libunwind is unchecked;
-   `panic=abort` may be needed first.
-5. **rustc on PrismOS itself** (a native compiler) is not attempted: it
-   needs a cross-built LLVM and `libstd` features (threads, mmap, dlopen)
-   to be solid first.
-6. The `llvm_target` is `x86_64-unknown-prismos`; LLVM treats the unknown
-   OS generically.
-7. The `stage` copy step guesses bootstrap's output layout.
+Rust 1.100.1, running on the build host, for the target
+`x86_64-unknown-prismos`: `target_os = "prismos"`, `target_env = "mlibc"`,
+family `unix`. The result goes to `build/rustc-out` and is not in the image.
 
 ## Usage
 
 ```
-make mlibc                       # prerequisite: toolchain + libc
-sh usr/ports/rustc/build.sh      # ~25 GB disk, LLVM is built
+make mlibc                                  # first: toolchain and C library
+make rustc                                  # what is missing or out of date
+make rustc-check                            # the libc module only, seconds
+
+build/rustc-out/bin/rustc --target x86_64-unknown-prismos \
+        -C linker=build/rustc-out/bin/prism-rustc-ld hello.rs
+cargo --config build/rustc-out/cargo.toml build --target x86_64-unknown-prismos
 ```
+
+The compiler includes LLVM: hours on a small machine, ~25 GB of disk. It is
+built once; it is only built again when `overlay/base_prismos.rs` or
+`overlay/x86_64_unknown_prismos.rs` change. Everything else needs std alone:
+
+```
+sh usr/ports/rustc/build.sh --jobs 2 stage std
+sh usr/ports/rustc/build.sh stage stage
+sh usr/ports/rustc/build.sh stage test      # build/rustc-out/rusttest
+make rusttest                               # run it on PrismOS in QEMU
+```
+
+## The libc module
+
+Rust reads no C header, so `overlay/libc_prismos_mod.rs` repeats mlibc's
+types and constants. mlibc's values are not Linux's (`O_RDONLY` is 1), and a
+wrong one is silent. After any change to mlibc's abi-bits or to that file,
+run `make rustc-check`: it asks the C compiler for every constant, size and
+offset, and rustc for the same ones.
+
+## Status
+
+- The compiler and std build. `rusttest` passes 11/11 on PrismOS in QEMU
+  (`make rusttest`): files, directories, threads and locks, timeouts,
+  thread-locals, unwinding, processes, pipes, Unix and TCP sockets.
+- `prism-rustc-ld` has every program call `_init`: mlibc does not in a static
+  program, and libgcc's unwinder then finds no table ("failed to initiate
+  panic, error 5"). Static C++ programs probably have the same problem (untested).
+
+## Known gaps
+
+- `rustc` and `cargo` on PrismOS itself: needs LLVM built for PrismOS.
+- Programs are static; `dylib` and `proc-macro` crates for the target are not
+  supported by `prism-rustc-ld`.
+- crates.io's `libc` does not know PrismOS: a crate that depends on it needs
+  `[patch.crates-io] libc = { path = "build/rustc-src/libc-0.2.189" }`, and
+  crates with per-system lists of their own (mio, rustix, nix…) need a port.
+- Thread names are not kept, and a stack overflow is a plain SIGSEGV.

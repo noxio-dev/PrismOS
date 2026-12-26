@@ -100,8 +100,8 @@ def verbose_variant(build, root_size, scripts=None):
     os.chmod(ks, 0o755)
     # more files for the guest: {path in the image: content}
     for path, text in (scripts or {}).items():
-        with open(os.path.join(vroot, path), "w") as f:
-            f.write(text)
+        with open(os.path.join(vroot, path), "wb") as f:
+            f.write(text if isinstance(text, bytes) else text.encode())
         os.chmod(os.path.join(vroot, path), 0o755)
     mkimage = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "..", "tools", "mkimage.py")

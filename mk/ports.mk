@@ -829,9 +829,11 @@ $B/git.stamp: $B/curl.stamp $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(GIT_PORT
 
 # ---- rustc: a cross Rust compiler targeting x86_64-unknown-prismos ----------
 # usr/ports/rustc patches Rust 1.100.1 with a new tier-3 target and builds
-# std for it on mlibc.  Simple port, never run -- see usr/ports/rustc/README.md.
+# std for it on mlibc.  Not part of the image -- see usr/ports/rustc/README.md.
 #
-#   make rustc        build/rustc-out/bin/rustc
+#   make rustc        build/rustc-out/bin/rustc (std alone when the compiler
+#                     is already built)
+#   make rustc-check  compare the libc module with mlibc's headers (seconds)
 
 RUSTC_PORT_FILES := $(shell find usr/ports/rustc -type f | sort)
 
@@ -840,6 +842,10 @@ $B/rustc.stamp: $B/toolchain/usr/.stamp $(RUSTC_PORT_FILES)
 	@mkdir -p $(@D)
 	sh usr/ports/rustc/build.sh
 	@touch $@
+
+.PHONY: rustc rustc-check
+rustc-check:
+	sh usr/ports/rustc/build.sh stage check
 
 # ---- CPython: cross-built Python interpreter for x86_64-prismos --------------
 # usr/ports/cpython cross-builds CPython for x86_64-prismos against the mlibc
