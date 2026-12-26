@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=glxgears
+Comment=OpenGL gears
+Exec=glxgears
+Icon=applications-games
+Terminal=false
+Categories=Game;

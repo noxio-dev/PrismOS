@@ -1,0 +1,3 @@
+#!/bin/sh
+# Ends the session of usr/bin/xfce-session, from a program of that session.
+exec kill "${XFCE_SESSION_PID:?not in an XFCE session}"

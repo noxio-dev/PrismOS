@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=btop
+Comment=Processor, memory, disks and network
+Exec=xterm -geometry 130x42 -e btop
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;

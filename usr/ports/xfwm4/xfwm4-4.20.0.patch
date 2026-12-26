@@ -1,0 +1,18 @@
+A client may name an icon pixmap that does not exist (xcalc does).  xfwm4 then
+made an image of the size left on its stack, and died of it.
+
+--- a/src/icons.c
++++ b/src/icons.c
+@@ -381,7 +381,12 @@
+         return NULL;
+     }
+ 
++    w = h = depth = 0;
+     get_pixmap_geometry (screen_info, src_pixmap, &w, &h, &depth);
++    if (w == 0 || h == 0)
++    {
++        return NULL;
++    }
+     surface = get_surface_from_pixmap (screen_info, src_pixmap, w, h, depth);
+ 
+     if (surface && src_mask != None)
