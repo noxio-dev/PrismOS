@@ -33,7 +33,7 @@ enum {
         PRISM_SYS_SIGNAL = 11,       /* signal(sig, handler) -- plain wrapper */
         PRISM_SYS_SIGRETURN = 12,    /* sigreturn() [restorer only] */
         PRISM_SYS_READ = 13,         /* read(fd, buf, len) */
-        PRISM_SYS_OPEN = 14,         /* open(path, flags) -- 2 args, no mode */
+        PRISM_SYS_OPEN = 14,         /* open(path, flags, mode) -- mode tagged, see open_mode() in sysdeps.cpp */
         PRISM_SYS_CLOSE = 15,        /* close(fd) */
         PRISM_SYS_LSEEK = 16,        /* lseek(fd, off, whence) */
         PRISM_SYS_DUP = 17,          /* dup(fd) */
@@ -159,7 +159,7 @@ enum {
         PRISM_SYS_SIGNALFD4 = 129,       /* signalfd4(fd, &mask, 8, flags) -- 4th arg in r10 */
 
         /* the *at() family: a relative path starts at dirfd (AT_FDCWD = -100) */
-        PRISM_SYS_OPENAT = 130,      /* openat(dirfd, path, flags) */
+        PRISM_SYS_OPENAT = 130,      /* openat(dirfd, path, flags, mode) -- 4th arg in r10, as open */
         PRISM_SYS_FSTATAT = 131,     /* fstatat(dirfd, path, buf, flags) -- 4th arg in r10 */
         PRISM_SYS_MKDIRAT = 132,     /* mkdirat(dirfd, path, mode) */
         PRISM_SYS_UNLINKAT = 133,    /* unlinkat(dirfd, path, flags) */
@@ -176,6 +176,27 @@ enum {
         PRISM_SYS_SHMCTL = 144,      /* shmctl(id, cmd, buf) */
         PRISM_SYS_PSELECT = 145,     /* pselect(nfds, r, w, e, &timeval, &sigmask) -- 4th..6th in r10, r8, r9; NULL mask = select */
         PRISM_SYS_GETSID = 146,      /* getsid(pid) -- 0 = the caller */
+        /* the mlibc gaps (generic/extra.cpp) */
+        PRISM_SYS_PREAD = 147,       /* pread(fd, buf, len, off) -- files only */
+        PRISM_SYS_PWRITE = 148,      /* pwrite(fd, buf, len, off) */
+        PRISM_SYS_FSTATFS = 149,     /* fstatfs(fd, buf) */
+        PRISM_SYS_FLOCK = 150,       /* flock(fd, op) */
+        PRISM_SYS_MKNODAT = 151,     /* mknodat(dirfd, path, mode, dev) -- FIFOs and files */
+        PRISM_SYS_SIGSUSPEND = 152,  /* sigsuspend(&mask), kernel bit order */
+        PRISM_SYS_SIGPENDING = 153,  /* sigpending(&mask), kernel bit order */
+        PRISM_SYS_SIGQUEUE = 154,    /* sigqueue(pid, sig, value) */
+        PRISM_SYS_SETPRIORITY = 155, /* setpriority(which, who, nice) */
+        PRISM_SYS_GETPRIORITY = 156, /* getpriority(which, who) -> 20 - nice */
+        PRISM_SYS_WAITID = 157,      /* waitid(idtype, id, &siginfo, options) */
+        PRISM_SYS_CHROOT = 158,      /* chroot(path) */
+        PRISM_SYS_CLOCK_SETTIME = 159, /* clock_settime(clock, &ts) -- REALTIME */
+        PRISM_SYS_TIMER_CREATE = 160, /* timer_create(clock, &{value, notify, signo, tid}, &id) */
+        PRISM_SYS_TIMER_SETTIME = 161, /* timer_settime(id, flags, &new, &old) */
+        PRISM_SYS_TIMER_GETTIME = 162, /* timer_gettime(id, &spec) */
+        PRISM_SYS_TIMER_DELETE = 163, /* timer_delete(id) */
+        PRISM_SYS_TIMER_GETOVERRUN = 164, /* timer_getoverrun(id) */
+        PRISM_SYS_MSYNC = 165,       /* msync(addr, len, flags) */
+        PRISM_SYS_MREMAP = 166,      /* mremap(old, old_len, new_len, flags, new_addr) */
 };
 
 /* arch_prctl() codes -- the Linux x86-64 values the kernel expects. */

@@ -132,8 +132,7 @@ struct PrismOSSysdepTags :
         Brk,
         /* /proc/loadavg for getloadavg(): btop's load columns */
         GetLoadavg,
-        /* getifaddrs(): no network stack -- an empty list, never a missing
-         * sysdep warning from btop's Net collector */
+        /* getifaddrs(): the SIOCGIF* ioctls and /proc/if_inet6 (extra.cpp) */
         Getifaddrs,
         Freeifaddrs,
 
@@ -243,8 +242,7 @@ struct PrismOSSysdepTags :
          * kernel stores and reports the limits without enforcing them and
          * has one CPU, so these answer honestly and pin nothing.  There is
          * no prlimit tag in mlibc (getrlimit / setrlimit ride 117 / 118),
-         * no mlockall (no kernel call), and the *_thread* affinity tags stay
-         * absent: the kernel's affinity calls take a pid, not a tid. */
+         * no mlockall (no kernel call). */
         GetRlimit,
         SetRlimit,
         Mlock,
@@ -283,7 +281,58 @@ struct PrismOSSysdepTags :
         Shmget,
         Shmat,
         Shmdt,
-        Shmctl
+        Shmctl,
+
+        /* the calls mlibc 7.0.0 left to the port (kernel syscalls 147..166,
+         * and what is built over older ones): generic/extra.cpp, libc only.
+         * Still absent, so ENOSYS: inotify, message queues, extended
+         * attributes, splice. */
+        Pread,
+        Pwrite,
+        Readv,
+        Sendfile,
+        CopyFileRange,
+        Flock,
+        Fstatfs,
+        Fstatvfs,
+        Mknodat,
+        Mkfifoat,
+        Chroot,
+        Msync,
+        Sigsuspend,
+        Pause,
+        Sigpending,
+        Sigqueue,
+        Waitid,
+        Times,
+        GetPriority,
+        SetPriority,
+        Nice,
+        SetReuid,
+        SetRegid,
+        SetResuid,
+        SetResgid,
+        GetScheduler,
+        SetScheduler,
+        GetParam,
+        SetParam,
+        GetSchedparam,
+        SetSchedparam,
+        GetMaxPriority,
+        GetMinPriority,
+        Getcpu,
+        GetThreadaffinity,
+        SetThreadaffinity,
+        ClockSet,
+        TimerCreate,
+        TimerSettime,
+        TimerGettime,
+        TimerDelete,
+        TimerGetoverrun,
+        IfNametoindex,
+        IfIndextoname,
+        IfNameindex,
+        IfFreeNameindex
 {};
 
 struct SysdepTraits {

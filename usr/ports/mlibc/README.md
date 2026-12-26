@@ -74,8 +74,26 @@ Two ABI notes worth remembering.  The **O_* flags are the kernel's own**
 octal encodings, so this port's `abi-bits/fcntl.h` defines them; the
 Linux-only names (`O_DIRECTORY`, `O_TMPFILE`, ...) are reference constants
 so generic library code compiles, and the kernel answers `-EINVAL` if one
-is actually passed.  And **`open()` takes no mode** — `mkdir` carries it —
-so `Open` drops the argument on the floor.
+is actually passed.  And **`open()`'s mode is tagged**: its
+upper half reads `MODE` (`open_mode()` in `sysdeps.cpp`), because the call had
+no mode at first and a raw caller may leave garbage in that register.  Without
+the tag the kernel creates files as `0666 & ~umask`.
+
+**The second half** (`generic/extra.cpp`, syscalls 147–166): positional I/O,
+`flock`, named pipes, `sigsuspend` / `pause` / `sigpending` / `sigqueue`,
+`waitid`, POSIX timers, priorities, `chroot`, `clock_settime`, `msync`,
+`mremap`, `fstatfs`; and, over calls the kernel already had, `readv`,
+`sendfile`, `copy_file_range`, `times`, `set*reuid` / `set*resuid`,
+`sched_*`, thread affinity, `getifaddrs` and the `if_*` family.  The patch
+replaces mlibc 7.0.0's aborting stubs (`__freadptr`, `recvmmsg`, `sendmmsg`,
+`preadv`, `pwritev`, `prlimit`, `mremap` flags, `memalign`, `dn_expand`,
+`dn_comp`; `res_query` fails instead of aborting) and adds `syscall`,
+`arc4random*`, `getpwent_r`, `getgrent_r`, `pthread_tryjoin_np` and
+`pthread_timedjoin_np`.  `<sys/syscall.h>` only names the calls whose
+arguments are exactly Linux's.  Limits: `timer_create` refuses `SIGEV_THREAD`
+(`ENOTSUP`), real-time scheduling policies answer `EPERM`, one `pread` /
+`pwrite` moves at most 256 KiB (a short count, like `read`).  Still `ENOSYS`:
+inotify, message queues, extended attributes, `splice`, thread names.
 
 ## Applying it
 

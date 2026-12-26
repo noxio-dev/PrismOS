@@ -17,7 +17,7 @@
 //     8 fork()                9 wait(pid, status_ptr, flags)  (phase 2.5)
 //    10 kill(pid, sig)       11 signal(sig, handler)
 //    12 sigreturn()
-//    13 read(fd, buf, len)   14 open(path, flags)      15 close(fd)
+//    13 read(fd, buf, len)   14 open(path, flags, mode) 15 close(fd)
 //    16 lseek(fd, off, whence)  17 dup(fd)            18 pipe(int *fds)
 //                                                          (phase 2.6)
 //    19 stat(path, st)       20 fstat(fd, st)          21 brk(addr)
@@ -101,6 +101,12 @@
 //    145 pselect(nfds, r, w, e, tv, sigmask)
 //           (System V shared memory, user/shm.rs, rules in user/shm_core.rs)
 //    146 getsid(pid)                 session id of pid (0 = caller)
+//    147 pread  148 pwrite  149 fstatfs  150 flock (user/fd/pos.rs)
+//    151 mknodat (user/fd/fifo.rs)  152 sigsuspend  153 sigpending
+//    154 sigqueue (user/signal.rs)  155 setpriority  156 getpriority
+//    157 waitid (user/process.rs)   158 chroot  159 clock_settime
+//    160..164 timer_create, _settime, _gettime, _delete, _getoverrun
+//           (user/ptimer.rs)        165 msync  166 mremap (user/sysc.rs)
 //
 // Phase 3.4 (the BusyBox step -- the gaps the port revealed):
 //    62 fchdir(fd)                  the directory an fd is open on
@@ -266,6 +272,12 @@ fn sys_execve(frame: &mut TrapFrame, path_p: u64, argv_p: u64, envp_p: u64) -> i
         }
     };
     let (new, abs, flat, est) = loaded;
+    // The Linux layer resolves its paths in a tree of its own, which knows
+    // nothing of `chroot`: such an image must not start from inside one.
+    if new.abi == Abi::Linux && !cur.root.is_empty() {
+        return -8; // ENOEXEC
+    }
+    crate::user::ptimer::drop_all(cur.tgid);
     // Point of no return: the other threads of the group end (phase 4.2),
     // then swap the address space (the new tables go live before the old
     // ones are freed), rename the process, restart in ring 3.
@@ -374,9 +386,9 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
             return;
         }
         // ---- phase 2.6: the descriptor layer ----------------------------
-        1 => fd::sys_write(a0, a1, a2),
-        13 => fd::sys_read(a0, a1, a2),
-        14 => fd::sys_open(a0, a1),
+        1 => fd::epoll::note_out(a0, fd::sys_write(a0, a1, a2)),
+        13 => fd::epoll::note_in(a0, fd::sys_read(a0, a1, a2)),
+        14 => fd::sys_open(a0, a1, a2),
         15 => fd::sys_close(a0),
         16 => fd::sys_lseek(a0, a1, a2),
         17 => fd::sys_dup(a0),
@@ -465,10 +477,10 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
         91 => fd::unix::sys_socketpair(a0, a1, a2, frame.arg(3)),
         92 => fd::inet::sys_bind(a0, a1, a2),
         93 => fd::inet::sys_listen(a0, a1),
-        94 => fd::inet::sys_accept(a0, a1, a2, frame.arg(3)),
+        94 => fd::epoll::note_in(a0, fd::inet::sys_accept(a0, a1, a2, frame.arg(3))),
         95 => fd::inet::sys_connect(a0, a1, a2),
-        96 => fd::inet::sys_sendmsg(a0, a1, a2),
-        97 => fd::inet::sys_recvmsg(a0, a1, a2),
+        96 => fd::epoll::note_out(a0, fd::inet::sys_sendmsg(a0, a1, a2)),
+        97 => fd::epoll::note_in(a0, fd::inet::sys_recvmsg(a0, a1, a2)),
         98 => fd::inet::sys_shutdown(a0, a1),
         99 => fd::inet::sys_getsockname(a0, a1, a2),
         100 => fd::inet::sys_getpeername(a0, a1, a2),
@@ -510,7 +522,7 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
         // ---- signalfd: the last descriptor of phase 2.3 --------------------
         129 => fd::signalfd::sys_signalfd4(a0, a1, a2, frame.arg(3)),
         // ---- the *at() family (user/fd/at.rs) ---------------------------
-        130 => fd::sys_openat(a0, a1, a2),
+        130 => fd::sys_openat(a0, a1, a2, frame.arg(3)),
         131 => fd::at::sys_fstatat(a0, a1, a2, frame.arg(3)),
         132 => fd::at::sys_mkdirat(a0, a1, a2),
         133 => fd::at::sys_unlinkat(a0, a1, a2),
@@ -530,6 +542,28 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
         145 => fd::sys_pselect(a0, a1, a2, frame.arg(3), frame.arg(4), frame.arg(5)),
         // getsid: xterm records its session in ut_session (the pty path)
         146 => sysc::sys_getsid(a0),
+        // ---- the mlibc gaps: positional I/O, locks, FIFOs ---------------
+        147 => fd::pos::sys_pread(a0, a1, a2, frame.arg(3)),
+        148 => fd::pos::sys_pwrite(a0, a1, a2, frame.arg(3)),
+        149 => fd::pos::sys_fstatfs(a0, a1),
+        150 => fd::pos::sys_flock(a0, a1),
+        151 => fd::fifo::sys_mknodat(a0, a1, a2, frame.arg(3)),
+        // ---- the mlibc gaps: signals, processes, memory, time -----------
+        152 => signal::sys_sigsuspend(a0),
+        153 => signal::sys_sigpending(a0),
+        154 => signal::sys_sigqueue(a0, a1, a2),
+        155 => process::sys_setpriority(a0, a1, a2),
+        156 => process::sys_getpriority(a0, a1),
+        157 => process::sys_waitid(a0, a1, a2, frame.arg(3)),
+        158 => sysc::sys_chroot(a0),
+        159 => sysc::sys_clock_settime(a0, a1),
+        160 => crate::user::ptimer::sys_timer_create(a0, a1, a2),
+        161 => crate::user::ptimer::sys_timer_settime(a0, a1, a2, frame.arg(3)),
+        162 => crate::user::ptimer::sys_timer_gettime(a0, a1),
+        163 => crate::user::ptimer::sys_timer_delete(a0),
+        164 => crate::user::ptimer::sys_timer_getoverrun(a0),
+        165 => sysc::sys_msync(a0, a1, a2),
+        166 => sysc::sys_mremap(a0, a1, a2, frame.arg(3), frame.arg(4)),
         _ => -ENOSYS,
     };
     frame.set_ret(ret as u64);

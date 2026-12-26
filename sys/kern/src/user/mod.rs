@@ -43,6 +43,7 @@ pub mod eventfd_core;
 pub mod open_flags_core;
 pub mod winsize_core;
 pub mod process;
+pub mod ptimer;
 pub mod rlimit_core;
 pub mod shm;
 pub mod shm_core;

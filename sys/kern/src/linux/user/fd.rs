@@ -72,7 +72,7 @@ pub fn sys_write(fd: u64, buf: u64, count: u64) -> i64 {
             }
             -(ENOSPC as i64)
         }
-        Kind::PipeWrite(p) => write_pipe(p, &desc, buf, count),
+        Kind::PipeWrite(p) | Kind::Fifo(p) => write_pipe(p, &desc, buf, count),
         Kind::PipeRead(_) => -(EBADF as i64),
         Kind::Unix(s) => unix::write(s, &desc, buf, count),
         Kind::Inet(s) => inet::write(s, &desc, buf, count),

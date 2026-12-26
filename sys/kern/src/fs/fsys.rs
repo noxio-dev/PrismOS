@@ -96,6 +96,15 @@ pub fn unix_now() -> u32 {
     }
 }
 
+/// The time written to inodes: CLOCK_REALTIME once it runs, so that files
+/// follow `clock_settime`; the RTC itself before that.
+fn file_time() -> u32 {
+    match crate::user::sysc::realtime_started() {
+        Some(ns) => (ns / 1_000_000_000).min(u32::MAX as u64) as u32,
+        None => unix_now(),
+    }
+}
+
 /// "YYYY-MM-DD HH:MM" for a Unix timestamp.
 pub struct Stamp(pub u32);
 
@@ -331,7 +340,7 @@ const SHM_FILES: u64 = 1024;
 /// Boot-time setup: install the clock, mount the first ext volume on "/"
 /// and the device directory on /dev (phase 2.6).
 pub fn init(bi: Option<&BootInfo>) {
-    vfs::set_clock(unix_now);
+    vfs::set_clock(file_time);
     // tmpfs file data lives in PMM frames (phase 2.2 for Xorg): that is what
     // lets a file page be mapped MAP_SHARED.  The file owns its frames
     // through the same refcount table fork and DRM use, so a frame a mapping
@@ -532,6 +541,15 @@ static PENDING_SINCE: AtomicU64 = AtomicU64::new(0);
 /// A program's file write: committed by `background_commit` at the latest.
 pub fn write_behind(slot: usize, data: &[u8]) -> vfs::FsResult<usize> {
     let r = vfs().write_behind(slot, data);
+    if PENDING_SINCE.load(Ordering::Relaxed) == 0 {
+        PENDING_SINCE.store(crate::hw::tick::uptime_ms().max(1), Ordering::Relaxed);
+    }
+    r
+}
+
+/// `write_behind` at an offset of its own (pwrite).
+pub fn pwrite_behind(slot: usize, off: u64, data: &[u8]) -> vfs::FsResult<usize> {
+    let r = vfs().pwrite_behind(slot, off, data);
     if PENDING_SINCE.load(Ordering::Relaxed) == 0 {
         PENDING_SINCE.store(crate::hw::tick::uptime_ms().max(1), Ordering::Relaxed);
     }

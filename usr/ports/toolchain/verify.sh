@@ -113,9 +113,11 @@ scname() {
 # that writes a tracked register -- an arithmetic writer, a memory load, a
 # call's caller-saved clobber -- retires the tracked immediate: it is stale
 # the moment the register is rewritten.
-reaches_file() { # nr file
-        hex=$(printf '%x' "$1")
-        $OBJDUMP -d "$2" | awk -v nr="$hex" '
+#
+# One disassembly per file finds every number it reaches (cc1 alone takes half
+# a minute and more to disassemble); reaches_file then only looks it up.
+all_reached() { # file
+        $OBJDUMP -d "$1" | awk '
                 function reg(r) {
                         if (r ~ /^r[0-9]+d$/) sub(/d$/, "", r)
                         else if (r ~ /^e(ax|bx|cx|dx|si|di|bp|sp)$/) r = "r" substr(r, 2)
@@ -174,7 +176,8 @@ reaches_file() { # nr file
                             && match(line, /,%(r(ax|bx|bp|cx|dx|si|di|sp)|r1[0-5]|r[89])(d|w|b)?$/))
                                 retire(reg(substr(line, RSTART + 2, RLENGTH - 2)))
                         if (line ~ /call[[:space:]].*<__do_syscall/) {
-                                if ((("rdi" in known) && known["rdi"] == nr) || (nr in fnrdi)) found = 1
+                                if ("rdi" in known) found[known["rdi"]] = 1
+                                for (i in fnrdi) found[i] = 1
                                 # the call clobbers every caller-saved register
                                 retire("rax"); retire("rcx"); retire("rdx")
                                 retire("rsi"); retire("rdi")
@@ -188,10 +191,18 @@ reaches_file() { # nr file
                                 next
                         }
                         if (line ~ /^[[:space:]]*[0-9a-f]+:[[:space:]].*syscall/) {
-                                if (("rax" in known) && known["rax"] == nr) found = 1
+                                if ("rax" in known) found[known["rax"]] = 1
                         }
                 }
-                END { exit !found }'
+                END { for (i in found) print i }'
+}
+REACHED_FILE=
+reaches_file() { # nr file
+        if [ "$REACHED_FILE" != "$2" ]; then
+                REACHED=$(all_reached "$2")
+                REACHED_FILE=$2
+        fi
+        printf '%s\n' "$REACHED" | grep -qx "$(printf '%x' "$1")"
 }
 reaches() { reaches_file "$1" "$BIN"; }
 

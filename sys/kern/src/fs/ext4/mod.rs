@@ -1077,7 +1077,13 @@ impl FileSystem for Ext4 {
 
     fn create(&mut self, dir: u64, name: &str, mode: u16) -> FsResult<u64> {
         self.begin_op();
-        let r = self.op_create(ino32(dir)?, name, mode);
+        let r = self.op_create(ino32(dir)?, name, S_IFREG | (mode & 0o7777));
+        self.finish(r).map(|i| i as u64)
+    }
+
+    fn mkfifo(&mut self, dir: u64, name: &str, mode: u16) -> FsResult<u64> {
+        self.begin_op();
+        let r = self.op_create(ino32(dir)?, name, S_IFIFO | (mode & 0o7777));
         self.finish(r).map(|i| i as u64)
     }
 

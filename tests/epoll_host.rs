@@ -21,8 +21,8 @@ fn same(a: &u32, b: &u32) -> bool {
 }
 
 /// A probe over a table of target -> bits (absent = dead).
-fn probe(t: &HashMap<u32, u32>) -> impl FnMut(&u32) -> Option<u32> + '_ {
-    move |k| t.get(k).copied()
+fn probe(t: &HashMap<u32, u32>) -> impl FnMut(&u32) -> Option<Probe> + '_ {
+    move |k| t.get(k).map(|&bits| Probe { bits, ..Probe::default() })
 }
 
 #[test]
@@ -143,4 +143,19 @@ fn any_ready_is_level_and_ignores_disarmed() {
     assert!(s.any_ready(probe(&t)));
     s.collect(8, probe(&t));
     assert!(!s.any_ready(probe(&t))); // disarmed by the oneshot
+}
+
+/// The reader empties the target and the writer refills it between two waits:
+/// both scans see "readable", and the second one must still report it.
+#[test]
+fn edge_survives_drain_and_refill_between_waits() {
+    let mut s = EpollSet::new();
+    s.add(3, 1u32, EPOLLIN | EPOLLOUT | EPOLLET, 9, same).unwrap();
+    let at = |drained, filled| move |_: &u32| Some(Probe { bits: EPOLLIN | EPOLLOUT, drained, filled });
+    assert_eq!(s.collect(8, at(0, 0)), vec![(EPOLLIN | EPOLLOUT, 9)]);
+    assert!(s.collect(8, at(0, 0)).is_empty()); // not drained: the old edge
+    assert_eq!(s.collect(8, at(1, 0)), vec![(EPOLLIN, 9)]);
+    assert!(s.collect(8, at(1, 0)).is_empty()); // reported once
+    assert_eq!(s.collect(8, at(1, 1)), vec![(EPOLLOUT, 9)]);
+    assert!(s.collect(8, at(1, 1)).is_empty());
 }

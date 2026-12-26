@@ -186,6 +186,12 @@ pub struct Process {
     /// keeps it, `chdir` changes it -- every path-taking syscall of the
     /// process resolves against it.
     pub cwd: String,
+    /// Root directory (`chroot`), as an absolute path of the real tree; empty
+    /// for the real root.  Inherited by fork and execve.
+    pub root: String,
+    /// Nice value (-20..19), what getpriority reports.  It only moves the
+    /// scheduling level at the ends of its range (see `nice_level`).
+    pub nice: i8,
     /// Flat NUL-separated command line (phase 3.3, for /proc/<pid>/cmdline):
     /// what `execve` received, capped at 512 bytes.  `fork` copies it,
     /// `execve` replaces it, a kernel-born process starts empty (the kernel
@@ -386,7 +392,28 @@ pub fn abs_current(path: &str) -> String {
         Some(p) if !p.cwd.is_empty() => p.cwd.clone(),
         _ => String::from(crate::fs::fsys::cwd()),
     };
-    crate::fs::vfs::normalize(&cwd, path)
+    match current() {
+        Some(p) if !p.root.is_empty() => crate::fs::vfs::normalize_in(&p.root, &cwd, path),
+        _ => crate::fs::vfs::normalize(&cwd, path),
+    }
+}
+
+/// The current process's `chroot` directory, None for the real root (the
+/// VFS's hook: an absolute symlink target starts there).
+pub fn current_root() -> Option<String> {
+    current().and_then(|p| if p.root.is_empty() { None } else { Some(p.root.clone()) })
+}
+
+/// A path of the real tree as the current process names it: the `chroot`
+/// prefix comes off.  None when the path lies outside its root.
+pub fn visible_path(abs: &str) -> Option<String> {
+    let Some(root) = current_root() else { return Some(String::from(abs)) };
+    let rest = abs.strip_prefix(root.as_str())?;
+    match rest.as_bytes().first() {
+        None => Some(String::from("/")),
+        Some(b'/') => Some(String::from(rest)),
+        _ => None,
+    }
 }
 
 /// Iterate over the table, main context only (shell commands: `ps`).
@@ -780,6 +807,8 @@ fn spawn_common(
         signals: SignalState::new(),
         fds: FdTable::with_stdio(),
         cwd,
+        root: String::new(),
+        nice: 0,
         argv: Vec::new(),
         exe: String::new(),
         abi: crate::user::abi::Abi::Prism,
@@ -1000,6 +1029,7 @@ pub fn fork_current(frame: &TrapFrame) -> i64 {
     // carries over as is) -- and its TLS pointers (phase 3.2: the child
     // returns to ring 3 with the parent's FS / GS base; POSIX keeps the
     // alternate stack / thread pointer state across fork).
+    let (root, nice) = (cur.root.clone(), cur.nice);
     let (cwd, brk_base, brk) = (cur.cwd.clone(), cur.brk_base, cur.brk);
     let (fs_base, gs_base) = (cur.fs_base, cur.gs_base);
     let parent_cr3 = cur.aspace.as_ref().map_or(0, |a| a.cr3());
@@ -1055,6 +1085,8 @@ pub fn fork_current(frame: &TrapFrame) -> i64 {
                 c.exe = exe;
                 c.abi = abi;
                 c.umask = umask;
+                c.root = root;
+                c.nice = nice;
                 c.rlim = rlim;
                 c.cred = cred;
                 c.suid = suid;
@@ -1119,12 +1151,99 @@ fn outcome_of(pid: u64) -> Outcome {
 /// Free the kernel stack of a process taken out of the table, then drop the
 /// PCB.  The address space is already gone (zombify took it).
 fn drop_reaped(p: Box<Process>) {
+    if p.tgid == p.pid {
+        crate::user::ptimer::drop_all(p.tgid);
+    }
     // SAFETY: the layout is the one the stack was allocated with; nobody
     // can be running on it (it left the table, the CPU is elsewhere).
     unsafe {
         dealloc(p.kstack, Layout::from_size_align(KSTACK_SIZE, 4096).unwrap());
     }
     drop(p);
+}
+
+/// Park until a child matching `want` (0 = any) dies; zombify flips us back
+/// to Ready and the scheduler (main loop or a peer) switches to us.
+fn park_for_child(want: u64) {
+    // SAFETY: syscall context, IF=0, we are CURRENT.
+    unsafe {
+        let cur = CURRENT;
+        (*cur).wait_pid = want;
+        (*cur).state = State::Waiting;
+        match pick_ready((*cur).pid, u8::MAX) {
+            Some(next) => {
+                cpu_state_for(next);
+                switch_ctx(&mut (*cur).saved, &(*next).saved);
+            }
+            None => switch_to_main(&mut (*cur).saved),
+        }
+        (*CURRENT).state = State::Running;
+    }
+}
+
+/// `waitid(idtype, id, siginfo, options)` (syscall 157): P_ALL 0, P_PID 1,
+/// P_PGID 2; WNOHANG 1, WEXITED 4, WNOWAIT 0x01000000.  Nothing stops or
+/// continues here, so WSTOPPED (2) / WCONTINUED (8) alone find no event.
+/// With WNOHANG and no dead child: 0, and si_signo / si_pid are 0.
+pub fn sys_waitid(idtype: u64, id: u64, info_p: u64, options: u64) -> i64 {
+    const WEXITED: u64 = 4;
+    const WNOWAIT: u64 = 0x0100_0000;
+    if options & !(WNOHANG | 2 | WEXITED | 8 | WNOWAIT) != 0 || options & (2 | WEXITED | 8) == 0 || idtype > 2 {
+        return -EINVAL;
+    }
+    let Some(cur) = current() else { return -EFAULT };
+    let (me, my_pgid) = (cur.tgid, cur.pgid);
+    let pgid = if id == 0 { my_pgid } else { id };
+    let mut si = [0u8; 128];
+    loop {
+        let (mut hit, mut have_kids) = (None, false);
+        // SAFETY: syscall context, IF=0; read-only walk.
+        unsafe {
+            for q in (*addr_of_mut!(TABLE)).iter() {
+                let named = match idtype {
+                    0 => true,
+                    1 => q.pid == id,
+                    _ => q.pgid == pgid,
+                };
+                if q.ppid != me || q.tgid != q.pid || !named {
+                    continue;
+                }
+                have_kids = true;
+                if options & WEXITED != 0 && q.state == State::Zombie {
+                    hit = Some((q.pid, q.cred.uid, wait_status(q.outcome)));
+                    break;
+                }
+            }
+        }
+        if let Some((pid, uid, st)) = hit {
+            let (code, status) = if st & 0x7f == 0 { (1i32, (st >> 8) as i32) } else { (2, (st & 0x7f) as i32) };
+            si[0..4].copy_from_slice(&(signal::SIGCHLD as i32).to_le_bytes());
+            si[8..12].copy_from_slice(&code.to_le_bytes()); // CLD_EXITED / CLD_KILLED
+            si[16..20].copy_from_slice(&(pid as u32).to_le_bytes());
+            si[20..24].copy_from_slice(&uid.to_le_bytes());
+            si[24..28].copy_from_slice(&status.to_le_bytes());
+            if info_p != 0 && !crate::user::fd::copy_out(info_p, 0, &si) {
+                return -EFAULT;
+            }
+            if options & WNOWAIT == 0 {
+                let r = wait_current(pid, 0, WNOHANG, 0);
+                if r < 0 {
+                    return r;
+                }
+            }
+            return 0;
+        }
+        if !have_kids {
+            return -ECHILD;
+        }
+        if options & WNOHANG != 0 {
+            if info_p != 0 && !crate::user::fd::copy_out(info_p, 0, &si) {
+                return -EFAULT;
+            }
+            return 0;
+        }
+        park_for_child(if idtype == 1 { id } else { 0 });
+    }
 }
 
 /// `wait(pid, status_ptr, flags)` (syscall 9) and `wait4(pid, status_ptr,
@@ -1181,22 +1300,7 @@ pub fn wait_current(pid_arg: u64, status_ptr: u64, flags: u64, rusage_ptr: u64) 
             if TRACE_INIT {
                 crate::kprintln!("[trace] wait: pid={} parks for {}", me, want);
             }
-            // Park until a matching child dies; zombify flips us back to
-            // Ready and the scheduler (main loop or a peer) switches to us.
-            // SAFETY: syscall context, IF=0, we are CURRENT.
-            unsafe {
-                let cur = CURRENT;
-                (*cur).wait_pid = want;
-                (*cur).state = State::Waiting;
-                match pick_ready((*cur).pid, u8::MAX) {
-                    Some(next) => {
-                        cpu_state_for(next);
-                        switch_ctx(&mut (*cur).saved, &(*next).saved);
-                    }
-                    None => switch_to_main(&mut (*cur).saved),
-                }
-                (*CURRENT).state = State::Running;
-            }
+            park_for_child(want);
             continue; // re-scan with the fresh table
         };
 
@@ -1528,6 +1632,126 @@ pub fn setprio_current(new: u64) -> i64 {
     let old = p.prio;
     p.prio = new as u8;
     old as i64
+}
+
+/// The scheduling level of a nice value.  The scheduler is strict-priority,
+/// so a level is a big step: ordinary values stay on the default one.
+fn nice_level(nice: i8) -> u8 {
+    match nice {
+        10.. => PRIO_DEFAULT + 1,
+        ..=-10 => PRIO_DEFAULT - 1,
+        _ => PRIO_DEFAULT,
+    }
+}
+
+const ESRCH: i64 = 3;
+const EACCES: i64 = 13;
+const PRIO_PROCESS: u64 = 0;
+const PRIO_PGRP: u64 = 1;
+const PRIO_USER: u64 = 2;
+
+/// Whether `p` is one of the processes `which` / `who` name (`who` 0 = the
+/// caller's own process, group or user).
+fn prio_match(p: &Process, which: u64, who: u64, me: (u64, u64, u32)) -> bool {
+    p.state != State::Zombie
+        && match which {
+            PRIO_PROCESS if who == 0 => p.tgid == me.0,
+            PRIO_PROCESS => p.tgid == who || p.pid == who,
+            PRIO_PGRP => p.pgid == if who == 0 { me.1 } else { who },
+            _ => p.cred.uid == if who == 0 { me.2 } else { who as u32 },
+        }
+}
+
+/// `getpriority(which, who)` (syscall 156): the best nice value among the
+/// processes named, returned as 20 - nice (1..40) like Linux's raw call.
+pub fn sys_getpriority(which: u64, who: u64) -> i64 {
+    if which > PRIO_USER {
+        return -EINVAL;
+    }
+    let Some(cur) = current() else { return -EFAULT };
+    let me = (cur.tgid, cur.pgid, cur.cred.uid);
+    let mut best: Option<i8> = None;
+    // SAFETY: syscall context, IF=0; read-only walk.
+    unsafe {
+        for p in (*addr_of_mut!(TABLE)).iter() {
+            if prio_match(p, which, who, me) {
+                best = Some(best.map_or(p.nice, |b| b.min(p.nice)));
+            }
+        }
+    }
+    best.map_or(-ESRCH, |n| 20 - n as i64)
+}
+
+/// `setpriority(which, who, nice)` (syscall 155).  The nice value is clamped
+/// to -20..19; only root may lower one or touch another user's process.
+pub fn sys_setpriority(which: u64, who: u64, nice: u64) -> i64 {
+    if which > PRIO_USER {
+        return -EINVAL;
+    }
+    let nice = (nice as i32).clamp(-20, 19) as i8;
+    let Some(cur) = current() else { return -EFAULT };
+    let me = (cur.tgid, cur.pgid, cur.cred.uid);
+    let euid = cur.cred.euid;
+    let mut res = -ESRCH;
+    // SAFETY: syscall context, IF=0; only the entries' own fields change.
+    unsafe {
+        for p in (*addr_of_mut!(TABLE)).iter_mut() {
+            if !prio_match(p, which, who, me) {
+                continue;
+            }
+            if euid != 0 && euid != p.cred.uid && euid != p.cred.euid {
+                res = -(usermode::EPERM);
+            } else if euid != 0 && nice < p.nice {
+                res = -EACCES;
+            } else {
+                p.nice = nice;
+                p.prio = nice_level(nice);
+                if res == -ESRCH {
+                    res = 0;
+                }
+            }
+        }
+    }
+    res
+}
+
+/// Raise `sig` in process or thread `id` from the tick (POSIX timers): flips
+/// bits only, no allocation, like `fire_itimers`.  A process-wide signal goes
+/// to the first thread that does not block it, the leader otherwise.  False
+/// when it was already pending (the caller counts an overrun).
+pub fn raise_from_tick(id: u64, sig: u64, rec: signal::SigInfoRec) -> bool {
+    let bit = 1u32 << sig;
+    // SAFETY: tick handler, IF=0, structure unchanged.
+    unsafe {
+        let table = &mut *addr_of_mut!(TABLE);
+        let takes = |p: &Process| p.state != State::Zombie && (p.tgid == id || p.pid == id);
+        let i = table
+            .iter()
+            .position(|p| takes(p) && !(p.leader_exited) && p.signals.blocked & bit == 0)
+            .or_else(|| table.iter().position(|p| takes(p)));
+        let Some(i) = i else { return true };
+        let p = &mut table[i];
+        if p.signals.pending & bit != 0 {
+            return false;
+        }
+        match p.signals.handler_of(sig) {
+            signal::SIG_IGN => return true,
+            0 if p.signals.blocked & bit == 0 => {
+                // Ignored by default: SIGCHLD, SIGCONT, SIGURG, SIGWINCH.
+                if !matches!(sig, signal::SIGCHLD | 18 | signal::SIGURG | signal::SIGWINCH) {
+                    p.signals.dflt_pending |= bit;
+                }
+            }
+            _ => {
+                p.signals.pending |= bit;
+                p.signals.info[sig as usize] = rec;
+            }
+        }
+        if p.state == State::Sleeping {
+            p.state = State::Ready;
+        }
+        true
+    }
 }
 
 /// Wake every sleeper whose deadline is `now_ns` or earlier, and answer the
@@ -2071,6 +2295,7 @@ pub fn clone_current(frame: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid:
     let rlim = cur.rlim;
     let (cred, suid, sgid) = (cur.cred, cur.suid, cur.sgid);
     let (pgid, sid, ctty) = (cur.pgid, cur.sid, cur.ctty);
+    let (root, nice) = (cur.root.clone(), cur.nice);
     let (cwd, tgid, ppid, budget) = (cur.cwd.clone(), cur.tgid, cur.ppid, cur.budget);
     let (fs_base, gs_base) = (if spec.set_tls { tls } else { cur.fs_base }, cur.gs_base);
     let aspace = match cur.aspace.as_ref() {
@@ -2114,6 +2339,8 @@ pub fn clone_current(frame: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid:
                 c.argv = argv;
                 c.exe = exe;
                 c.umask = umask;
+                c.root = root;
+                c.nice = nice;
                 c.rlim = rlim;
                 c.cred = cred;
                 c.suid = suid;
@@ -2464,6 +2691,7 @@ pub fn on_tick(from_user: bool) {
     unsafe {
         wake_due(crate::arch::clock::now_ns());
         fire_itimers(crate::hw::tick::ticks());
+        crate::user::ptimer::tick();
 
         let cur = CURRENT;
         if cur.is_null() {

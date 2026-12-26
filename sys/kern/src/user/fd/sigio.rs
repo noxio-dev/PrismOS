@@ -122,7 +122,7 @@ pub fn scan() {
         let sig = signal_for(d.aio.sig.get()) as u64;
         match owner {
             Owner::Pid(p) => {
-                let rec = SigInfoRec { code: SI_SIGIO, pid: 0, uid: 0, addr: 0 };
+                let rec = SigInfoRec { code: SI_SIGIO, pid: 0, uid: 0, addr: 0, value: 0 };
                 process::post_signal_from(p as u64, sig, rec);
             }
             Owner::Pgrp(g) => {
