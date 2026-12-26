@@ -30,6 +30,8 @@ import sys
 import tempfile
 
 SECTOR = 512
+# the geometry in partition entry 0 of sys/boot/boot0/boot0vbr.S
+CHS_SECTORS = 1024 * 255 * 63
 BOOT1_SECTORS = 16
 BOOT1_MAGIC = 0x31425250  # "PRB1"
 VBR_CODE_OFF = 0x5A       # FAT32 BPB ends here
@@ -153,6 +155,10 @@ def build_boot_fat(work, args, rootfs_img, rootfs_mib):
 
     fat_size = os.path.getsize(img)
     tail_lba = fat_size // SECTOR
+    if tail_lba + BOOT1_SECTORS + loader_sectors > CHS_SECTORS:
+        sys.exit("mkiso: the boot image (%d MiB) is larger than a BIOS can read "
+                 "from an emulated disk (%d MiB)"
+                 % (esp_mib, CHS_SECTORS * SECTOR // (1024 * 1024)))
     struct.pack_into("<Q", boot1, 4, tail_lba + BOOT1_SECTORS)
     struct.pack_into("<I", boot1, 12, loader_sectors)
 

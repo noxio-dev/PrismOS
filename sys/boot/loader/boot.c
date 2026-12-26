@@ -115,7 +115,15 @@ int module_load(const char *path, const char *type, const char *name, const char
     if (plat_alloc(PLAT_ALLOC_MODULE, align_up(size ? size : 1, PAGE), PAGE, &phys) < 0) {
         fs_close(f); *err = "out of memory for the module"; return -1;
     }
-    if (fs_read(f, (void *)phys, size) != (long)size) { fs_close(f); *err = "short read"; return -1; }
+    /* a big one (the live ISO's root image) takes a while: show how far it is */
+    int big = size >= 64 * MiB2;
+    for (uint64_t at = 0; at < size; ) {
+        uint64_t n = size - at < 8 * MiB2 ? size - at : 8 * MiB2;
+        if (big) printf("%3d%%\b\b\b\b", (int)(at * 100 / size));
+        if (fs_read(f, (void *)(phys + at), n) != (long)n) { fs_close(f); *err = "short read"; return -1; }
+        at += n;
+    }
+    if (big) printf("    \b\b\b\b");
     fs_close(f);
     struct prism_module *m = &mods[nmods++];
     memset(m, 0, sizeof *m);

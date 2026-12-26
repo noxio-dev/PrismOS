@@ -69,6 +69,8 @@ static int chs_read_chunk(uint64_t lba, uint32_t count)
     return 0;
 }
 
+static void cd_probe(void);
+
 static int read_chunk(uint64_t lba, uint32_t count)
 {
     if (chs_mode) return chs_read_chunk(lba, count);
@@ -86,12 +88,72 @@ static int read_chunk(uint64_t lba, uint32_t count)
     /* No EDD (El Torito hard-disk emulation): CHS reads from now on. */
     if (chs_init() < 0) return -1;
     chs_mode = 1;
+    cd_probe();
     return chs_read_chunk(lba, count);
+}
+
+/*
+ * El Torito hard-disk emulation reads the CD one 2 KiB sector at a time (under
+ * 1 MB/s in SeaBIOS: twenty minutes for the live root image).  The CD drive
+ * itself also answers EDD reads, in 2 KiB sectors, many at once: find where
+ * the boot image starts on it (int13 AH=4B) and which drive number it has.
+ */
+#define CD_SECTORS 31                   /* per call: fits the bounce buffer */
+static uint32_t cd_drive, cd_base;      /* cd_drive 0: not on a CD */
+
+static int cd_read(uint32_t drive, uint64_t sector, uint32_t count)
+{
+    struct dap *d = (struct dap *)BIOS_SCRATCH;
+    struct bios_regs r = { 0 };
+    d->size = 16; d->zero = 0; d->count = count;
+    d->off = BOUNCE_ADDR & 0xF; d->seg = BOUNCE_ADDR >> 4; d->lba = sector;
+    r.intno = 0x13; r.eax = 0x4200; r.edx = drive; r.esi = BIOS_SCRATCH;
+    bios_call(&r);
+    return r.eflags & FLAG_CF ? -1 : 0;
+}
+
+static void cd_probe(void)
+{
+    static const uint8_t others[] = { 0x9F, 0xEF, 0xFE, 0xFF };
+    uint8_t first[512], *spec = (uint8_t *)BIOS_SCRATCH;
+    struct bios_regs r = { 0 };
+
+    if (chs_read_chunk(0, 1) < 0) return;
+    memcpy(first, (void *)BOUNCE_ADDR, 512);
+    memset(spec, 0, 0x13);
+    spec[0] = 0x13;
+    r.intno = 0x13; r.eax = 0x4B01; r.edx = bios_drive; r.esi = BIOS_SCRATCH;
+    bios_call(&r);
+    if (r.eflags & FLAG_CF) return;
+    uint32_t base = *(uint32_t *)(spec + 4);
+    if (!base) return;
+    /* the drive number is not told: try the usual ones, and only trust the one
+     * that shows our own first sector (it holds the FAT volume's serial) */
+    for (uint32_t i = 0; i < 8 + sizeof others; i++) {
+        uint32_t drive = i < 8 ? 0xE0 + i : others[i - 8];
+        if (drive == bios_drive) continue;
+        memset((void *)BOUNCE_ADDR, 0, 512);
+        if (cd_read(drive, base, 1) == 0 && !memcmp(first, (void *)BOUNCE_ADDR, 512)) {
+            cd_base = base;
+            cd_drive = drive;
+            return;
+        }
+    }
 }
 
 int blk_read(uint64_t lba, uint32_t count, void *buf)
 {
     uint8_t *dst = buf;
+    while (count && cd_drive) {
+        uint32_t skip = lba % 4, n = CD_SECTORS * 4 - skip;
+        if (n > count) n = count;
+        if (cd_read(cd_drive, cd_base + lba / 4, (skip + n + 3) / 4) < 0) {
+            cd_drive = 0;               /* back to the emulated disk */
+            break;
+        }
+        memcpy(dst, (void *)(BOUNCE_ADDR + (uintptr_t)skip * 512), n * 512);
+        dst += n * 512; lba += n; count -= n;
+    }
     while (count) {
         uint32_t n = count > 64 ? 64 : count;
         if (read_chunk(lba, n) < 0) return -1;

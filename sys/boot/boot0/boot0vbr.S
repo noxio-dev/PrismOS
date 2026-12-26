@@ -136,13 +136,14 @@ c_off:      .long 0
 
 /* Partition-table entry 0 (VBR offset 0x1BE = here 0x164).  SeaBIOS's
  * El Torito hard-disk emulation reads its CHS geometry from this entry's
- * "last CHS" field (the emulated drive only supports CHS reads): H=15,
- * S=63, C=1023 -> 1024x16x63 sectors, enough for the whole boot image.
+ * "last CHS" field (the emulated drive only supports CHS reads): H=254,
+ * S=63, C=1023 -> 1024x255x63 sectors, 7.8 GiB: the boot image, whose tail
+ * holds boot1, must fit (tools/mkiso.py checks it).
  * The partition type stays 0 so the FAT volume is still an unpartitioned
  * one for the loader. */
     .org    0x164
     .byte   0x00, 0x00, 0x00, 0x00, 0x00
-    .byte   15, 0xFF, 0xFF
+    .byte   254, 0xFF, 0xFF
     .byte   0, 0, 0, 0, 0, 0, 0, 0
 
 /* DAP at VBR offset 0x1D0 (code starts at 0x5A, so 0x176 bytes in). */
