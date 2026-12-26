@@ -149,10 +149,12 @@ def main():
         crtbegin, init,
     ]
     cmd += [x for x in inputs if x.endswith((".o", ".obj"))]
-    cmd += ["--start-group", libc]
+    # libc last: mlibc has an operator delete of its own, a trap for its own
+    # code, that must not be found before libstdc++'s.
+    cmd += ["--start-group"]
     cmd += [x for x in inputs if not x.endswith((".o", ".obj"))]
     cmd += resolved
-    cmd += [libgcc, "--end-group", crtend, os.path.join(LIBDIR, "crtn.o")]
+    cmd += [libc, libgcc, "--end-group", crtend, os.path.join(LIBDIR, "crtn.o")]
     status = subprocess.call(cmd)
     tmp.cleanup()
     sys.exit(status)

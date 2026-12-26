@@ -294,31 +294,29 @@ impl Ext4 {
     // ------------------------------------------------------------- reading
 
     /// Read `out.len()` bytes starting at byte `in_blk` of block `pblk`
-    /// (running over the following contiguous blocks).  Block-aligned
-    /// ranges that are entirely uncached take one raw device read; the
-    /// rest goes through the cache (phase 1.5: file data is cached).
+    /// (running over the following contiguous blocks).  What the cache lacks
+    /// is read in as few device commands as possible: on a USB stick each
+    /// costs as much as the data.  Short reads are kept in the cache, long
+    /// ones go straight to `out`.
     fn read_run(&mut self, pblk: u64, in_blk: usize, out: &mut [u8]) -> FsResult<()> {
+        const KEEP: usize = 8; // blocks
+        const MAX_RAW: usize = 128 * 1024;
         let bs = self.bs;
-        if in_blk == 0 && out.len() >= bs && out.len() % bs == 0 {
-            let n = (out.len() / bs) as u64;
-            let any_cached = (0..n).any(|k| self.cache.map.contains_key(&(pblk + k)));
-            if !any_cached {
-                // Bounded transfers: one raw read per MAX_RAW bytes instead of the
-                // whole run (a big file is one long contiguous extent).
-                const MAX_RAW: usize = 32 * 1024;
-                let step = core::cmp::max(MAX_RAW / bs, 1) * bs;
-                let (mut off, mut p) = (0usize, pblk);
-                while off < out.len() {
-                    let len = core::cmp::min(step, out.len() - off);
-                    self.read_raw(p, &mut out[off..off + len])?;
-                    off += len;
-                    p += (len / bs) as u64;
-                }
-                return Ok(());
-            }
-        }
+        let last = pblk + ((in_blk + out.len()).div_ceil(bs)) as u64;
         let (mut src, mut skip, mut done) = (pblk, in_blk, 0usize);
         while done < out.len() {
+            let most = (MAX_RAW / bs).max(1) as u64;
+            let miss = (src..last.min(src + most)).take_while(|b| !self.cache.map.contains_key(b)).count();
+            let whole = if skip == 0 { miss.min((out.len() - done) / bs) } else { 0 };
+            if whole > KEEP {
+                self.read_raw(src, &mut out[done..done + whole * bs])?;
+                done += whole * bs;
+                src += whole as u64;
+                continue;
+            }
+            if miss > 1 {
+                self.bread_ahead(src, miss.min(KEEP))?;
+            }
             let b = self.bread(src)?;
             let take = core::cmp::min(bs - skip, out.len() - done);
             out[done..done + take].copy_from_slice(&b[skip..skip + take]);

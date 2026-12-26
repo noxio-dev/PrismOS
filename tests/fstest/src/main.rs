@@ -12,6 +12,7 @@ extern crate alloc;
 // (crate::hw::blk, crate::fs::vfs, crate::fs::ext4): see hw.rs and fs.rs.
 mod fs;
 mod hw;
+mod mem;
 
 use fs::{ext4, vfs};
 use hw::blk::{BlkError, BlockDev, SECTOR};

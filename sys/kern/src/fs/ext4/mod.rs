@@ -67,7 +67,31 @@ pub(crate) enum BlkKind {
 struct Cache {
     map: BTreeMap<u64, (Vec<u8>, BlkKind)>,
     dirty: BTreeSet<u64>,
+    /// Blocks asked for again since `hand` last went by: eviction spares
+    /// them once.  Read-once data leaves first, the inode tables and the
+    /// directories that every open walks stay.
+    hot: BTreeSet<u64>,
+    /// Where the next search for a victim starts.
+    hand: u64,
     cap: usize,
+}
+
+impl Cache {
+    /// Make room for one block: the first clean one from `hand` on that was
+    /// not asked for again.  Two rounds, the first may only clear marks.
+    fn evict(&mut self) {
+        for _ in 0..3 {
+            for &b in self.map.range(self.hand..).map(|(b, _)| b) {
+                if self.dirty.contains(&b) || self.hot.remove(&b) {
+                    continue;
+                }
+                self.map.remove(&b);
+                self.hand = b + 1;
+                return;
+            }
+            self.hand = 0;
+        }
+    }
 }
 
 /// The metadata changed since the last journal commit: what the next
@@ -265,7 +289,7 @@ impl Ext4 {
             gdt_dirty: BTreeSet::new(),
             txn: Txn::default(),
             log_stale: false,
-            cache: Cache { map: BTreeMap::new(), dirty: BTreeSet::new(), cap },
+            cache: Cache { map: BTreeMap::new(), dirty: BTreeSet::new(), hot: BTreeSet::new(), hand: 0, cap },
             ext_cache: None,
             gen_counter: 0x9E37_79B9,
             csum_checked: Cell::new(0),
@@ -416,10 +440,7 @@ impl Ext4 {
 
     fn cache_insert(&mut self, blk: u64, data: Vec<u8>, dirty: bool, data_kind: bool) {
         if !self.cache.map.contains_key(&blk) && self.cache.map.len() >= self.cache.cap {
-            let victim = self.cache.map.keys().find(|k| !self.cache.dirty.contains(k)).copied();
-            if let Some(v) = victim {
-                self.cache.map.remove(&v);
-            }
+            self.cache.evict();
         }
         let kind = if data_kind { BlkKind::Data } else { BlkKind::Meta };
         if dirty {
@@ -448,12 +469,24 @@ impl Ext4 {
             return Err(FsError::Corrupt);
         }
         if let Some((b, _)) = self.cache.map.get(&blk) {
+            self.cache.hot.insert(blk);
             return Ok(b.clone());
         }
         let mut buf = vec![0u8; self.bs];
         self.dev.read(blk * self.spb, &mut buf)?;
         self.cache_insert(blk, buf.clone(), false, false);
         Ok(buf)
+    }
+
+    /// Bring `n` consecutive blocks, none of them cached, into the cache with
+    /// one device command.
+    fn bread_ahead(&mut self, blk: u64, n: usize) -> FsResult<()> {
+        let mut buf = vec![0u8; n * self.bs];
+        self.read_raw(blk, &mut buf)?;
+        for (i, b) in buf.chunks_exact(self.bs).enumerate() {
+            self.cache_insert(blk + i as u64, b.to_vec(), false, false);
+        }
+        Ok(())
     }
 
     /// Read a block that is known to be a directory leaf of `dir`,

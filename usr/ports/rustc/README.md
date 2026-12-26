@@ -5,13 +5,15 @@ ports/rustc/
 ├── build.sh              fetch → patch → check → compiler or std → stage → test
 ├── patch_std.py          std's per-system lists learn `prismos`
 ├── check_abi.py          the libc module against mlibc's headers
+├── cmake/                 what cmake has to know about PrismOS (llvm stage)
 ├── prism-rustc-ld        the linker rustc calls (static PIE on libc.a)
 ├── overlay/
 │   ├── base_prismos.rs             compiler: base target options
 │   ├── x86_64_unknown_prismos.rs   compiler: the tier-3 target
 │   ├── libc_prismos_mod.rs         libc crate: types, constants, functions
 │   └── libc_mlibc_{mod,unistd}.rs  libc crate: the mlibc environment
-└── rusttest/rusttest.rs  std's PrismOS-dependent parts, one PASS/FAIL each
+├── rusttest/rusttest.rs  std's PrismOS-dependent parts, one PASS/FAIL each
+└── llvmtest/llvmtest.cpp LLVM used on PrismOS the way rustc uses it
 ```
 
 Rust 1.100.1, running on the build host, for the target
@@ -41,6 +43,26 @@ sh usr/ports/rustc/build.sh stage test      # build/rustc-out/rusttest
 make rusttest                               # run it on PrismOS in QEMU
 ```
 
+## LLVM for PrismOS
+
+The first half of rustc running on PrismOS itself:
+
+```
+sh usr/ports/rustc/build.sh --jobs 1 stage llvm     # build/llvm-prismos/lib
+sh usr/ports/rustc/build.sh stage llvmtest
+make llvmtest                                       # run it on PrismOS in QEMU
+```
+
+It takes hours; stopped, it resumes where it was. It needs the compiler stage's
+host LLVM (for `llvm-tblgen` and `llvm-config`), builds x86 only, and only the
+libraries rustc links. LLVM's sources are not changed: `-D__managarm__` selects
+the code LLVM already has for another mlibc system.
+
+`make llvmtest` passes: on PrismOS, LLVM parses and optimizes two modules in two
+threads and writes their object files, PrismOS's `ld` links them, the program
+runs. For C++ programs `prism-rustc-ld` puts libc after libstdc++: mlibc has an
+`operator delete` of its own that aborts.
+
 ## The libc module
 
 Rust reads no C header, so `overlay/libc_prismos_mod.rs` repeats mlibc's
@@ -60,7 +82,8 @@ offset, and rustc for the same ones.
 
 ## Known gaps
 
-- `rustc` and `cargo` on PrismOS itself: needs LLVM built for PrismOS.
+- `rustc` and `cargo` on PrismOS itself: LLVM works there (above), rustc itself
+  is not built for PrismOS yet.
 - Programs are static; `dylib` and `proc-macro` crates for the target are not
   supported by `prism-rustc-ld`.
 - crates.io's `libc` does not know PrismOS: a crate that depends on it needs

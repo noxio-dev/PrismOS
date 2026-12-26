@@ -459,11 +459,16 @@ rusttest: $B/$(NAME)-dev.img
 bigmaptest: $B/$(NAME)-dev.img $B/kernel
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/bigmap_test.py $< "$(QEMU)"
 
+# LLVM on PrismOS (after the port's llvm and llvmtest stages): it compiles a
+# program there, the native ld links it, it runs.
+llvmtest: $B/$(NAME)-dev.img $B/kernel
+	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/llvm_test.py $< "$(QEMU)"
+
 # The kernel mounts the volume it came from, next to the disk of another Linux.
 roottest: $B/$(NAME)-dev.img
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/root_test.py $< "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
 
-.PHONY: run-dev devtest gittest rusttest bigmaptest roottest
+.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest roottest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);
