@@ -16,6 +16,21 @@ index 8e981a3c..78f77343 100644
  else
  	error('No sysdeps defined for OS: ' + host_machine.system())
  endif
+diff --git a/options/ansi/generic/file-io.cpp b/options/ansi/generic/file-io.cpp
+index 90c31608..9a4cb63b 100644
+--- a/options/ansi/generic/file-io.cpp
++++ b/options/ansi/generic/file-io.cpp
+@@ -422,6 +422,10 @@ int abstract_file::_save_pos() {
+ 	if (_type == stream_type::file_like && _bufmode != buffer_mode::no_buffer) {
+ 		off_t new_offset;
+ 		auto seek_offset = (off_t(__offset) - off_t(__io_offset));
++		// PrismOS: nothing to move.  The descriptor may have become a pipe
++		// since its type was looked up (dup2 in a child process).
++		if (!seek_offset)
++			return 0;
+ 		if (int e = io_seek(seek_offset, SEEK_CUR, &new_offset); e) {
+ 			__status_bits |= __MLIBC_ERROR_BIT;
+ 			if(!mlibc::processIsExiting.load(std::memory_order_relaxed))
 diff --git a/options/glibc/generic/resolv.cpp b/options/glibc/generic/resolv.cpp
 index 475cc370..87994279 100644
 --- a/options/glibc/generic/resolv.cpp
@@ -1531,9 +1546,18 @@ index 092790a0..30dabad6 100644
  
  pid_t wait4(pid_t pid, int *status, int options, struct rusage *ru) {
 diff --git a/options/posix/generic/unistd.cpp b/options/posix/generic/unistd.cpp
-index 1810415d..460ac83f 100644
+index 1810415d..a0220627 100644
 --- a/options/posix/generic/unistd.cpp
 +++ b/options/posix/generic/unistd.cpp
+@@ -814,7 +814,7 @@ constexpr auto staticSysconfValues = [] {
+ 	    // {_SC_AIO_MAX, AIO_MAX},
+ 	    // {_SC_AIO_PRIO_DELTA_MAX, AIO_PRIO_DELTA_MAX},
+ 	    {_SC_ARG_MAX,
+-	     2097152}, // On linux, it is defined to 2097152 in most cases, so define it to be 2097152
++	     524288}, // PrismOS: MAX_ARG_BYTES in sys/kern/src/user/elf.rs
+ 	    {_SC_ATEXIT_MAX, SYSCONF_NO_LIMIT},
+ 	    {_SC_BC_BASE_MAX, BC_BASE_MAX},
+ 	    {_SC_BC_DIM_MAX, BC_DIM_MAX},
 @@ -981,23 +981,28 @@ long sysconf(int number) {
  			mlibc::infoLogger() << "\e[31mmlibc: sysconf(_SC_AVPHYS_PAGES) returns fallback value 1024\e[39m" << frg::endlog;
  			return 1024;

@@ -73,7 +73,7 @@ CHECKS = [
 
 
 
-def verbose_variant(build, root_size):
+def verbose_variant(build, root_size, scripts=None):
     """The dev image as built boots with kernel_options="splash": the console
     is the framebuffer only, so the keyboard menu of /etc/rc waits for a key
     on a screen nobody drives and the serial line stays silent.  Like
@@ -98,6 +98,11 @@ def verbose_variant(build, root_size):
     with open(ks, "w") as f:
         f.write("#!/bin/sh\n# dev test: no interactive keymap menu\nexit 0\n")
     os.chmod(ks, 0o755)
+    # more files for the guest: {path in the image: content}
+    for path, text in (scripts or {}).items():
+        with open(os.path.join(vroot, path), "w") as f:
+            f.write(text)
+        os.chmod(os.path.join(vroot, path), 0o755)
     mkimage = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "..", "tools", "mkimage.py")
     subprocess.run([sys.executable, mkimage,

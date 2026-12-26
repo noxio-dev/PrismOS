@@ -13,7 +13,7 @@ PrismOS is a UNIX-like operating system built from the ground up:
   signals, pipes), a VFS with tmpfs and journaled ext4 (read/write, crash
   recovery, commits grouped for up to one second) and inotify.
 - **Network**: IPv4 and IPv6, TCP, UDP, DHCP and DNS over virtio-net, with
-  `curl` and HTTPS.
+  `curl`, `git` and HTTPS.
 - **Desktop**: Xorg with evdev input and Mesa (software GLX), started at boot
   with XFCE on xfwm4 (or twm): panel, menu, settings and desktop icons, plus
   xfce4-terminal, Thunar (files), Geany (code), Mousepad (text), Ristretto
@@ -48,6 +48,7 @@ itself.
 | 6.1 – 6.3 | Virtual memory: VMAs, lazy allocation, demand paging, per-process memory accounting | done |
 | 6.4 – 6.7 | Swap partition, page reclaim, OOM killer, in-kernel tests | done |
 | – | Network: TCP/IP (IPv4, IPv6), DHCP, DNS, sockets, curl with HTTPS | done |
+| – | git: commits, merges, submodules, clones over HTTPS (`make git`, `make gittest`) | done |
 | – | Xorg desktop: DRM/KMS, evdev, twm, xterm, glxgears, keyboard layouts (`setxkbmap`) | done |
 | – | XFCE desktop: GTK3, xfwm4, panel, menu, settings (`make xfce`) | done |
 | – | Desktop programs: desktop icons, terminal, file manager, code and text editors, task manager, picture viewer (`make xfce-apps`) | done |

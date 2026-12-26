@@ -117,6 +117,10 @@ Phase 5 — self-hosting
   - `make gccnative`; `devroot.sh` merges `build/gcc-native-out` into the dev tree and installs the cross gcc's `*libgcc` spec (`-lgcc_s`) as the native driver's `specs`; `DEV_ROOT_SIZE` 256 → 512; `tests/dev_test.py` has the three QEMU checks
   - what the self-host exposed in the rest of the system: the ELF loader's relocation cap (`MAX_RELOCS` 1 << 16 → 1 << 22, cc1 is a static-PIE with hundreds of thousands of relative relocations); a `read()` of a regular file moves up to 256 KiB (`MAX_RW_FILE`; gcc reads its `specs` with one `read()` and the old 4 KiB cap truncated it); mlibc sysdeps `Madvise` (no-op, gcc's GC) and `Sysinfo` (from `/proc/meminfo`, so `sysconf(_SC_PHYS_PAGES)` is real)
 
+- [x] git 2.98.0 on PrismOS (`usr/ports/git`, `make git`, `make gittest`), to fetch the sources; the port also needed:
+  - [x] a directory's entries are listed once and handed out from that list: deleting while reading skipped some of them (`rmdir` then failed)
+  - [x] `execve` takes 512 KiB of arguments and environment, 128 KiB per string (was 64 arguments): long link lines and `sh -c` recipes
+  - [ ] creating a file costs a journal commit (about 10 ms or more): group the metadata operations like the data, before building large trees
 - [ ] Phase 5.3 — native build tools: `make`, `sh`, `tar`, `gzip`, a source tree on the ext4 disk (ideally with real `MAP_SHARED` and a page cache)
 - [ ] Phase 5.4 — rebuild the userspace natively, then the kernel's C parts (loader)
 - [ ] Phase 5.5 — the Rust kernel: native `rustc` / `cargo` (the hardest; keep for last or defer)

@@ -40,6 +40,8 @@ $B/root.wad: FORCE
 # re-run the root, not keep whatever the previous run happened to copy.
 $B/root.curl: FORCE
 	@echo 'WITH_CURL=$(WITH_CURL)' > $@.new; cmp -s $@.new $@ || mv $@.new $@; rm -f $@.new
+$B/root.git: FORCE
+	@echo 'WITH_GIT=$(WITH_GIT)' > $@.new; cmp -s $@.new $@ || mv $@.new $@; rm -f $@.new
 $B/root.openssh: FORCE
 	@echo 'WITH_OPENSSH=$(WITH_OPENSSH)' > $@.new; cmp -s $@.new $@ || mv $@.new $@; rm -f $@.new
 .PHONY: FORCE
@@ -225,6 +227,11 @@ $B/root.stamp: $B/kernel $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf
 		cp -a $B/curl-out/root/. $B/root/; \
 		echo "  curl   /usr/bin/curl, /etc/ssl/certs/ca-certificates.crt"; \
 	fi
+	# git (/usr/bin/git, /usr/libexec/git-core), see mk/ports.mk.
+	if [ "$(WITH_GIT)" = 1 ]; then \
+		cp -a $B/git-out/root/. $B/root/; \
+		echo "  git    /usr/bin/git"; \
+	fi
 	# Xorg (opt-in, make WITH_XORG=1 root): the server, its modules, libdrm.so.2
 	# and xorg.conf from build/xserver-out/root, xkbcomp and the xkb data from
 	# build/xkbcomp-out/root.  The server execs xkbcomp at start-up and writes
@@ -370,6 +377,7 @@ WITH_XORG ?= 1
 # OpenSSH is part of the root only when asked for (see its block above).
 $B/root.stamp: $(if $(filter 1,$(WITH_OPENSSH)),$B/openssh.stamp)
 $B/root.stamp: $(if $(filter 1,$(WITH_CURL)),$B/curl.stamp)
+$B/root.stamp: $(if $(filter 1,$(WITH_GIT)),$B/git.stamp)
 $B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$B/xf86-input-evdev.stamp)
 # GLib and GTK3's dependencies are optional: in the image once they are built
 $B/root.stamp: $(if $(filter 1,$(WITH_XORG)),$(wildcard $B/glib.stamp $B/gtk-deps.stamp $B/gtk3.stamp $B/xfwm4.stamp $B/xfce.stamp $B/xfce-apps.stamp))
@@ -381,6 +389,9 @@ $B/root.stamp: $B/root.openssh
 endif
 ifeq ($(origin WITH_CURL),command line)
 $B/root.stamp: $B/root.curl
+endif
+ifeq ($(origin WITH_GIT),command line)
+$B/root.stamp: $B/root.git
 endif
 
 $B/root.xorg: FORCE
@@ -431,7 +442,11 @@ run-dev-kvm: $B/$(NAME)-dev.img $(DATA_IMG)
 devtest: $B/$(NAME)-dev.img
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/dev_test.py $< "$(QEMU)"
 
-.PHONY: run-dev devtest
+# git in the guest.  ONLINE=1 adds clones over HTTPS from GitHub.
+gittest: $B/$(NAME)-dev.img
+	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) ONLINE=$(ONLINE) $(PYTHON) -u tests/git_test.py $< "$(QEMU)"
+
+.PHONY: run-dev devtest gittest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);

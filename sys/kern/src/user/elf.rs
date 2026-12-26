@@ -62,10 +62,17 @@ const HEAD_MAX: usize = 64 * 1024;
 const COPY_CHUNK: usize = 64 * 1024;
 /// Largest memory footprint of the loaded segments.
 const MAX_IMAGE_SPAN: u64 = 64 * 1024 * 1024;
-/// Limits on what `execve` copies onto the new stack.
-pub const MAX_ARGS: usize = 64;
-pub const MAX_STRING: usize = 4096;
-pub const MAX_ARG_BYTES: usize = 24 * 1024;
+/// Limits on what `execve` copies onto the new stack: half of it for all the
+/// arguments and the environment, their pointers included (`arg_cost`).  mlibc's
+/// `sysconf(_SC_ARG_MAX)` says the same.
+pub const MAX_ARG_BYTES: usize = ELF_STACK_SIZE as usize / 2;
+/// One string: Linux's limit, since `sh -c` takes a whole recipe as one.
+pub const MAX_STRING: usize = 128 * 1024;
+
+/// What one argument takes of `MAX_ARG_BYTES`: the string, its NUL, its pointer.
+pub fn arg_cost(s: &[u8]) -> usize {
+    s.len() + 1 + 8
+}
 const MAX_PHDRS: usize = 32;
 // Phase 5.2: a static-PIE of gcc's size (cc1 / cc1plus) carries hundreds of
 // thousands of R_X86_64_RELATIVE entries (vtables, tables of pointers); the
@@ -749,10 +756,7 @@ fn build_stack(
     phdr: Option<u64>,
     phnum: usize,
 ) -> Result<u64, ExecError> {
-    if argv.len() > MAX_ARGS || envp.len() > MAX_ARGS {
-        return Err(ExecError::TooBig);
-    }
-    let total: usize = argv.iter().chain(envp.iter()).map(|s| s.len() + 1).sum::<usize>() + execfn.len() + 1;
+    let total: usize = argv.iter().chain(envp.iter()).map(|s| arg_cost(s)).sum::<usize>() + execfn.len() + 1;
     if total > MAX_ARG_BYTES {
         return Err(ExecError::TooBig);
     }
