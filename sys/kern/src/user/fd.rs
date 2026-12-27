@@ -112,6 +112,10 @@ pub(crate) mod sigio;
 pub(crate) mod at;
 /// pread / pwrite / fstatfs / flock.
 pub(crate) mod pos;
+#[path = "fd/reclock.rs"]
+mod reclock;
+#[path = "fd/reclock_core.rs"]
+mod reclock_core;
 /// Named pipes (mknodat and the open side).
 pub(crate) mod fifo;
 
@@ -540,7 +544,9 @@ impl FdInner {
         while self.slots.len() <= new {
             self.slots.push(None);
         }
-        self.slots[new] = Some(Slot { desc: d, cloexec: false });
+        if let Some(old) = self.slots[new].replace(Slot { desc: d, cloexec: false }) {
+            reclock::closed(self, &old.desc);
+        }
         true
     }
 
@@ -548,7 +554,10 @@ impl FdInner {
     fn close(&mut self, fd: usize) -> bool {
         match self.slots.get_mut(fd) {
             Some(slot @ Some(_)) => {
-                *slot = None;
+                let old = slot.take();
+                if let Some(old) = old {
+                    reclock::closed(self, &old.desc);
+                }
                 true
             }
             _ => false,
@@ -575,9 +584,9 @@ impl FdInner {
     /// rest as POSIX says.  Returns how many were closed.
     pub fn close_exec(&mut self) -> usize {
         let mut n = 0;
-        for s in self.slots.iter_mut() {
-            if matches!(s, Some(x) if x.cloexec) {
-                *s = None;
+        for i in 0..self.slots.len() {
+            if matches!(&self.slots[i], Some(x) if x.cloexec) {
+                self.close(i);
                 n += 1;
             }
         }
@@ -588,7 +597,15 @@ impl FdInner {
     /// descriptors: the last clone of each is what closes the file / pipe
     /// end).  Leaves the table empty; a zombie holds nothing open.
     fn release_all(&mut self) {
+        reclock::table_gone(self);
         self.slots.clear();
+    }
+}
+
+/// A table dropped without `release`: a new one may get its address.
+impl Drop for FdInner {
+    fn drop(&mut self) {
+        reclock::table_gone(self);
     }
 }
 
@@ -1860,6 +1877,13 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> i64 {
                 None => return -EBADF,
             };
             sigio::fcntl(&desc, cmd, arg)
+        }
+        reclock::F_GETLK | reclock::F_SETLK | reclock::F_SETLKW => {
+            let desc = match cur.fds.get(fd as usize) {
+                Some(d) => d,
+                None => return -EBADF,
+            };
+            reclock::fcntl(&desc, cmd, arg)
         }
         _ => -EINVAL,
     }

@@ -1,0 +1,15 @@
+[package]
+name = "rustix"
+version = "1.1.4"
+edition = "2021"
+description = "Stands in for crates.io's rustix in cargo on PrismOS"
+license = "GPL-3.0-or-later"
+
+[features]
+default = ["std"]
+std = []
+fs = []
+termios = []
+
+[dependencies]
+libc = "0.2"

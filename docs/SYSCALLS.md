@@ -84,7 +84,7 @@ Linux-like, x86-64 `syscall` instruction:
 | 17 | `dup(fd)` | |
 | 26 | `dup2(old, new)` | |
 | 18 | `pipe(int *fds)` | |
-| 27 | `fcntl(fd, cmd, arg)` | `F_DUPFD`, `F_DUPFD_CLOEXEC`, `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL` (`O_NONBLOCK`, `O_APPEND`, `O_ASYNC`), `F_SETOWN` / `F_GETOWN` / `F_SETSIG` / `F_GETSIG` (SIGIO, below) |
+| 27 | `fcntl(fd, cmd, arg)` | `F_DUPFD`, `F_DUPFD_CLOEXEC`, `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL` (`O_NONBLOCK`, `O_APPEND`, `O_ASYNC`), `F_SETOWN` / `F_GETOWN` / `F_SETSIG` / `F_GETSIG` (SIGIO, below); record locks `F_GETLK`, `F_SETLK`, `F_SETLKW`: owned by the process, dropped when it closes any descriptor of the file, no `EDEADLK` |
 | 28 | `getdents(fd, buf, len)` | |
 | 19 | `stat(path, st)` | follows the final symlink |
 | 58 | `lstat(path, st)` | does not follow the final symlink |

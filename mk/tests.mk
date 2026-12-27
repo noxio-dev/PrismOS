@@ -175,6 +175,13 @@ openflagstest:
 	rustc --edition 2021 --test tests/open_flags_host.rs -o $(B)/open_flags_host
 	$(B)/open_flags_host --test-threads=1
 
+# Host-side tests of fcntl's record locks (no QEMU needed).
+.PHONY: reclocktest
+reclocktest:
+	mkdir -p $(B)
+	rustc --edition 2021 --test tests/reclock_host.rs -o $(B)/reclock_host
+	$(B)/reclock_host
+
 # Host-side tests of the terminal window size logic behind TIOCGWINSZ /
 # TIOCSWINSZ (phase 4.4: bash's tcsetwinsize; no QEMU needed).
 .PHONY: winsizetest

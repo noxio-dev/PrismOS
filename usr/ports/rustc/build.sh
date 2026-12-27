@@ -29,6 +29,7 @@
 #                    PrismOS (hours; stopped, it resumes where it was)
 #   rustc            rustc for PrismOS, one static program (after llvm; long);
 #                    CHECK=1 only type-checks it
+#   cargo            cargo for PrismOS (after rustc); CHECK=1 as well
 #   llvmtest         a program on those libraries, build/llvm-prismos/llvmtest
 #
 # Environment / flags:
@@ -65,7 +66,7 @@ while [ $# -gt 0 ]; do
         --src)    SRC=$2; shift 2 ;;
         --jobs)   JOBS=$2; shift 2 ;;
         stage)    STAGE=$2; shift 2 ;;
-        list)     echo "fetch patch check configure compiler std stage test llvm llvmtest rustc"; exit 0 ;;
+        list)     echo "fetch patch check configure compiler std stage test llvm llvmtest rustc cargo"; exit 0 ;;
         *) echo "usage: $0 [--prefix dir] [--src dir] [--jobs n] [stage <name>|list]" >&2; exit 2 ;;
         esac
 done
@@ -285,8 +286,8 @@ do_std() {
         }
         do_patch
         do_configure
-        say std "library/std for $TARGET, compiler kept"
-        xpy --keep-stage 0 library/std --target "$TARGET"
+        say std "std, proc_macro and test for $TARGET, compiler kept"
+        xpy --keep-stage 0 library --target "$TARGET"
 }
 
 # ---- stage: stage ----------------------------------------------------------
@@ -418,6 +419,47 @@ do_llvmtest() {
         say llvmtest "$O; run it on PrismOS with \`make llvmtest\`"
 }
 
+# the host's cargo, building for PrismOS in the current directory
+native_cargo() {
+        CROSS=$PREFIX/bin/x86_64-prismos
+        # shellcheck disable=SC2086
+        env RUSTC="$OUT/bin/rustc" RUSTC_BOOTSTRAP=1 CARGO_HOME="$NATIVE/cargo-home" \
+                CARGO_TARGET_X86_64_UNKNOWN_PRISMOS_LINKER="$PORT/prism-rustc-ld" \
+                PRISM_PREFIX="$PREFIX" \
+                CC_x86_64_unknown_prismos="$CROSS-gcc" CXX_x86_64_unknown_prismos="$CROSS-g++" \
+                AR_x86_64_unknown_prismos="$CROSS-ar" \
+                "$WORK/build/x86_64-unknown-linux-gnu/stage0/bin/cargo" \
+                "$([ -n "$CHECK" ] && echo check || echo build)" --offline --release \
+                --target "$TARGET" -j "$JOBS" $CARGO_ARGS "$@"
+}
+
+# ---- stage: cargo ----------------------------------------------------------
+# cargo for PrismOS, whole: its C libraries come with their crates, OpenSSL
+# is the openssl port's.
+do_cargo() {
+        SSL=$REPO/build/openssl-out/sysroot/usr
+        ls "$OUT"/lib/rustlib/x86_64-unknown-linux-gnu/lib/libproc_macro-*.rlib >/dev/null 2>&1 || {
+                echo "ports/rustc: needs the rustc stage first" >&2
+                exit 1
+        }
+        [ -f "$SSL/lib/libssl.a" ] || { echo "ports/rustc: needs the openssl port" >&2; exit 1; }
+        python3 -B "$PORT/patch_cargo.py" "$SRC/rustc-$RUST_VER-src" "$SRC/libc-$LIBC_VER" \
+                "$PORT" "$NATIVE/cargo-src"
+        cd "$NATIVE/cargo-src"
+        # shellcheck disable=SC2086
+        CARGO_TARGET_DIR="$NATIVE/cargo-target" \
+        CARGO_TARGET_X86_64_UNKNOWN_PRISMOS_RUSTFLAGS="-Ctarget-feature=+crt-static" \
+        CFLAGS_x86_64_unknown_prismos="-w -ffunction-sections -fdata-sections" \
+        X86_64_UNKNOWN_PRISMOS_OPENSSL_DIR="$SSL" OPENSSL_STATIC=1 LIBZ_SYS_STATIC=1 \
+        CFG_RELEASE="$RUST_VER" CFG_RELEASE_CHANNEL=stable \
+                native_cargo ${CARGO_PACKAGES:--p cargo --bin cargo --features vendored-libgit2,curl/static-curl}
+        [ -z "$CARGO_PACKAGES$CHECK" ] || return 0
+        mkdir -p "$NATIVE/dist/usr/bin"
+        "$PREFIX/bin/x86_64-prismos-strip" -o "$NATIVE/dist/usr/bin/cargo" \
+                "$NATIVE/cargo-target/$TARGET/release/cargo"
+        say cargo "$(du -h "$NATIVE/dist/usr/bin/cargo" | cut -f1)"
+}
+
 # ---- stage: rustc ----------------------------------------------------------
 # The compiler that runs on PrismOS, built by the host's stage1 with cargo
 # alone: bootstrap would first judge that stage1 out of date.
@@ -437,7 +479,7 @@ do_rustc() {
                 cp -a "$STAGE1/$HSTD/." "$OUT/$HSTD/"
         fi
         R=$SRC/rustc-$RUST_VER-src
-        python3 "$PORT/patch_rustc.py" "$R" "$SRC/libc-$LIBC_VER" "$PORT" "$NATIVE/src"
+        python3 -B "$PORT/patch_rustc.py" "$R" "$SRC/libc-$LIBC_VER" "$PORT" "$NATIVE/src"
         # LLVM's configuration, answered by a program of the host
         cat > "$NATIVE/llvm-config.new" <<SH
 #!/bin/sh
@@ -456,30 +498,22 @@ SH
         VERSION=$("$OUT/bin/rustc" --version | cut -d' ' -f2-)
         cd "$NATIVE/src"
         # shellcheck disable=SC2086
-        env RUSTC="$OUT/bin/rustc" RUSTC_BOOTSTRAP=1 CARGO_HOME="$NATIVE/cargo-home" \
-                CARGO_TARGET_DIR="$NATIVE/target" \
-                CARGO_TARGET_X86_64_UNKNOWN_PRISMOS_LINKER="$PORT/prism-rustc-ld" \
-                CARGO_TARGET_X86_64_UNKNOWN_PRISMOS_RUSTFLAGS="-Ctarget-feature=+crt-static -Zon-broken-pipe=kill" \
-                PRISM_PREFIX="$PREFIX" \
-                CC_x86_64_unknown_prismos="$CROSS-gcc" CXX_x86_64_unknown_prismos="$CROSS-g++" \
-                AR_x86_64_unknown_prismos="$CROSS-ar" \
-                LLVM_CONFIG="$NATIVE/llvm-config" LLVM_RUSTLLVM=1 LLVM_COMPILER_IS_GNU_LIKE=1 \
-                LLVM_STATIC_STDCPP="$("$CROSS-g++" -print-file-name=libstdc++.a)" \
-                CFG_RELEASE="$RUST_VER" CFG_RELEASE_CHANNEL=stable \
-                CFG_VERSION="$VERSION" CFG_DISABLE_UNSTABLE_FEATURES=1 \
-                CFG_COMPILER_HOST_TRIPLE="$TARGET" CFG_LIBDIR_RELATIVE=lib \
-                REAL_LIBRARY_PATH_VAR=LD_LIBRARY_PATH REAL_LIBRARY_PATH="$LD_LIBRARY_PATH" \
-                CFG_DEFAULT_CODEGEN_BACKEND=llvm RUSTC_INSTALL_BINDIR=bin \
-                "$WORK/build/x86_64-unknown-linux-gnu/stage0/bin/cargo" \
-                "$([ -n "$CHECK" ] && echo check || echo build)" --offline --release \
-                --target "$TARGET" -j "$JOBS" \
-                ${CARGO_PACKAGES:--p rustc-main --features llvm} $CARGO_ARGS
+        CARGO_TARGET_DIR="$NATIVE/target" \
+        CARGO_TARGET_X86_64_UNKNOWN_PRISMOS_RUSTFLAGS="-Ctarget-feature=+crt-static -Zon-broken-pipe=kill" \
+        LLVM_CONFIG="$NATIVE/llvm-config" LLVM_RUSTLLVM=1 LLVM_COMPILER_IS_GNU_LIKE=1 \
+        LLVM_STATIC_STDCPP="$("$CROSS-g++" -print-file-name=libstdc++.a)" \
+        CFG_RELEASE="$RUST_VER" CFG_RELEASE_CHANNEL=stable \
+        CFG_VERSION="$VERSION" CFG_DISABLE_UNSTABLE_FEATURES=1 \
+        CFG_COMPILER_HOST_TRIPLE="$TARGET" CFG_LIBDIR_RELATIVE=lib \
+        REAL_LIBRARY_PATH_VAR=LD_LIBRARY_PATH REAL_LIBRARY_PATH="$LD_LIBRARY_PATH" \
+        CFG_DEFAULT_CODEGEN_BACKEND=llvm RUSTC_INSTALL_BINDIR=bin \
+                native_cargo ${CARGO_PACKAGES:--p rustc-main --features llvm}
         [ -z "$CARGO_PACKAGES$CHECK" ] || return 0
 
         # what goes on PrismOS's disk: rustc, its linker, std
         D=$NATIVE/dist/usr
         L=$D/lib/rustlib/$TARGET
-        rm -rf "$NATIVE/dist"
+        rm -rf "$D/lib/rustlib" "$D/bin/rustc" "$D/bin/rust-ld"
         mkdir -p "$D/bin" "$L/lib"
         "$CROSS-strip" -o "$D/bin/rustc" "$NATIVE/target/$TARGET/release/rustc-main"
         cp "$PORT/rust-ld" "$D/bin/"
@@ -508,5 +542,6 @@ test)      do_test ;;
 llvm)      do_llvm ;;
 llvmtest)  do_llvmtest ;;
 rustc)     do_rustc ;;
+cargo)     do_cargo ;;
 *) echo "ports/rustc: unknown stage '$STAGE' (see: $0 list)" >&2; exit 2 ;;
 esac

@@ -429,7 +429,7 @@ DEV_ROOT_SIZE ?= 2048
 DEVROOT_SCRIPT := usr/ports/toolchain/devroot.sh
 
 devroot: $B/root-dev.stamp
-$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $(DEVROOT_SCRIPT) $(wildcard $B/rustc-prismos/dist/usr/bin/rustc)
+$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $(DEVROOT_SCRIPT) $(wildcard $B/rustc-prismos/dist/usr/bin/*)
 	sh $(DEVROOT_SCRIPT) $(abspath $(TOOLCHAIN)) $(abspath $B/root) $(abspath $B/root-dev) $(abspath $B/gcc-native-out) \
                 $(abspath $B/rustc-prismos/dist)
 	touch $@
@@ -475,7 +475,11 @@ roottest: $B/$(NAME)-dev.img
 rustctest: $B/$(NAME)-dev.img $B/kernel
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/rustc_test.py $< "$(QEMU)"
 
-.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest roottest
+# cargo on PrismOS (after the port's cargo stage).  ONLINE=1 adds crates.io.
+cargotest: $B/$(NAME)-dev.img $B/kernel
+	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) ONLINE=$(ONLINE) $(PYTHON) -u tests/cargo_test.py $< "$(QEMU)"
+
+.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest roottest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);

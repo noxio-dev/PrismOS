@@ -42,26 +42,31 @@ echo "rustc: the end"
 """
 
 
-def main():
-    if len(sys.argv) < 2:
-        sys.exit(__doc__)
-    build = os.path.dirname(os.path.abspath(sys.argv[1]))
-    files = {"root/hello.rs": HELLO, "usr/bin/rustcrun": SCRIPT,
-             "boot/kernel/kernel": open(os.path.join(build, "kernel"), "rb").read()}
-    if not os.path.exists(os.path.join(build, "root-dev", "usr", "bin", "rustc")):
-        sys.exit("no rustc in the dev image (build.sh stage rustc, then make dev)")
+def run(argv, tool, script, files, end, more=()):
+    """Boot the dev image of argv[1] with `files` and `script` added, run it
+    until it prints `end`; return the text and what was missing."""
+    build = os.path.dirname(os.path.abspath(argv[1]))
+    if not os.path.exists(os.path.join(build, "root-dev", "usr", "bin", tool)):
+        sys.exit("no %s in the dev image (build.sh stage %s, then make dev)" % (tool, tool))
+    with open(os.path.join(build, "kernel"), "rb") as f:
+        files = {**files, "usr/bin/rustcrun": script, "boot/kernel/kernel": f.read()}
     image = verbose_variant(build, int(os.environ.get("DEV_ROOT_SIZE", "2048")), files)
-    qemu = sys.argv[2] if len(sys.argv) > 2 else "qemu-system-x86_64"
+    qemu = argv[2] if len(argv) > 2 else "qemu-system-x86_64"
     cmd = [qemu] + kvm_flags() + [
         "-snapshot", "-m", os.environ.get("TEST_MEM", "2048M"), "-smp", "2",
         "-display", "none", "-no-reboot",
         "-chardev", "stdio,id=ser,signal=off", "-serial", "chardev:ser",
         "-device", "ahci,id=ahci0",
         "-drive", "id=boot,file=%s,format=raw,if=none" % image,
-        "-device", "ide-hd,drive=boot,bus=ahci0.0"]
-    text, missing = run_vm(cmd, [(SHELL_PROMPT, "rustcrun\r", 1)],
-                           ["rustc: the end"],
-                           int(os.environ.get("TEST_TIMEOUT", "150")), autologin=True)
+        "-device", "ide-hd,drive=boot,bus=ahci0.0", *more]
+    return run_vm(cmd, [(SHELL_PROMPT, "rustcrun\r", 1)], [end],
+                  int(os.environ.get("TEST_TIMEOUT", "150")), autologin=True)
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    text, missing = run(sys.argv, "rustc", SCRIPT, {"root/hello.rs": HELLO}, "rustc: the end")
     n = text.count(OUTPUT)
     if missing or n != 2:
         print("\nFAIL: rustc, %d of 2 programs" % n)

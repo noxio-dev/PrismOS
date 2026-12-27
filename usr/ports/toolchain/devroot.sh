@@ -25,7 +25,7 @@
 #   <root-tree>         build/root           (the tree `make root` produced)
 #   <dev-tree>          build/root-dev       (written; replaced when present)
 #   <gcc-native-out>    build/gcc-native-out (phase 5.2: cc1, cc1plus, gcc, g++ ...; optional)
-#   <rustc-dist>        build/rustc-prismos/dist (rustc, rust-ld, std; optional)
+#   <rustc-dist>        build/rustc-prismos/dist (rustc, rust-ld, std, cargo; optional)
 
 set -eu
 
@@ -162,7 +162,7 @@ fi
 if [ -n "$RUSTC" ] && [ -x "$RUSTC/usr/bin/rustc" ]; then
 	cp -a "$RUSTC/usr"/. "$DEV/usr"/
 	printf 'rustc=yes\n' >> "$DEV/usr/share/prismos/dev-image"
-	say rustc "rustc, rust-ld and std merged from $RUSTC"
+	say rustc "$(ls "$RUSTC/usr/bin" | tr '\n' ' ')and std merged from $RUSTC"
 fi
 
 # --- size: report it; the image's root partition is DEV_ROOT_SIZE in the Makefile --

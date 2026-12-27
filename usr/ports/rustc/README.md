@@ -5,7 +5,9 @@ ports/rustc/
 ├── build.sh              fetch → patch → check → compiler or std → stage → test
 ├── patch_std.py          std's per-system lists learn `prismos`
 ├── patch_rustc.py        the compiler that runs on PrismOS: sources and crates
-├── crates/ctrlc          an empty replacement for that crate
+├── patch_cargo.py        the same for cargo
+├── port_tree.py          what those two share
+├── crates/               small replacements: ctrlc (rustc), rustix (cargo)
 ├── check_abi.py          the libc module against mlibc's headers
 ├── cmake/                 what cmake has to know about PrismOS (llvm stage)
 ├── prism-rustc-ld        the linker rustc calls (static PIE on libc.a)
@@ -93,6 +95,25 @@ driver is no shared library), finds its sysroot from its own path, calls
 without it. It has the version string of the host's rustc, or it would refuse the
 std built by that one.
 
+## cargo for PrismOS
+
+```
+CHECK=1 sh usr/ports/rustc/build.sh --jobs 1 stage cargo    # types only, minutes
+sh usr/ports/rustc/build.sh --jobs 1 stage cargo            # after stage rustc
+make dev                                                    # into the dev image
+make cargotest                                              # ONLINE=1: crates.io
+```
+
+cargo 0.101 whole, network and git included. curl, libgit2, libssh2, nghttp2,
+zlib and SQLite are compiled from their crates, OpenSSL is the openssl port's
+(`build/openssl-out`). `patch_cargo.py` teaches two crates PrismOS and puts
+`crates/rustix`, the dozen functions cargo's crates call, in the place of rustix.
+It takes about 17 minutes and 1.8 GB of memory with one job; `cargo` is 33 MB.
+
+`make cargotest` passes: on PrismOS, cargo builds a project with a library and a
+build script, runs it, finds nothing to do the second time, runs `cargo test`,
+and with `ONLINE=1` fetches a crate from crates.io.
+
 ## The libc module
 
 Rust reads no C header, so `overlay/libc_prismos_mod.rs` repeats mlibc's
@@ -112,7 +133,8 @@ offset, and rustc for the same ones.
 
 ## Known gaps
 
-- `cargo` is not built for PrismOS.
+- No `rustdoc` on PrismOS: `cargo test` ends with an error at the doc tests of a
+  library (`cargo test --lib` does not run them).
 - rustc on PrismOS cannot load procedural macros (`#[derive(Serialize)]`): it is
   a static program, they are shared libraries.
 - Programs are static; `dylib` and `proc-macro` crates for the target are not
