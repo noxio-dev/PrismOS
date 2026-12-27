@@ -128,7 +128,9 @@ Phase 5 — self-hosting
   - [x] rustc 1.100.1 compiles, links and runs a Rust program on PrismOS, in the dev image (`make rustctest`)
   - [x] cargo 0.101 builds, runs and tests projects there, crates.io included (`make cargotest`); it needed fcntl's record locks in the kernel (`user/fd/reclock.rs`, for SQLite)
   - [x] the kernel: `make kernel` runs on PrismOS, the machine boots the result (`make selfkerneltest`)
-  - [ ] the rest of the image there: the boot loader (clang and lld-link today), the modules, the ports
+  - [x] the boot loader, BIOS and UEFI: gcc and GNU ld only (12 or later; `tools/elf2efi.py` writes the PE file), built on PrismOS and booted (`make selfloadertest`, `make loadertest`)
+  - [ ] the native binutils are 2.44, the cross ones 2.47: PrismOS's `as` still takes `/` for a comment
+  - [ ] the rest of the image there: the modules, the ports, the image itself (`mke2fs`, `mtools`)
   - [ ] procedural macros (rustc is static and cannot load them), `rustdoc`
 - [ ] Phase 5.6 — full bootstrap: PrismOS builds PrismOS, with a test comparing the produced binaries
 

@@ -4,15 +4,18 @@
 """
 PrismOS builds its own kernel: the working tree goes into the dev image, `make
 kernel` runs there under QEMU, the machine reboots on the result, and the new
-kernel must be the one that answers.  Takes minutes.
+kernel must be the one that answers.  Takes minutes.  With PART=loader, the
+boot loader instead: built there, brought back on a second disk, and
+tests/loader_test.py boots it here, BIOS and UEFI.
 (sh usr/ports/rustc/build.sh stages rustc and cargo, make dev.)
 
-    tests/kernel_on_prismos_test.py build/prismos-dev.img [qemu]
+    tests/kernel_on_prismos_test.py build/prismos-dev.img [qemu [ovmf_code ovmf_vars]]
 """
 import os
 import re
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -37,6 +40,45 @@ sleep 60
 """
 
 
+LOADER = ("boot0.bin", "boot1.bin", "boot0vbr.bin", "loader.bin", "loader.efi")
+LOADER_SCRIPT = """#!/bin/sh
+export HOME=/root
+cd /root/PrismOS
+uname -a
+time make %s >/tmp/out 2>&1
+r=$?
+[ $r = 0 ] || tail -40 /tmp/out
+grep -c gcc /tmp/out
+mkdir -p /mnt; mount -t ext4 disk1 /mnt
+(cd build && ls -l %s && cp %s /mnt) || r=1
+umount /mnt; sync
+[ $r = 0 ] && echo "make: ok"
+echo "loader: the end"
+""" % (" ".join("build/" + f for f in LOADER), " ".join(LOADER), " ".join(LOADER))
+
+
+def loader(files):
+    with tempfile.TemporaryDirectory(prefix="loader-out.") as tmp:
+        disk = os.path.join(tmp, "out.img")
+        subprocess.run(["mke2fs", "-q", "-t", "ext4", "-E", "root_owner=0:0", disk, "32M"],
+                       check=True)
+        text, missing = run(sys.argv, "gcc", LOADER_SCRIPT, files, "loader: the end", more=[
+            "-drive", "id=out,file=%s,format=raw,if=none,snapshot=off" % disk,
+            "-device", "ide-hd,drive=out,bus=ahci0.1"])
+        if missing or "make: ok" not in text:
+            sys.exit("\nFAIL: loader built on PrismOS")
+        out = os.path.join(tmp, "out")
+        os.mkdir(out)
+        for f in LOADER:
+            subprocess.run(["debugfs", "-R", "dump /%s %s" % (f, os.path.join(out, f)), disk],
+                           check=True, stderr=subprocess.DEVNULL)
+        print("\nloader built on PrismOS, booting it", flush=True)
+        qemu = sys.argv[2] if len(sys.argv) > 2 else "qemu-system-x86_64"
+        sys.exit(subprocess.run([sys.executable, os.path.join(HERE, "loader_test.py"), out,
+                                 os.path.join(REPO, "build", "kernel"), qemu,
+                                 *sys.argv[3:5]]).returncode)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -48,6 +90,8 @@ def main():
         if os.path.isfile(path) and not os.path.islink(path):
             with open(path, "rb") as f:
                 files["root/PrismOS/" + n] = f.read()
+    if os.environ.get("PART") == "loader":
+        loader(files)
     # typed after the reboot; the words it prints are not in it
     again = 'echo "after: $(uname -v)"; cargo --version; echo "kernel: the" end\r'
     os.environ.setdefault("TEST_TIMEOUT", "900")

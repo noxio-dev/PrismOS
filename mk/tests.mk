@@ -1,7 +1,12 @@
 #- Automated test targets
 
 test: $B/$(NAME).img
-	$(PYTHON) -u tests/boot_test.py $< "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
+	ROOT_SIZE=$(ROOT_SIZE) $(PYTHON) -u tests/boot_test.py $< "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
+
+# The boot loader's picker, prompt, Lua and hand-over, BIOS and UEFI.
+loadertest: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/loader.efi $B/root.stamp
+	$(PYTHON) -u tests/loader_test.py $B $B/kernel "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
+.PHONY: loadertest
 
 # VFS + ext4 against real images, checked with e2fsck (no QEMU needed).
 fstest:

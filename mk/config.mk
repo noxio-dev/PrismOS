@@ -2,11 +2,10 @@
 
 NAME      := prismos
 ifeq ($(origin CC),default)
-CC        := clang
+CC        := gcc
 endif
 AS        := gcc
 LD        := ld
-LLD_LINK  ?= lld-link
 PYTHON    ?= python3
 CARGO     ?= cargo
 CARGOFLAGS ?=
@@ -66,4 +65,4 @@ MCOPY       ?= mcopy
 ESPIMG_SIZE ?= 32M
 
 B         := build
-CCRES     := $(shell $(CC) -print-resource-dir)/include
+CCRES     := $(shell $(CC) -print-file-name=include)

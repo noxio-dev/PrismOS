@@ -2,7 +2,7 @@
 /* Copyright (c) 2026 noxio-dev */
 #include <setjmp.h>
 
-#if defined(_WIN32)
+#if defined(PRISM_EFI)
 /* Win64 ABI: callee saved rbx rbp rdi rsi r12-r15 xmm6-xmm15 */
 __attribute__((naked)) int setjmp(jmp_buf b)
 {

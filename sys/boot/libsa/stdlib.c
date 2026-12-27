@@ -256,3 +256,12 @@ double strtod(const char *s, char **end)
     if (end) *end = (char *)p;
     return neg ? -v : v;
 }
+
+/* gcc calls this for __builtin_popcountll.  libgcc's has the System V ABI,
+ * which the UEFI loader does not use. */
+int __popcountdi2(long long v)
+{
+    int n = 0;
+    for (unsigned long long u = v; u; u &= u - 1) n++;
+    return n;
+}

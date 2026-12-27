@@ -1,14 +1,19 @@
 #- BIOS and UEFI bootloaders, libsa, Lua, and graphics assets
 
+# gcc and GNU ld only: PrismOS has both and builds its own loader.
 COMMON_CFLAGS := -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables \
-                 -fno-math-errno -mno-red-zone -O2 -g0 -Wall -Wextra \
+                 -fcf-protection=none -fno-strict-aliasing -fno-math-errno -mno-red-zone -O2 -g0 -Wall -Wextra \
                  -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers \
                  -nostdinc -isystem sys/boot/libsa/include -isystem $(CCRES) \
                  -I sys/include -I sys/boot/loader -I contrib/lua
-BIOS_CFLAGS := -target x86_64-unknown-none-elf -fno-pic -fno-pie -mcmodel=small \
+# min-pagesize: the BIOS data lives in the first page, gcc takes it for NULL
+BIOS_CFLAGS := --param=min-pagesize=0 -fno-pic -fno-pie -mcmodel=small \
                $(COMMON_CFLAGS) -I sys/boot/bios -DPRISM_BIOS
-EFI_CFLAGS  := -target x86_64-unknown-windows -fshort-wchar -mno-stack-arg-probe \
+# UEFI calls with Microsoft's ABI
+EFI_CFLAGS  := -mabi=ms -fpie -fshort-wchar \
                $(COMMON_CFLAGS) -I sys/boot/efi -DPRISM_EFI
+# no-tree-loop...: gcc would turn memset's loop into a call to memset
+LIBSA_FLAGS := -fno-builtin -fno-tree-loop-distribute-patterns
 LUA_FLAGS   := -w -include sys/boot/loader/lua_prism.h
 
 LIBSA_SRCS  := $(addprefix sys/boot/libsa/,string.c stdlib.c printf.c math.c stdio.c setjmp.c)
@@ -63,9 +68,9 @@ $B/bios/contrib/lua/%.o: contrib/lua/%.c sys/boot/loader/lua_prism.h
 	@mkdir -p $(@D)
 	$(CC) $(BIOS_CFLAGS) $(LUA_FLAGS) -c -o $@ $<
 
-$B/bios/boot/libsa/%.o: sys/boot/libsa/%.c
+$B/bios/sys/boot/libsa/%.o: sys/boot/libsa/%.c
 	@mkdir -p $(@D)
-	$(CC) $(BIOS_CFLAGS) -fno-builtin -c -o $@ $<
+	$(CC) $(BIOS_CFLAGS) $(LIBSA_FLAGS) -c -o $@ $<
 
 $B/bios/%.o: %.c
 	@mkdir -p $(@D)
@@ -79,9 +84,9 @@ $B/efi/contrib/lua/%.o: contrib/lua/%.c sys/boot/loader/lua_prism.h
 	@mkdir -p $(@D)
 	$(CC) $(EFI_CFLAGS) $(LUA_FLAGS) -c -o $@ $<
 
-$B/efi/boot/libsa/%.o: sys/boot/libsa/%.c
+$B/efi/sys/boot/libsa/%.o: sys/boot/libsa/%.c
 	@mkdir -p $(@D)
-	$(CC) $(EFI_CFLAGS) -fno-builtin -c -o $@ $<
+	$(CC) $(EFI_CFLAGS) $(LIBSA_FLAGS) -c -o $@ $<
 
 $B/efi/%.o: %.c
 	@mkdir -p $(@D)
@@ -109,9 +114,9 @@ $B/loader.bin: $(BIOS_OBJS) sys/boot/bios/loader.ld
 
 # ---- UEFI loader -----------------------------------------------------------
 
-$B/loader.efi: $(EFI_OBJS)
-	$(LLD_LINK) /subsystem:efi_application /entry:efi_main /nodefaultlib /machine:x64 \
-                /base:0x400000 /dynamicbase /opt:ref /out:$@ $(EFI_OBJS)
+$B/loader.efi: $(EFI_OBJS) sys/boot/efi/loader.ld tools/elf2efi.py
+	$(LD) -m elf_x86_64 -nostdlib -pie --no-dynamic-linker -z noexecstack -z norelro --build-id=none -T sys/boot/efi/loader.ld -o $B/loader-efi.elf $(EFI_OBJS)
+	$(PYTHON) tools/elf2efi.py $B/loader-efi.elf $@
 
 # ---- kernel ------------------------------------------------------------------
 

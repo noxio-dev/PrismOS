@@ -50,4 +50,5 @@ help:
 	@echo "  make run-iso                 Boot the ISO image in QEMU"
 	@echo ""
 	@echo "Tests:"
+	@echo "  make loadertest              The boot loader alone, BIOS and UEFI (seconds)"
 	@echo "  make test / fstest / bintest / selfhosttest / busyboxtest / bashtest"

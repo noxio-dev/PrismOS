@@ -181,7 +181,7 @@ def main():
             "-chardev", "stdio,id=ser,signal=off", "-serial", "chardev:ser"]
     print("note: QEMU runs with %s" % ("KVM" if use_kvm else "TCG (software emulation)"),
           flush=True)
-    tmp = tempfile.mkdtemp()
+    tmp = tempfile.mkdtemp(dir=os.path.dirname(os.path.abspath(image)))   # GiBs: not in a RAM /tmp
     work = os.path.join(tmp, "disk.img")
     fswork = os.path.join(tmp, "fsdisk.img")
 
@@ -333,9 +333,10 @@ def main():
         # The tree the image embeds must follow the root it was copied
         # from: a newer kernel / app build (root.stamp) means the copy --
         # and the image -- are stale.
-        stamp = os.path.join(build, "root.stamp")
-        if not fresh and os.path.exists(stamp):
-            fresh = os.path.getmtime(stamp) > os.path.getmtime(img)
+        for part in ("root.stamp", "esp.stamp", "loader.bin"):
+            stamp = os.path.join(build, part)
+            if not fresh and os.path.exists(stamp):
+                fresh = os.path.getmtime(stamp) > os.path.getmtime(img)
         if fresh:
             if os.path.exists(vroot):
                 shutil.rmtree(vroot)
@@ -353,7 +354,9 @@ def main():
                             "--boot1", os.path.join(build, "boot1.bin"),
                             "--loader", os.path.join(build, "loader.bin"),
                             "--esp-dir", os.path.join(build, "esp"),
-                            "--root-dir", vroot, "-o", img], check=True)
+                            "--root-dir", vroot,
+                            "--root-size", os.environ.get("ROOT_SIZE", "2048"),
+                            "-o", img], check=True)
         return img
 
     def make_rescue():

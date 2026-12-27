@@ -364,7 +364,7 @@ pm32_entry:
     /* PML4, PDPT and 4 page directories, 6 pages in all */
     movl    $PT_BASE, %edi
     xorl    %eax, %eax
-    movl    $(6 * 4096 / 4), %ecx
+    movl    $(6 * 1024), %ecx
     rep     stosl
 
     movl    $(PT_BASE + 0x1000 + 3), PT_BASE            /* PML4[0] -> PDPT  */
