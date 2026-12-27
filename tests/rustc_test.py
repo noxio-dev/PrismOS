@@ -42,9 +42,10 @@ echo "rustc: the end"
 """
 
 
-def run(argv, tool, script, files, end, more=()):
+def run(argv, tool, script, files, end, more=(), steps=()):
     """Boot the dev image of argv[1] with `files` and `script` added, run it
-    until it prints `end`; return the text and what was missing."""
+    until it prints `end`; return the text and what was missing.  With `steps`
+    (run_vm's, after the first) the guest may reboot."""
     build = os.path.dirname(os.path.abspath(argv[1]))
     if not os.path.exists(os.path.join(build, "root-dev", "usr", "bin", tool)):
         sys.exit("no %s in the dev image (build.sh stage %s, then make dev)" % (tool, tool))
@@ -54,12 +55,12 @@ def run(argv, tool, script, files, end, more=()):
     qemu = argv[2] if len(argv) > 2 else "qemu-system-x86_64"
     cmd = [qemu] + kvm_flags() + [
         "-snapshot", "-m", os.environ.get("TEST_MEM", "2048M"), "-smp", "2",
-        "-display", "none", "-no-reboot",
+        "-display", "none", *([] if steps else ["-no-reboot"]),
         "-chardev", "stdio,id=ser,signal=off", "-serial", "chardev:ser",
         "-device", "ahci,id=ahci0",
         "-drive", "id=boot,file=%s,format=raw,if=none" % image,
         "-device", "ide-hd,drive=boot,bus=ahci0.0", *more]
-    return run_vm(cmd, [(SHELL_PROMPT, "rustcrun\r", 1)], [end],
+    return run_vm(cmd, [(SHELL_PROMPT, "rustcrun\r", 1), *steps], [end],
                   int(os.environ.get("TEST_TIMEOUT", "150")), autologin=True)
 
 

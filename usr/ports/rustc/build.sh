@@ -53,6 +53,7 @@ OUT=$REPO/build/rustc-out
 HOST_LLVM=$WORK/build/x86_64-unknown-linux-gnu/llvm
 LLVM_OBJ=$REPO/build/llvm-prismos
 NATIVE=$REPO/build/rustc-prismos
+KTARGET=x86_64-unknown-none
 JOBS=$(nproc 2>/dev/null || echo 2)
 [ "$JOBS" -gt 8 ] && JOBS=8
 RUST_VER=${RUST_VER:-1.100.1}
@@ -286,8 +287,9 @@ do_std() {
         }
         do_patch
         do_configure
-        say std "std, proc_macro and test for $TARGET, compiler kept"
-        xpy --keep-stage 0 library --target "$TARGET"
+        # In one go: every run starts from an empty sysroot.
+        say std "std, proc_macro and test for $TARGET, core and alloc for $KTARGET, compiler kept"
+        xpy --keep-stage 0 library --target "$TARGET,$KTARGET"
 }
 
 # ---- stage: stage ----------------------------------------------------------
@@ -518,6 +520,17 @@ SH
         "$CROSS-strip" -o "$D/bin/rustc" "$NATIVE/target/$TARGET/release/rustc-main"
         cp "$PORT/rust-ld" "$D/bin/"
         cp "$OUT/lib/rustlib/$TARGET/lib/"*.rlib "$OUT/lib/rustlib/$TARGET/lib/"*.rmeta "$L/lib/"
+        if [ -d "$OUT/lib/rustlib/$KTARGET/lib" ]; then     # to build the kernel
+                rm -rf "$D/lib/rustlib/$KTARGET"
+                mkdir -p "$D/lib/rustlib/$KTARGET" "$NATIVE/dist/root/.cargo"
+                # rustc would look for rust-lld
+                cat > "$NATIVE/dist/root/.cargo/config.toml" <<TOML
+[target.$KTARGET]
+linker = "ld"
+rustflags = ["-C", "linker-flavor=ld"]
+TOML
+                cp -r "$OUT/lib/rustlib/$KTARGET/lib" "$D/lib/rustlib/$KTARGET/"
+        fi
         printf '.section .init_array, "aw", @init_array\n.balign 8\n.quad _init\n.section .note.GNU-stack, "", @progbits\n' |
                 "$CROSS-gcc" -x assembler -c -o "$L/init.o" -
         say rustc "$NATIVE/dist: $(du -sh "$NATIVE/dist" | cut -f1)"

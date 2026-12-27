@@ -84,7 +84,7 @@ It takes about 50 minutes and 1.3 GB of memory with one job. Work done is kept i
 
 `make rustctest` passes: on PrismOS, rustc compiles a program that uses
 collections, a thread and a caught panic, `rust-ld` links it with PrismOS's
-`ld`, and it runs, with and without `-O`. It takes 241 MB of the dev image; the
+`ld`, and it runs, with and without `-O`. With the kernel's `core` it takes 360 MB of the dev image; the
 normal image does not have it.
 
 It does not use rustc's bootstrap, which would rebuild the host's compiler and
@@ -113,6 +113,15 @@ It takes about 17 minutes and 1.8 GB of memory with one job; `cargo` is 33 MB.
 `make cargotest` passes: on PrismOS, cargo builds a project with a library and a
 build script, runs it, finds nothing to do the second time, runs `cargo test`,
 and with `ONLINE=1` fetches a crate from crates.io.
+
+## The kernel, on PrismOS
+
+`make selfkerneltest` passes: the working tree is copied into the dev image,
+`make kernel` runs there, the machine reboots on the kernel it
+built. The `std` stage builds `core` and `alloc` for `x86_64-unknown-none`, and
+`/root/.cargo/config.toml` in the image names `ld` as the linker (rustc's own
+choice, `rust-lld`, is not there). On the build host the same tools need
+1 min 30 and 754 MB for one pass; `make kernel` does two.
 
 ## The libc module
 

@@ -161,6 +161,7 @@ fi
 # --- rustc, its linker script and std, when the port's rustc stage built them ---
 if [ -n "$RUSTC" ] && [ -x "$RUSTC/usr/bin/rustc" ]; then
 	cp -a "$RUSTC/usr"/. "$DEV/usr"/
+	[ -d "$RUSTC/root" ] && cp -a "$RUSTC/root"/. "$DEV/root"/
 	printf 'rustc=yes\n' >> "$DEV/usr/share/prismos/dev-image"
 	say rustc "$(ls "$RUSTC/usr/bin" | tr '\n' ' ')and std merged from $RUSTC"
 fi

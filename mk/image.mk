@@ -479,7 +479,11 @@ rustctest: $B/$(NAME)-dev.img $B/kernel
 cargotest: $B/$(NAME)-dev.img $B/kernel
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) ONLINE=$(ONLINE) $(PYTHON) -u tests/cargo_test.py $< "$(QEMU)"
 
-.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest roottest
+# PrismOS builds its own kernel (`make kernel` in the guest) and reboots on it.
+selfkerneltest: $B/$(NAME)-dev.img $B/kernel
+	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/kernel_on_prismos_test.py $< "$(QEMU)"
+
+.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest roottest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);
