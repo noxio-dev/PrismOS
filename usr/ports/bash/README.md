@@ -4,7 +4,7 @@
 ports/bash/
 ├── build.sh     the port: fetch → the prism-cc driver → configure / make
 │                (bash + bundled readline + bundled termcap) → stage
-│                (stripped, the cross strip; the termcap, the host tic)
+│                (stripped, the cross strip; the termcap, tic)
 │                → verify (loader contract + symbols, prism_emu smoke,
 │                the static shape at the deliverable)
 └── README.md    this file
@@ -28,7 +28,7 @@ There is no ncurses dependency.  `bash_cv_termcap_lib=gnutermcap` tells
 configure to choose the bundled termcap instead of probing `-ltermcap` /
 `-ltinfo` / `-lncurses` (which mlibc does not have and the port does not
 want to build again).  The one thing the image owes that termcap is a
-database: `build/bash-out/termcap` is compiled by the **host** `tic -C`
+database: `build/bash-out/termcap` is compiled by `tic -C`
 (terminfo → termcap) from [`ports/nano/prism.src`](../nano/prism.src),
 the faithful description of the console; `make root` installs it as
 `/etc/termcap`.  Without it bash still runs, but readline falls back to a

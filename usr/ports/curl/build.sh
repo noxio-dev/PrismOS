@@ -231,7 +231,7 @@ do_build() {
             LDFLAGS="-L$SSLSYS/usr/lib" \
             PKG_CONFIG=false \
         "$WORK/src/configure" \
-                --build="$(sh "$WORK/src/config.guess")" --host=x86_64-prismos \
+                --build="$(sh "$REPO/usr/ports/toolchain/guess.sh" "$WORK/src/config.guess")" --host=x86_64-prismos \
                 --prefix=/usr --sysconfdir=/etc \
                 --disable-shared --enable-static --disable-dependency-tracking \
                 --with-openssl="$SSLSYS/usr" \

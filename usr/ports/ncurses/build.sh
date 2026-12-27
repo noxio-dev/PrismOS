@@ -22,7 +22,7 @@ while [ $# -gt 0 ]; do
         --src)    SRC=$2; shift 2 ;;
         --jobs)   JOBS=$2; shift 2 ;;
         stage)    STAGE=$2; shift 2 ;;
-        list)     echo "fetch cc curses stage"; exit 0 ;;
+        list)     echo "fetch cc curses tic stage"; exit 0 ;;
         *) echo "usage: $0 [--prefix dir] [--src dir] [--jobs n] [stage <name>|list]" >&2; exit 2 ;;
     esac
 done
@@ -56,10 +56,17 @@ fetch_tar() {
     echo "ports/ncurses: no libc.a in sysroot -- run make mlibc first" >&2
     exit 1
 }
-command -v tic >/dev/null || {
-    echo "ports/ncurses: no host tic -- install ncurses-bin" >&2
-    exit 1
-}
+# On PrismOS the tic this port builds; elsewhere the host's, a PrismOS program
+# would not run.
+if [ "$(uname -s)" = PrismOS ]; then
+    TIC=$OUT/tic
+else
+    TIC=tic
+    command -v tic >/dev/null || {
+        echo "ports/ncurses: no host tic -- install ncurses-bin" >&2
+        exit 1
+    }
+fi
 
 do_fetch() {
     mkdir -p "$SRC"
@@ -119,7 +126,7 @@ compile() {
 }
 
 link() {
-    out= objs= archives= libs= ldirs= srcs= tmpobjs= wflags= ldflags=
+    out= objs= archives= libs= ldirs= srcs= tmpobjs= wflags= ldflags= xflags=
     mode=${PRISM_LINK_MODE:-static}
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -133,7 +140,8 @@ link() {
                     wflags="$wflags $w"
                 done
                 IFS=$oifs; shift ;;
-            -I*|-D*|-U*|-g*|-O*|-f*|-W*|-m*|-pedantic*|-std*|-c|-pedantic) shift ;;
+            -I*|-D*|-U*) xflags="$xflags $1"; shift ;;
+            -g*|-O*|-f*|-W*|-m*|-pedantic*|-std*|-c|-pedantic) shift ;;
             -L) ldirs="$ldirs $2"; shift 2 ;;
             -L*) ldirs="$ldirs ${1#-L}"; shift ;;
             -l) libs="$libs $2"; shift 2 ;;
@@ -165,7 +173,7 @@ link() {
     [ -n "$out" ] || out=a.out
     for f in $srcs; do
         o=$(mktemp "$(dirname "$0")/prism-cc.XXXXXX")
-        if ! "$CCRAW" $BASE -nostdinc -isystem "$GCCINC" -isystem "$SYSROOT/usr/include" -c "$f" -o "$o"; then
+        if ! "$CCRAW" $BASE -nostdinc -isystem "$GCCINC" -isystem "$SYSROOT/usr/include" $xflags -c "$f" -o "$o"; then
             rm -f "$o"; exit 1
         fi
         objs="$objs $o"; tmpobjs="$tmpobjs $o"
@@ -221,7 +229,7 @@ do_curses() {
     rm -rf "$WORK/ncurses-obj"
     mkdir -p "$WORK/ncurses-obj"
     cd "$WORK/ncurses-obj"
-    BUILD=$(sh "$SRC/ncurses-$NCURSES_VER/config.guess")
+    BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$SRC/ncurses-$NCURSES_VER/config.guess")
     BUILD_CC=$(command -v cc || command -v clang)
     say curses "configure --host=x86_64-prismos"
     env CC="$WORK/prism-cc" \
@@ -250,6 +258,45 @@ do_curses() {
     make -j1 install.libs DESTDIR="$WORK/sysroot" > "$WORK/ncurses-install.log" 2>&1 || { tail -20 "$WORK/ncurses-install.log"; exit 1; }
 }
 
+# tic alone of ncurses's programs, linked with the static library: PrismOS
+# compiles its terminfo entries and bash's termcap with it.
+do_tic() {
+    src=$SRC/ncurses-$NCURSES_VER
+    obj=$WORK/ncurses-obj
+    rm -rf "$WORK/tic"
+    mkdir -p "$WORK/tic"
+    cd "$WORK/tic"
+    say tic "tic"
+    # what progs/Makefile generates
+    sh "$src/progs/MKtermsort.sh" awk "$src/include/Caps" > termsort.h
+    cat > transform.h <<'EOF'
+#ifndef __TRANSFORM_H
+#define __TRANSFORM_H 1
+#include <progs.priv.h>
+extern bool same_program(const char *, const char *);
+#define PROG_CAPTOINFO "captoinfo"
+#define PROG_INFOTOCAP "infotocap"
+#define PROG_CLEAR "clear"
+#define PROG_RESET "reset"
+#define PROG_INIT "init"
+#endif
+EOF
+    # and the half of ncurses that writes entries, which the library leaves out
+    # when no program asks for it (--without-progs)
+    objs=
+    for f in progs/tic progs/dump_entry progs/tparm_type progs/transform \
+        ncurses/tinfo/alloc_entry ncurses/tinfo/captoinfo ncurses/tinfo/comp_expand \
+        ncurses/tinfo/comp_parse ncurses/tinfo/comp_scan ncurses/tinfo/parse_entry \
+        ncurses/tinfo/write_entry; do
+        "$WORK/prism-cc" -O2 -D_GNU_SOURCE -DHAVE_CONFIG_H -DNCURSES_STATIC -DACTUAL_TIC='"tic"' \
+            -I. -I"$src/progs" -I"$obj/ncurses" -I"$src/ncurses" -I"$obj/include" -I"$src/include" \
+            -c "$src/$f.c" -o "${f##*/}.o"
+        objs="$objs ${f##*/}.o"
+    done
+    # shellcheck disable=SC2086
+    "$WORK/prism-cc" -o tic $objs "$obj/lib/libncursesw.a"
+}
+
 do_stage() {
     dsoinst=$(ls "$WORK"/sysroot/usr/lib/libncursesw.so.* 2>/dev/null | head -1)
     [ -f "$dsoinst" ] || { echo "ports/ncurses: DSO missing" >&2; exit 1; }
@@ -266,9 +313,11 @@ do_stage() {
     cp -f "$dsoinst" "$OUT/libncursesw.so.$major"
     "$PREFIX/bin/x86_64-prismos-strip" --strip-unneeded "$OUT/libncursesw.so.$major" 2>/dev/null || true
 
+    "$PREFIX/bin/x86_64-prismos-strip" --strip-all -o "$OUT/tic" "$WORK/tic/tic"
+
     src_info=$REPO/usr/ports/ncurses/prism.src
     [ -f "$src_info" ] || src_info=$REPO/usr/ports/nano/prism.src
-    tic -x -o "$OUT/terminfo" "$src_info"
+    "$TIC" -x -o "$OUT/terminfo" "$src_info"
 
     mkdir -p "$XORG_SYSROOT/usr/include" "$XORG_SYSROOT/usr/lib"
 
@@ -303,10 +352,11 @@ do_stage() {
 }
 
 case "$STAGE" in
-    all)    do_fetch; do_cc; do_curses; do_stage ;;
+    all)    do_fetch; do_cc; do_curses; do_tic; do_stage ;;
     fetch)  do_fetch ;;
     cc)     do_cc ;;
     curses) do_curses ;;
+    tic)    do_tic ;;
     stage)  do_stage ;;
     *) echo "unknown stage: $STAGE" >&2; exit 2 ;;
 esac

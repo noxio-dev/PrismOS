@@ -20,7 +20,7 @@
 # The shared half (ld.so, libc.so, libstdc++.so.6, libgcc_s.so.1) is already
 # installed by `make root`; this script only adds the development half.
 #
-# usage: devroot.sh <toolchain-prefix> <root-tree> <dev-tree> [<gcc-native-out> [<rustc-dist> [<imgtools-out> [<meson-out>]]]]
+# usage: devroot.sh <toolchain-prefix> <root-tree> <dev-tree> [<gcc-native-out> [<rustc-dist> [<imgtools-out> [<meson-out> [<perl-out>]]]]]
 #   <toolchain-prefix>  build/toolchain/usr  (holds x86_64-prismos/ and bin/)
 #   <root-tree>         build/root           (the tree `make root` produced)
 #   <dev-tree>          build/root-dev       (written; replaced when present)
@@ -28,6 +28,7 @@
 #   <rustc-dist>        build/rustc-prismos/dist (rustc, rust-ld, std, cargo; optional)
 #   <imgtools-out>      build/imgtools-out   (mke2fs, debugfs, mkfs.fat, mtools; optional)
 #   <meson-out>         build/meson-out      (meson, ninja; optional)
+#   <perl-out>          build/perl-out/root  (perl and its library; optional)
 
 set -eu
 
@@ -38,6 +39,7 @@ NATIVE=${4:-}
 RUSTC=${5:-}
 IMGTOOLS=${6:-}
 MESON=${7:-}
+PERL=${8:-}
 
 TARGET=x86_64-prismos
 SYSROOT=$PREFIX/$TARGET
@@ -123,6 +125,8 @@ for f in libstdc++.a libsupc++.a libstdc++.so libgcc_s.so; do
 		[ -f "$d/$f" ] && { cp -a "$d/$f" "$DEV/usr/lib/$f"; break; }
 	done
 done
+# the toolchain's link names libstdc++.so.6.0.33, the image has libstdc++.so.6
+[ ! -e "$DEV/usr/lib/libstdc++.so.6" ] || ln -sfn libstdc++.so.6 "$DEV/usr/lib/libstdc++.so"
 
 # --- a stripped-nothing copy would not fit the root: strip the archives' objects --
 STRIP=$BIN/$TARGET-strip
@@ -181,6 +185,13 @@ if [ -n "$MESON" ] && [ -x "$MESON/usr/bin/ninja" ]; then
 	cp -a "$MESON"/. "$DEV"/
 	say meson "meson and ninja merged from $MESON"
 fi
+
+# --- perl, for OpenSSL's Configure --------------------------------------------------
+if [ -n "$PERL" ] && [ -x "$PERL/usr/bin/perl" ]; then
+	cp -a "$PERL"/. "$DEV"/
+	say perl "perl merged from $PERL"
+fi
+
 for t in ar as ld nm objcopy objdump ranlib readelf strip; do
 	[ -e "$DEV/usr/bin/$t" ] && ln -sf "$t" "$DEV/usr/bin/$TARGET-$t"
 done

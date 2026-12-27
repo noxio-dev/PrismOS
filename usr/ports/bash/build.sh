@@ -340,11 +340,6 @@ do_stage() {
         [ "$size" -le 4194304 ] \
                 || { echo "ports/bash: $OUT/bash is $size bytes, over the kernel's 4 MiB read" >&2; exit 1; }
         say stage "$OUT/bash ($(du -h "$OUT/bash" | cut -f1))"
-        # PrismOS has no tic yet: a termcap made on Linux serves there
-        if [ "$(uname -s)" = PrismOS ] && ! command -v tic >/dev/null && [ -s "$OUT/termcap" ]; then
-                say stage "no tic: keeping $OUT/termcap"
-                return
-        fi
         command -v tic >/dev/null || {
                 echo "ports/bash: no host tic (the ncurses terminfo compiler) -- install ncurses-bin" >&2
                 exit 1

@@ -86,6 +86,8 @@ do_zlib() {
 #
 # NO_MMAP: the kernel's mmap copies what it maps, so git reads its packs in
 # 1 MiB windows instead of mapping 1 GiB.
+#
+# NO_PRECOMPILED_HEADER: PrismOS's gcc cannot read one back.
 gitmake() {
 	make -C "$WORK/src" -j"$JOBS" \
 		uname_S=PrismOS uname_M=x86_64 uname_O=PrismOS uname_R=1 uname_P=x86_64 uname_V=1 \
@@ -97,6 +99,7 @@ gitmake() {
 		SHELL_PATH=/bin/sh DEFAULT_PAGER=less DEFAULT_EDITOR=nano \
 		NO_RUST=1 NO_PERL=1 NO_PYTHON=1 NO_TCLTK=1 NO_GETTEXT=1 NO_ICONV=1 \
 		NO_EXPAT=1 NO_OPENSSL=1 NO_MMAP=1 NO_REGEX=NeedsStartEnd \
+		NO_PRECOMPILED_HEADER=1 \
 		HAVE_DEV_TTY=1 HAVE_CLOCK_GETTIME=1 HAVE_CLOCK_MONOTONIC=1 HAVE_GETDELIM=1 \
 		INSTALL_SYMLINKS=1 SKIP_DASHED_BUILT_INS=1 NO_INSTALL_HARDLINKS=1 \
 		"$@"

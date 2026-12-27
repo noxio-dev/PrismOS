@@ -85,6 +85,14 @@ CHECKS = [
     ("(cd /tmp && gcc -o tz /root/zones.c && ./tz)", "zones: bc21 0 wrong"),
     ("(cd /tmp && gcc -O2 -o sig /root/signals.c && ./sig)", "signals while computing: ok"),
     ("(cd /tmp && gcc -o lim /root/limits.c && ./lim)", "limits: 4096 9223372036854775807"),
+    ("(cd /tmp && gcc -O2 -o qs /root/sorted.c && ./qs)", "sorted input: ok"),
+    # st_dev: the same inode number on two file systems is not the same file
+    ("[ $(stat -c %d /) != $(stat -c %d /tmp) ] && [ $(stat -c %d /) = $(stat -c %d /usr/bin/sh) ] && echo DEVS_$((40+2))",
+     "DEVS_42"),
+    ("(cd /tmp && perl -MPOSIX -MCwd -MEncode -MData::Dumper -e "
+     "'printf \"perl: %s %d %s\\n\", getcwd(), floor(41.5) + 1, length decode(\"UTF-8\", \"\\xc3\\xa9\")')", "perl: /tmp 42 1"),
+    ("(mkdir -p /tmp/ti && cd /tmp/ti && printf 'tiny|a small one,\\n\\tam, cols#42, bel=^G,\\n' > t.ti && "
+     "tic -o . t.ti && ls t | sed 's/^/entry: /')", "entry: tiny"),
 ]
 
 # Longer than one write to a pipe used to be, and than a pipe holds.
@@ -93,6 +101,26 @@ $x
 EOF
 }
 echo "here-documents: $(n 9000) $(n 60000)"
+"""
+
+# qsort of what is already in order (ld sorts a program's relocations): it took
+# hours, and a stack frame per element.
+SORTED = r"""#include <stdio.h>
+#include <stdlib.h>
+static long v[250000];
+static int by_value(const void *a, const void *b) {
+    long x = *(const long *)a, y = *(const long *)b;
+    return (x > y) - (x < y);
+}
+int main(void) {
+    long n = sizeof v / sizeof *v, bad = 0;
+    for (int shape = 0; shape < 4; shape++) {
+        for (long i = 0; i < n; i++) v[i] = shape == 0 ? i : shape == 1 ? n - 1 - i : shape == 2 ? i * 7919 % n : i / 9;
+        qsort(v, n, sizeof *v, by_value);
+        for (long i = 0; i < n; i++) bad += v[i] != (shape == 3 ? i / 9 : i);
+    }
+    puts(bad ? "sorted input: wrong" : "sorted input: ok");
+}
 """
 
 # A program that makes no system call still gets its signals, and finds its
@@ -285,7 +313,7 @@ def main():
     build = os.path.dirname(os.path.abspath(sys.argv[1]))
     image = verbose_variant(build, int(os.environ.get("DEV_ROOT_SIZE", "2048")),
                             {"root/first-touch.c": FIRST_TOUCH, "root/wildcard.mk": WILDCARD, "root/heredoc.sh": HEREDOC,
-                             "root/limits.c": LIMITS, "root/signals.c": SIGNALS, "root/zones.c": ZONES,
+                             "root/limits.c": LIMITS, "root/sorted.c": SORTED, "root/signals.c": SIGNALS, "root/zones.c": ZONES,
                              "root/old.tar.xz": old_archive()})
     qemu = sys.argv[2] if len(sys.argv) > 2 else "qemu-system-x86_64"
     tmp = tempfile.mkdtemp()

@@ -842,6 +842,21 @@ $B/imgtools.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(IMGTOOLS_PORT_FIL
 	sh usr/ports/imgtools/build.sh
 	@touch $@
 
+# ---- perl: what OpenSSL's Configure runs, for PrismOS -------------------------
+# In the dev image only.  usr/ports/perl/config.sh has the answers Perl's
+# Configure gave on PrismOS.
+#
+#   make perl                     build/perl-out, verified
+
+PERL_PORT_FILES := $(shell find usr/ports/perl -type f ! -name '*.md' | sort) usr/ports/git/cc
+
+.PHONY: perl
+perl: $B/perl.stamp
+$B/perl.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(PERL_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/perl/build.sh
+	@touch $@
+
 # ---- meson: Meson and Ninja for PrismOS, to build mlibc there ----------------
 # In the dev image only.
 #

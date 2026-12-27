@@ -102,7 +102,7 @@ compile() {
 }
 
 link() {
-    out= objs= archives= libs= ldirs= srcs= tmpobjs= wflags= ldflags=
+    out= objs= archives= libs= ldirs= srcs= tmpobjs= wflags= ldflags= xflags=
     mode=${PRISM_LINK_MODE:-static}
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -116,7 +116,8 @@ link() {
                     wflags="$wflags $w"
                 done
                 IFS=$oifs; shift ;;
-            -I*|-D*|-U*|-g*|-O*|-f*|-W*|-m*|-pedantic*|-std*|-c|-pedantic) shift ;;
+            -I*|-D*|-U*) xflags="$xflags $1"; shift ;;
+            -g*|-O*|-f*|-W*|-m*|-pedantic*|-std*|-c|-pedantic) shift ;;
             -L) ldirs="$ldirs $2"; shift 2 ;;
             -L*) ldirs="$ldirs ${1#-L}"; shift ;;
             -l) libs="$libs $2"; shift 2 ;;
@@ -148,7 +149,7 @@ link() {
     [ -n "$out" ] || out=a.out
     for f in $srcs; do
         o=$(mktemp "$(dirname "$0")/prism-cc.XXXXXX")
-        if ! "$CCRAW" $BASE -nostdinc -isystem "$GCCINC" -isystem "$SYSROOT/usr/include" -c "$f" -o "$o"; then
+        if ! "$CCRAW" $BASE -nostdinc -isystem "$GCCINC" -isystem "$SYSROOT/usr/include" $xflags -c "$f" -o "$o"; then
             rm -f "$o"; exit 1
         fi
         objs="$objs $o"; tmpobjs="$tmpobjs $o"
@@ -218,7 +219,7 @@ do_nano() {
         rm -rf "$WORK/$build"
         mkdir -p "$WORK/$build"
         cd "$WORK/$build"
-        BUILD=$(sh "$SRC/nano-$NANO_VER/config.guess")
+        BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$SRC/nano-$NANO_VER/config.guess")
         env PRISM_LINK_MODE="$mode" \
             NCURSES_SYSROOT="$NCURSES_SYSROOT" \
             CC="$WORK/prism-cc" \
@@ -234,7 +235,7 @@ do_nano() {
                 --host=x86_64-prismos \
                 --prefix=/usr \
                 --disable-nls --disable-rpath \
-                --disable-speller \
+                --disable-speller --disable-libmagic \
                 > "$WORK/$build-configure.log" 2>&1 || { tail -30 "$WORK/$build-configure.log"; exit 1; }
         PRISM_LINK_MODE="$mode" NCURSES_SYSROOT="$NCURSES_SYSROOT" \
             make -j"$JOBS" > "$WORK/$build-build.log" 2>&1 || { tail -40 "$WORK/$build-build.log"; exit 1; }

@@ -352,7 +352,7 @@ do_configure() {
         mkdir -p "$WORK/obj"
         cd "$WORK/obj"
         say configure "--host=x86_64-prismos --target=x86_64-prismos"
-        BUILD=$(sh "$SRC/binutils-$BINUTILS_VER/config.guess")
+        BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$SRC/binutils-$BINUTILS_VER/config.guess")
         env CC="$WORK/prism-cc" \
             AR="$PREFIX/bin/x86_64-prismos-ar" \
             RANLIB="$PREFIX/bin/x86_64-prismos-ranlib" \

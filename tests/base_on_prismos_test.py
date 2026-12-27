@@ -3,17 +3,18 @@
 # Copyright (c) 2026 noxio-dev
 """
 PrismOS builds its base system from source: the programs of usr/pkg, bash,
-BusyBox, make, coreutils, diffutils, findutils and pkg-config.  PrismOS runs
-programs on one processor, so four machines share the work, each with a disk
-that brings the sources and takes the result.
+BusyBox, make, coreutils, diffutils, findutils, patch and pkg-config.  PrismOS
+runs programs on one processor, so four machines share the work, each with a
+disk that brings the sources and takes the result.
 
     tests/base_on_prismos_test.py build/prismos-dev.img [qemu]
     OVERLAY=build/selfbase/overlay tests/dev_test.py build/prismos-dev.img
 
 build/selfbase keeps a log and the result of each part; overlay/ has the
 programs where the image has them, for the other tests of the dev image.
-PARTS="pkgs busybox" builds only those; JOBS is the number of machines at a
-time (4), TEST_MEM the memory of each (640M).  COMPARE=1 only compares the last
+PARTS="pkgs busybox" builds only those, and PARTS="terminal btop python binutils perl network"
+the next programs; JOBS is the number of machines at a time (4), TEST_MEM the
+memory of each (640M, more where a part says so).  COMPARE=1 only compares the last
 result again.
 """
 import os
@@ -29,16 +30,37 @@ from rustc_test import boot, prepare                 # noqa: E402
 
 REPO = os.path.dirname(HERE)
 USERLAND = "sh usr/ports/userland/build.sh --jobs 1 --only '%s'"
-# name: (commands, source archives)
+T = "toolchain-src/"
+# name: (commands, source archives in build/, recipes of usr/ports[, memory])
 PARTS = {
-    "pkgs": (["python3 tools/prism.py build", "python3 tools/prism.py install --dest /mnt/PrismOS/build/pkg-root"], []),
-    "shell": (["sh usr/ports/bash/build.sh --jobs 1", USERLAND % "make pkg-config"],
-              ["bash-5.3.tar.gz", "make-4.4.1.tar.gz", "pkg-config-0.29.2.tar.gz"]),
-    "coreutils": ([USERLAND % "coreutils"], ["coreutils-9.5.tar.xz"]),
+    "pkgs": (["python3 tools/prism.py build", "python3 tools/prism.py install --dest /mnt/PrismOS/build/pkg-root"],
+             [], []),
+    "shell": (["sh usr/ports/bash/build.sh --jobs 1", USERLAND % "make patch pkg-config"],
+              [T + "bash-5.3.tar.gz", T + "make-4.4.1.tar.gz", T + "patch-2.8.tar.xz",
+               T + "pkg-config-0.29.2.tar.gz"], ["bash", "userland", "nano"]),
+    "coreutils": ([USERLAND % "coreutils"], [T + "coreutils-9.5.tar.xz"], ["userland"]),
     "busybox": (["sh usr/ports/busybox/build.sh --jobs 1", USERLAND % "diffutils findutils"],
-                ["busybox-1.37.0.tar.bz2", "diffutils-3.10.tar.xz", "findutils-4.10.0.tar.xz"]),
+                [T + "busybox-1.37.0.tar.bz2", T + "diffutils-3.10.tar.xz", T + "findutils-4.10.0.tar.xz"],
+                ["busybox", "userland"]),
+    "terminal": (["sh usr/ports/%s/build.sh --jobs 1" % p for p in ("ncurses", "nano", "htop")],
+                 ["ncurses-src/ncurses-6.6.tar.gz", "nano-src/nano-9.3.tar.xz", "htop-src/htop-3.5.3.tar.xz"],
+                 ["ncurses", "nano", "htop"]),
+    "btop": (["sh usr/ports/btop/build.sh --jobs 1"], ["btop-src/v1.4.8.tar.gz"], ["btop"], "1536M"),
+    "python": (["sh usr/ports/cpython/build.sh --jobs 1"], [T + "Python-3.14.10.tar.xz"], ["cpython"], "1024M"),
+    "binutils": (["sh usr/ports/binutils/build.sh --jobs 1"], [T + "binutils-2.44.tar.xz"], ["binutils"], "768M"),
+    "perl": (["sh usr/ports/perl/build.sh --jobs 1"], [T + "perl-5.44.0.tar.xz"], ["perl", "git"], "768M"),
+    # one after the other: curl and OpenSSH need OpenSSL, git needs curl
+    # (git refuses the checkout of OpenSSH, whose files belong to another user)
+    "network": (["git config --global --add safe.directory '*'"] + ["sh usr/ports/%s/build.sh --jobs 1" % p for p in ("openssl", "curl", "openssh")]
+                + ["sh usr/ports/git/build.sh --jobs 1"],
+                [T + "openssl-3.5.10.tar.gz", T + "curl-8.24.0.tar.xz", T + "cacert-2026-12-03.pem",
+                 "openssh-src/openssh-portable-V_10_6_P2", T + "git-2.98.0.tar.xz", T + "zlib-1.3.1.tar.gz"],
+                ["openssl", "curl", "openssh", "git"], "768M"),
 }
-OUTS = ("pkg-out", "pkg-root", "bash-out", "busybox-out", "userland-out")
+BASE = ("pkgs", "shell", "coreutils", "busybox")
+OUTS = ("pkg-out", "pkg-root", "bash-out", "busybox-out", "userland-out",
+        "ncurses-out", "nano-out", "htop-out", "btop-out", "cpython-out", "binutils-out",
+        "perl-out", "openssl-out", "curl-out", "openssh-out", "git-out")
 SCRIPT = """#!/bin/sh
 export HOME=/root
 mkdir -p /mnt; mount -t ext4 disk1 /mnt && cd /mnt/PrismOS || { echo "base: the end"; exit 1; }
@@ -58,26 +80,27 @@ def sh(*argv, **kw):
 
 
 def make_disk(build, part, tmp):
-    commands, archives = PARTS[part]
+    commands, archives, ports = PARTS[part][:3]
     tree = os.path.join(tmp, "tree")
     repo = os.path.join(tree, "PrismOS")
     shutil.copytree(os.path.join(REPO, "usr", "pkg"), os.path.join(repo, "usr", "pkg"), symlinks=True,
                     ignore=lambda d, names: ["build"] if os.path.exists(os.path.join(d, "prism.toml")) else [])
-    for d in ("bash", "busybox", "userland", "toolchain", "mlibc/linux-headers"):
+    for d in ports + ["toolchain", "mlibc/linux-headers"]:
         shutil.copytree(os.path.join(REPO, "usr", "ports", d), os.path.join(repo, "usr", "ports", d))
     os.makedirs(os.path.join(repo, "tools"))
     shutil.copy2(os.path.join(REPO, "tools", "prism.py"), os.path.join(repo, "tools"))
-    src = os.path.join(repo, "build", "toolchain-src")
-    os.makedirs(src)
     for a in archives:
-        shutil.copy2(os.path.join(build, "toolchain-src", a), src)
-    if part == "shell":  # bash's termcap: PrismOS has no tic yet
-        os.makedirs(os.path.join(repo, "build", "bash-out"))
-        shutil.copy2(os.path.join(build, "bash-out", "termcap"), os.path.join(repo, "build", "bash-out"))
+        os.makedirs(os.path.dirname(os.path.join(repo, "build", a)), exist_ok=True)
+        a, to = os.path.join(build, a), os.path.join(repo, "build", a)
+        if os.path.isdir(a):  # a git checkout
+            shutil.copytree(a, to, symlinks=True)
+        else:
+            shutil.copy2(a, to)
     with open(os.path.join(tree, "build.sh"), "w") as f:
-        f.write("set -ex\nsh usr/ports/toolchain/native.sh\n" + "".join("time %s\n" % c for c in commands))
+        # /tmp holds 16 MiB: less than the assembly of one file of Python
+        f.write("set -ex\nexport TMPDIR=/mnt/tmp\nmkdir -p $TMPDIR\nsh usr/ports/toolchain/native.sh\n" + "".join("time %s\n" % c for c in commands))
     disk = os.path.join(tmp, "disk.img")
-    sh("mke2fs", "-q", "-t", "ext4", "-E", "root_owner=0:0", "-d", tree, disk, "1024M")
+    sh("mke2fs", "-q", "-t", "ext4", "-E", "root_owner=0:0", "-d", tree, disk, "2048M")
     shutil.rmtree(tree)
     return disk
 
@@ -89,8 +112,12 @@ def build_part(argv, part, image):
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
     disk = make_disk(build, part, out)
+    if "TEST_MEM" not in os.environ:
+        os.environ["TEST_MEM"] = (PARTS[part][3:] or ("640M",))[0]
     text, missing = boot(argv, image, "base: the end", more=[
-        "-drive", "id=out,file=%s,format=raw,if=none,snapshot=off" % disk,
+        # unsafe: the file system flushes once per operation, an fsync here each
+        # time, and a disk that dies with this machine needs none
+        "-drive", "id=out,file=%s,format=raw,if=none,snapshot=off,cache=unsafe" % disk,
         "-device", "ide-hd,drive=out,bus=ahci0.1",
         # to look into a machine that hangs: `gdbserver unix:PATH` there
         "-monitor", "unix:%s,server=on,wait=off" % os.path.relpath(os.path.join(out, "monitor"))])
@@ -105,8 +132,27 @@ def build_part(argv, part, image):
 
 def text_size(tools, path):
     out = subprocess.run([tools + "readelf", "-SW", path], capture_output=True, text=True).stdout
-    found = re.search(r" \.text +PROGBITS +\w+ +\w+ +(\w+)", out)
-    return int(found[1], 16) if found else None
+    found = re.findall(r" \.text\S* +PROGBITS +\w+ +\w+ +(\w+)", out)  # an archive has many
+    return sum(int(x, 16) for x in found) if found else None
+
+
+def place(out, rel):
+    """Where the image has the file `rel` of build/`out`, None if it has it not."""
+    if out == "pkg-root":
+        return rel
+    if out in ("nano-out", "ncurses-out") and rel.startswith("libncursesw.so"):
+        return "usr/lib/" + rel
+    if out == "cpython-out" and rel.startswith("usr/"):
+        return rel
+    if out in ("curl-out", "git-out", "perl-out"):
+        return rel[len("root/"):]
+    if out == "openssh-out":
+        return "usr/" + rel
+    if out == "openssl-out":
+        return None
+    if out in ("pkg-out", "ncurses-out", "binutils-out") and "/" in rel or rel.endswith(".list"):
+        return None
+    return None if out == "pkg-out" else "usr/bin/" + os.path.basename(rel)
 
 
 def compare(build, parts):
@@ -115,8 +161,7 @@ def compare(build, parts):
     tools = os.path.join(build, "toolchain", "usr", "bin", "x86_64-prismos-")
     over = os.path.join(base, "overlay")
     shutil.rmtree(over, ignore_errors=True)
-    bin_ = os.path.join(over, "usr", "bin")
-    os.makedirs(bin_)
+    os.makedirs(over)
     bad = n = same = 0
     for part in parts:
         top = os.path.join(base, part)
@@ -124,30 +169,41 @@ def compare(build, parts):
             for path, _, files in os.walk(os.path.join(top, d)):
                 for f in files:
                     here = os.path.join(path, f)
-                    if d == "pkg-root":
-                        there = os.path.join(over, os.path.relpath(here, os.path.join(top, d)))
+                    if os.path.islink(here):
+                        continue
+                    there = place(d, os.path.relpath(here, os.path.join(top, d)))
+                    if there:
+                        there = os.path.join(over, there)
                         os.makedirs(os.path.dirname(there), exist_ok=True)
                         shutil.copy2(here, there)
+                    # Python's record of its own build has the paths, and more
+                    # features here: configure can run its tests
+                    if d == "pkg-root" or f.startswith("_sysconfigdata"):
                         continue
                     linux = os.path.join(build, os.path.relpath(here, top))
                     a, b = text_size(tools, linux), text_size(tools, here)
-                    if b is None:  # a list, a script: the same text
+                    if b is None:  # a list, a script: the same text, but for the paths
                         with open(linux, "rb") as x, open(here, "rb") as y:
-                            ok = x.read() == y.read()
+                            ok = (x.read().replace(REPO.encode(), b"/mnt/PrismOS") == y.read())
                     else:
-                        ok = a is not None and abs(a - b) <= a // 50
+                        # configure can run its tests here, and a program then
+                        # takes more from the C library (nano: 3 %)
+                        ok = a is not None and abs(a - b) <= a // 25
                         n += 1
                         same += a == b
-                        if d != "pkg-out":
-                            shutil.copy2(here, os.path.join(bin_, f))
                     if a != b or not ok:
                         print("%-24s text %s bytes on Linux, %s on PrismOS%s" % (f, a, b, "" if ok else "  BAD"))
                     bad += not ok
         # and every file Linux makes
-        for d in ("pkg-out",) if part == "pkgs" else ():
-            for f in set(os.listdir(os.path.join(build, d))) - set(os.listdir(os.path.join(top, d))):
-                print("%-24s missing on PrismOS" % f)
-                bad += 1
+        for d in OUTS:
+            if d == "userland-out" or not os.path.isdir(os.path.join(top, d)) or d == "pkg-root":
+                continue
+            for path, _, files in os.walk(os.path.join(build, d)):
+                for f in files:
+                    rel = os.path.relpath(os.path.join(path, f), build)
+                    if f != "nano-static" and not os.path.lexists(os.path.join(top, rel)):  # (no longer made)
+                        print("%-24s missing on PrismOS" % rel)
+                        bad += 1
     print("%d programs, %d with exactly Linux's code size, %d problems" % (n, same, bad))
     return bad
 
@@ -156,13 +212,12 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     os.environ.setdefault("TEST_TIMEOUT", "5400")
-    os.environ.setdefault("TEST_MEM", "640M")
     if os.environ.get("PART"):
         return build_part(sys.argv, os.environ["PART"], os.environ["IMAGE"])
     build = os.path.dirname(os.path.abspath(sys.argv[1]))
     base = os.path.join(build, "selfbase")
     os.makedirs(base, exist_ok=True)
-    parts = os.environ.get("PARTS", "").split() or list(PARTS)
+    parts = os.environ.get("PARTS", "").split() or list(BASE)
     failed = []
     if not os.environ.get("COMPARE"):
         image = prepare(sys.argv, "ninja", SCRIPT, {})

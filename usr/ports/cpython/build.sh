@@ -97,7 +97,7 @@ text = path.read_text()
 
 # 1. Split PrismOS from Linux in the host detection case.
 pattern = re.compile(
-    r'(?m)^([ \t]*)\*-\*-linux\* \| \*-prismos\*\)[ \t]*\n'
+    r'(?m)^([ \t]*)\*-\*-linux\*(?: \| \*-prismos\*)?\)[ \t]*\n'
     r'[ \t]*ac_sys_system=Linux[ \t]*\n'
     r'[ \t]*;;[ \t]*$'
 )
@@ -139,6 +139,13 @@ if 'prismos*) MACHDEP="prismos";;' not in text:
     print("[configure] PrismOS MACHDEP patched")
 else:
     print("[configure] PrismOS MACHDEP already patched")
+
+# 3. The host platform (sysconfig's name) is made as on Linux.
+if '*-*-linux* | *-prismos*)' not in text:
+    pattern = re.compile(r'(?m)^([ \t]*)\*-\*-linux\*\)([ \t]*\n[ \t]*case "\$host_cpu" in)')
+    text, count = pattern.subn(r'\1*-*-linux* | *-prismos*)\2', text, count=1)
+    if count != 1:
+        raise SystemExit("[configure] host platform block not found")
 
 path.write_text(text)
 PY
@@ -403,7 +410,7 @@ do_build() {
 	RANLIB="$PREFIX/bin/x86_64-prismos-ranlib" \
 	READELF="$PREFIX/bin/x86_64-prismos-readelf" \
 	sh "$SRC/Python-$CPYTHON_VER/configure" \
-		--build="$(sh "$SRC/Python-$CPYTHON_VER/config.guess")" \
+		--build="$(sh "$REPO/usr/ports/toolchain/guess.sh" "$SRC/Python-$CPYTHON_VER/config.guess")" \
 		--host=x86_64-prismos \
 		--prefix=/usr \
 		--with-build-python="$build_py" \

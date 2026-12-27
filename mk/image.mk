@@ -127,6 +127,7 @@ $B/root.stamp: $B/kernel $(KMODS) sys/modules/include/prismos/module.h $(wildcar
 	# empty compatibility stubs, but DSOs linked against -lpthread/-lrt
 	# (libxshmfence, libevdev) record them in DT_NEEDED.
 	cp $B/mlibc-shared/libpthread.so $B/mlibc-shared/librt.so $B/mlibc-shared/libdl.so $B/root/usr/lib/
+	cp $B/ncurses-out/tic $B/root/usr/bin/tic
 	cp $B/nano-out/nano $B/root/usr/bin/nano
 	cp $B/nano-out/libncursesw.so.6 $B/root/usr/lib/libncursesw.so.6
 	mkdir -p $B/root/usr/share/terminfo/p
@@ -430,9 +431,10 @@ DEV_ROOT_SIZE ?= 2048
 DEVROOT_SCRIPT := usr/ports/toolchain/devroot.sh
 
 devroot: $B/root-dev.stamp
-$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $B/imgtools.stamp $B/meson.stamp $(DEVROOT_SCRIPT) $(wildcard $B/rustc-prismos/dist/usr/bin/*)
+$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $B/imgtools.stamp $B/meson.stamp $B/perl.stamp $(DEVROOT_SCRIPT) $(wildcard $B/rustc-prismos/dist/usr/bin/*)
 	sh $(DEVROOT_SCRIPT) $(abspath $(TOOLCHAIN)) $(abspath $B/root) $(abspath $B/root-dev) $(abspath $B/gcc-native-out) \
-                $(abspath $B/rustc-prismos/dist) $(abspath $B/imgtools-out) $(abspath $B/meson-out)
+                $(abspath $B/rustc-prismos/dist) $(abspath $B/imgtools-out) $(abspath $B/meson-out) \
+                $(abspath $B/perl-out/root)
 	touch $@
 
 dev: $B/$(NAME)-dev.img
@@ -508,7 +510,11 @@ selflibctest: $B/$(NAME)-dev.img $B/kernel
 selfbasetest: $B/$(NAME)-dev.img $B/kernel
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/base_on_prismos_test.py $< "$(QEMU)"
 
-.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest selfbuildtest selflibctest selfbasetest roottest
+# The same for nano, htop, btop, Python, binutils, Perl, OpenSSL, OpenSSH, curl and git.
+selftoolstest: $B/$(NAME)-dev.img $B/kernel
+	PARTS="terminal btop python binutils perl network" DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/base_on_prismos_test.py $< "$(QEMU)"
+
+.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest selfbuildtest selflibctest selfbasetest selftoolstest roottest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);

@@ -214,7 +214,7 @@ do_htop() {
     rm -rf "$WORK/obj"
     mkdir -p "$WORK/obj"
     cd "$WORK/obj"
-    BUILD=$(sh "$SRC/$D/build-aux/config.guess")
+    BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$SRC/$D/build-aux/config.guess" x86_64-linux-gnu)
     env PRISM_LINK_MODE=dyn \
         NCURSES_OUT="$NCURSES_OUT" \
         CC="$WORK/prism-cc" \

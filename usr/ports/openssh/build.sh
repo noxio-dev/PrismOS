@@ -287,7 +287,7 @@ do_build() {
             CFLAGS="-Os -fPIE -ffunction-sections -fdata-sections" \
             CPPFLAGS="$NOCHROOT_CPP" \
         "$WORK/src/configure" \
-                --build="$(sh "$WORK/src/config.guess")" --host=x86_64-prismos \
+                --build="$(sh "$REPO/usr/ports/toolchain/guess.sh" "$WORK/src/config.guess")" --host=x86_64-prismos \
                 ac_cv_lib_crypt_crypt=no ac_cv_search_crypt=no ac_cv_func_crypt=no \
                 --prefix=/usr --sbindir=/usr/sbin --libexecdir=/usr/libexec \
                 --sysconfdir=/etc/ssh --with-pid-dir=/var/run \

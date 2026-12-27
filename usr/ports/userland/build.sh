@@ -23,6 +23,7 @@
 #                        file instead of 100 of them)
 #   diffutils   3.10     /usr/bin/{diff,cmp,diff3,sdiff}
 #   findutils   4.10.0   /usr/bin/{find,xargs}
+#   patch       2.8      /usr/bin/patch
 #   pkg-config  0.29.2   /usr/bin/pkg-config (its bundled glib)
 #
 # Everything lands in /usr/bin, as on Linux.  BusyBox is still built whole
@@ -40,8 +41,8 @@
 #   --prefix <dir>    toolchain prefix (default build/toolchain/usr)
 #   --src <dir>       sources directory (default build/toolchain-src)
 #   --jobs <n>        parallel jobs (default nproc, capped at 8)
-#   --only <pkg>      one package (make coreutils diffutils findutils
-#                     pkg-config) instead of all five
+#   --only <pkg>      one package (make coreutils diffutils findutils patch
+#                     pkg-config) instead of all six
 #   GNU_MIRROR        default https://mirrors.kernel.org/gnu
 #
 # Requirements: whatever `make mlibc` already needed (the toolchain prefix
@@ -62,8 +63,9 @@ MAKE_VER=${MAKE_VER:-4.4.1}
 COREUTILS_VER=${COREUTILS_VER:-9.5}
 DIFFUTILS_VER=${DIFFUTILS_VER:-3.10}
 FINDUTILS_VER=${FINDUTILS_VER:-4.10.0}
+PATCH_VER=${PATCH_VER:-2.8}
 PKGCONFIG_VER=${PKGCONFIG_VER:-0.29.2}
-PKGS="make coreutils diffutils findutils pkg-config"
+PKGS="make coreutils diffutils findutils patch pkg-config"
 STAGE=all
 
 while [ $# -gt 0 ]; do
@@ -88,6 +90,7 @@ pkg_file() {
         coreutils)  echo "coreutils-$COREUTILS_VER.tar.xz" ;;
         diffutils)  echo "diffutils-$DIFFUTILS_VER.tar.xz" ;;
         findutils)  echo "findutils-$FINDUTILS_VER.tar.xz" ;;
+        patch)      echo "patch-$PATCH_VER.tar.xz" ;;
         pkg-config) echo "pkg-config-$PKGCONFIG_VER.tar.gz" ;;
         esac
 }
@@ -462,6 +465,14 @@ build_findutils() {
         done
 }
 
+build_patch() {
+        configure_pkg patch "$SRC/patch-$PATCH_VER" --disable-xattr
+        make_pkg patch -C lib
+        built_pkg patch src
+        make_pkg patch -C src patch
+        [ -f "$WORK/patch/src/patch" ] || { echo "ports/userland: patch/src/patch missing" >&2; exit 1; }
+}
+
 # iconv_stub -- mlibc has no iconv (no <iconv.h>, no iconv_open), and glib
 # (pkg-config's bundled copy) refuses to configure without one.  pkg-config
 # only handles ASCII / UTF-8 text, so a stub that always reports "no such
@@ -554,6 +565,7 @@ do_build() {
                 coreutils)  build_coreutils ;;
                 diffutils)  build_diffutils ;;
                 findutils)  build_findutils ;;
+                patch)      build_patch ;;
                 pkg-config) build_pkgconfig ;;
                 esac
         done
@@ -591,6 +603,7 @@ do_stage() {
                             done ;;
                 findutils)  strip_to "$WORK/findutils/find/find" "$OUT/gnu/find"
                             strip_to "$WORK/findutils/xargs/xargs" "$OUT/gnu/xargs" ;;
+                patch)      strip_to "$WORK/patch/src/patch" "$OUT/gnu/patch" ;;
                 esac
         done
         say stage "$OUT: $(ls "$OUT" "$OUT/gnu" | tr '\n' ' ')"
@@ -622,6 +635,7 @@ do_verify() {
                             done ;;
                 findutils)  say verify find;  verify_one "$WORK/findutils/find/find"
                             say verify xargs; verify_one "$WORK/findutils/xargs/xargs" ;;
+                patch)      say verify patch; verify_one "$WORK/patch/src/patch" ;;
                 esac
         done
 }

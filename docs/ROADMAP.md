@@ -136,7 +136,8 @@ Phase 5 — self-hosting
   - [x] the kernel modules, C and Rust: `make modules` runs there, `make moduletest FROM=build/selfbuild` checks each driver on its card with that kernel
   - [x] mlibc: Meson and Ninja are in the dev image (`usr/ports/meson`), `libc.so` and `ld.so` built there have the code size and the exports of the cross-built ones and run the dev image (`make selflibctest`, 14 minutes; then `OVERLAY=build/selflibc/overlay make devtest`)
   - [x] the base system: the programs of `usr/pkg`, bash, BusyBox, make, coreutils, diffutils, findutils and pkg-config, from the same recipes as on Linux (`usr/ports/toolchain/native.sh` first); `make selfbasetest` shares the work between four machines
-  - [ ] the rest of the image there: the other ports, a terminfo compiler (`tic`), the ISO (`xorriso`)
+  - [x] the tools: ncurses with `tic`, nano, htop, btop, Python, binutils, patch, OpenSSL, curl, OpenSSH and git, from the same recipes (`make selftoolstest`).  OpenSSL's Configure needs Perl: `usr/ports/perl` (5.44.0), in the dev image, built on both systems from the answers its Configure gave on PrismOS
+  - [ ] the rest of the image there: GCC and the graphical ports, the ISO (`xorriso`)
   - [ ] procedural macros (rustc is static and cannot load them), `rustdoc`
 - [ ] Phase 5.6 — full bootstrap: PrismOS builds PrismOS, with a test comparing the produced binaries
 
