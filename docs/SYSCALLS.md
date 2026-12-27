@@ -19,7 +19,8 @@ Linux-like, x86-64 `syscall` instruction:
 * Success returns a value `>= 0`; failure returns `-errno` (Linux numbering).
 * An unknown number returns `-ENOSYS`. Numbers 0..171 are assigned (the tables below
   list them); 170 and up are not.
-* A pending signal is delivered between the return value and `sysretq`.
+* A pending signal is delivered between the return value and `sysretq`, or
+  when an interrupt returns to a program that makes no call.
 * `exit` never returns. `execve` returns only on failure, and the caller is
   then untouched.
 * `ioctl()` is the standard libc call: mlibc's glibc-option `ioctl(fd, req,

@@ -309,6 +309,11 @@ extern "C" fn isr_handler(frame: &mut IsrFrame) {
             super::irq::park();
         }
     }
+    // The handlers above may have run other processes meanwhile; back here,
+    // the interrupted one is the current one again.
+    if v >= 0x20 && frame.cs & 3 == 3 {
+        crate::user::signal::deliver_on_interrupt(frame);
+    }
 }
 
 /// Exception entry: a few are recoverable test hooks, the rest are fatal.

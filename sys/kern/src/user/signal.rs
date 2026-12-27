@@ -2,8 +2,8 @@
 // Copyright (c) 2026 noxio-dev
 //
 // Signals (phase 2.5, basic; phase 3.2: the POSIX mask/disposition half a
-// libc needs).  Per-process state, pending bits, delivery at the syscall
-// boundary and a sigreturn trampoline.
+// libc needs).  Per-process state, pending bits, delivery on the way back to
+// ring 3 and a sigreturn trampoline.
 //
 // Model:
 //
@@ -16,8 +16,8 @@
 //   * `kill(pid, sig)` raises a signal: SIGKILL/SIGTERM/SIGINT terminate the
 //     target at once (or the caller itself, for a self-kill); a signal with
 //     a handler becomes pending instead and is delivered just before the
-//     process returns to ring 3 -- which happens on every syscall return, so
-//     a program making calls sees its handlers run "between instructions".
+//     process returns to ring 3 -- from a syscall, or from an interrupt (the
+//     tick at the latest) for a program that computes and makes none.
 //     SIGCHLD is raised in a parent when a child dies (if it listens);
 //   * delivery pushes the *whole* register frame (TrapFrame) on the user stack
 //     below a 128-byte red-zone gap, prefixed with the interrupted signal
@@ -1092,6 +1092,15 @@ pub fn deliver(frame: &mut TrapFrame) {
             rip: frame.pc(),
             cr2: sp,
         }),
+    }
+}
+
+/// `deliver`, for an interrupt about to return to ring 3: a program that
+/// computes makes no system call, and its `alarm` or a ^C it handles would
+/// wait for one forever.
+pub fn deliver_on_interrupt(frame: &mut TrapFrame) {
+    if with_current(|s| (s.pending | s.dflt_pending) & !s.blocked != 0).unwrap_or(false) {
+        deliver(frame);
     }
 }
 

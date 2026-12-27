@@ -227,6 +227,17 @@ def run_full_disk(tmp):
             probs.append("leak: free blocks %d -> %d" % (first, last))
     return (not probs), "\n".join(probs) + "\n" + log[-1500:]
 
+def run_inode_groups(tmp):
+    """More files than a group has inodes: the next group's inode bitmap,
+    never written by mke2fs, is made here, padding included."""
+    img = os.path.join(tmp, "groups.img")
+    with open(img, "wb") as f:
+        f.truncate(256 * 1024 * 1024)
+    sh(["mke2fs", "-q", "-F", "-t", "ext4", "-b", "4096", "-N", "512", img])
+    log, rc = run_script(img, ["touch /f%d" % i for i in range(400)], tmp, "groups")
+    ok, out = fsck(img)
+    return ok and rc == 0, "e2fsck:\n" + out[-2000:] + log[-500:]
+
 def run_fragmented(tmp, bs):
     """Interleaved appends give hundreds of extents: exercises depth-1 trees."""
     img = os.path.join(tmp, "frag%d.img" % bs)
@@ -638,6 +649,7 @@ def main():
             failed += 1
             print(msg)
     for name, fn in (("read-only mount", run_readonly), ("full disk + fsck", run_full_disk),
+                     ("files in several inode groups", run_inode_groups),
                      ("fragmented 4k (extent tree depth 1)", lambda t: run_fragmented(t, 4096)),
                      ("fragmented 1k (extent tree depth 1)", lambda t: run_fragmented(t, 1024)),
                      ("persistence across mounts", run_persistence),

@@ -262,7 +262,10 @@ impl Ext4 {
         self.bwrite(blk, bm)
     }
 
-    fn store_ibitmap(&mut self, g: u32, bm: Vec<u8>) -> FsResult<()> {
+    fn store_ibitmap(&mut self, g: u32, mut bm: Vec<u8>) -> FsResult<()> {
+        // Padding past the group's last inode is always set.  (A bitmap that
+        // INODE_UNINIT made us start from zeroes has none yet.)
+        bm[self.g.ipg as usize / 8..].fill(0xff);
         if self.g.metadata_csum {
             let c = crc32c(self.g.csum_seed, &bm[..self.g.ipg as usize / 8]);
             self.gd_set16(g, 0x1A, c as u16);

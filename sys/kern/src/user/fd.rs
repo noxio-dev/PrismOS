@@ -128,7 +128,8 @@ pub const MAX_FDS: usize = 1024;
 const MAX_RW: usize = 4096;
 /// Most one read or write of a regular file moves: Linux's MAX_RW_COUNT.  A
 /// short count is legal, but gcc's read_specs or mke2fs (1 MiB of journal in
-/// one write) take it for an error.  Pipes, ttys and devices keep MAX_RW.
+/// one write) take it for an error, and so does bash for a pipe, where a blocking
+/// write is never short.  Reads of a pipe, ttys and devices keep MAX_RW.
 const MAX_RW_FILE: usize = 0x7fff_f000;
 /// A long file read or write gives the CPU away this often: the kernel is not
 /// preemptible.
@@ -1102,7 +1103,8 @@ pub fn sys_write(fd: u64, buf: u64, len: u64) -> i64 {
     if desc.flags() & O_WRITE == 0 {
         return -EBADF;
     }
-    let len = if matches!(&desc.kind, Kind::Vfs(_)) { want } else { want.min(MAX_RW) };
+    let whole = matches!(&desc.kind, Kind::Vfs(_) | Kind::PipeWrite(_) | Kind::Fifo(_));
+    let len = if whole { want } else { want.min(MAX_RW) };
     if len == 0 {
         return 0;
     }
@@ -1825,6 +1827,8 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> i64 {
     const F_GETOWN: u64 = 9;
     const F_SETSIG: u64 = 10;
     const F_GETSIG: u64 = 11;
+    const F_SETPIPE_SZ: u64 = 1031;
+    const F_GETPIPE_SZ: u64 = 1032;
     let Some(cur) = process::current() else { return -EFAULT };
     match cmd {
         F_DUPFD | F_DUPFD_CLOEXEC => {
@@ -1867,6 +1871,13 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> i64 {
                 -EBADF
             }
         }
+        // Every pipe has the same size; asking for no more than that is granted.
+        F_GETPIPE_SZ | F_SETPIPE_SZ => match cur.fds.get(fd as usize) {
+            None => -EBADF,
+            Some(d) if !matches!(&d.kind, Kind::PipeRead(_) | Kind::PipeWrite(_) | Kind::Fifo(_)) => -EBADF,
+            Some(_) if cmd == F_SETPIPE_SZ && arg > PIPE_CAPACITY as u64 => -EPERM,
+            Some(_) => PIPE_CAPACITY as i64,
+        },
         F_GETFL => match cur.fds.get(fd as usize) {
             Some(d) => d.flags() as i64,
             None => -EBADF,
