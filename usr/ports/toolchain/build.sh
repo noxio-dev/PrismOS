@@ -90,11 +90,12 @@ install_uapi() {
 while [ $# -gt 0 ]; do
         case "$1" in
         --prefix) PREFIX=$2; SYSROOT=$2/x86_64-prismos; shift 2 ;;
+        --sysroot) SYSROOT=$2; shift 2 ;;
         --src)    SRC=$2; shift 2 ;;
         --jobs)   JOBS=$2; shift 2 ;;
         stage)    STAGE=$2; shift 2 ;;
         list)     echo "fetch binutils gcc mlibc hello verify dynlib dyn dl dynverify"; exit 0 ;;
-        *) echo "usage: $0 [--prefix dir] [--src dir] [--jobs n] [stage <name>|list]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--prefix dir] [--sysroot dir] [--src dir] [--jobs n] [stage <name>|list]" >&2; exit 2 ;;
         esac
 done
 
@@ -274,6 +275,9 @@ do_dynlib() {
         [ -d "$MLIBC" ] || sh "$REPO/usr/ports/toolchain/bootstrap.sh" stage mlibc
         export PATH="$PREFIX/bin:$PATH"
         rm -rf "$REPO/build/mlibc-shared"
+        # stdio.cpp makes 22 MB of assembly: more than PrismOS's /tmp holds
+        mkdir -p "$REPO/build/tmp"
+        export TMPDIR="$REPO/build/tmp"
         say dynlib "meson setup against the cross gcc (default_library=both)"
         meson setup "$REPO/build/mlibc-shared" "$MLIBC" \
                 --cross-file "$REPO/usr/ports/toolchain/cross.txt" \

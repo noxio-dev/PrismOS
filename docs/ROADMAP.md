@@ -134,7 +134,8 @@ Phase 5 — self-hosting
   - [ ] extended attributes and `fallocate` in mlibc (it says yes and does nothing); `renameat2` is missing too, `mv` prints a warning and falls back
   - [ ] the native binutils are 2.44, the cross ones 2.47: PrismOS's `as` still takes `/` for a comment
   - [x] the kernel modules, C and Rust: `make modules` runs there, `make moduletest FROM=build/selfbuild` checks each driver on its card with that kernel
-  - [ ] the rest of the image there: mlibc, the ports, the ISO (`xorriso`)
+  - [x] mlibc: Meson and Ninja are in the dev image (`usr/ports/meson`), `libc.so` and `ld.so` built there have the code size and the exports of the cross-built ones and run the dev image (`make selflibctest`, 14 minutes; then `OVERLAY=build/selflibc/overlay make devtest`)
+  - [ ] the rest of the image there: the ports, the ISO (`xorriso`)
   - [ ] procedural macros (rustc is static and cannot load them), `rustdoc`
 - [ ] Phase 5.6 — full bootstrap: PrismOS builds PrismOS, with a test comparing the produced binaries
 

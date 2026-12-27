@@ -98,6 +98,16 @@ with hello's library calls now living in it: 47 checks.  The boot image
 carries the trio (a stripped `/lib/ld.so` + `/lib/libc.so` +
 `/bin/hello-dyn`; `make root`).
 
+**on PrismOS.**  The dev image has Meson, Ninja (`usr/ports/meson`) and the
+prefixed tool names, so the same stage builds the library there, into any
+directory; `build/mlibc` must be there or git can clone it:
+
+```sh
+sh usr/ports/toolchain/build.sh --prefix /usr --sysroot /root/out --jobs 1 stage dynlib
+```
+
+`make selflibctest` does it under QEMU and compares the result.
+
 ## The two paths
 
 **`bootstrap.sh`** (fast, minutes): the cross compiler is a *prefixed

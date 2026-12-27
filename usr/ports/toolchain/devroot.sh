@@ -20,13 +20,14 @@
 # The shared half (ld.so, libc.so, libstdc++.so.6, libgcc_s.so.1) is already
 # installed by `make root`; this script only adds the development half.
 #
-# usage: devroot.sh <toolchain-prefix> <root-tree> <dev-tree> [<gcc-native-out> [<rustc-dist> [<imgtools-out>]]]
+# usage: devroot.sh <toolchain-prefix> <root-tree> <dev-tree> [<gcc-native-out> [<rustc-dist> [<imgtools-out> [<meson-out>]]]]
 #   <toolchain-prefix>  build/toolchain/usr  (holds x86_64-prismos/ and bin/)
 #   <root-tree>         build/root           (the tree `make root` produced)
 #   <dev-tree>          build/root-dev       (written; replaced when present)
 #   <gcc-native-out>    build/gcc-native-out (phase 5.2: cc1, cc1plus, gcc, g++ ...; optional)
 #   <rustc-dist>        build/rustc-prismos/dist (rustc, rust-ld, std, cargo; optional)
 #   <imgtools-out>      build/imgtools-out   (mke2fs, debugfs, mkfs.fat, mtools; optional)
+#   <meson-out>         build/meson-out      (meson, ninja; optional)
 
 set -eu
 
@@ -36,6 +37,7 @@ DEV=${3:?dev tree}
 NATIVE=${4:-}
 RUSTC=${5:-}
 IMGTOOLS=${6:-}
+MESON=${7:-}
 
 TARGET=x86_64-prismos
 SYSROOT=$PREFIX/$TARGET
@@ -173,6 +175,15 @@ if [ -n "$IMGTOOLS" ] && [ -x "$IMGTOOLS/usr/bin/mke2fs" ]; then
 	cp -a "$IMGTOOLS"/. "$DEV"/
 	say imgtools "$(find "$IMGTOOLS/usr/bin" -type f -exec basename {} \; | sort | tr '\n' ' ')"
 fi
+
+# --- meson and ninja, and the prefixed names a build for PrismOS asks for ----------
+if [ -n "$MESON" ] && [ -x "$MESON/usr/bin/ninja" ]; then
+	cp -a "$MESON"/. "$DEV"/
+	say meson "meson and ninja merged from $MESON"
+fi
+for t in ar as ld nm objcopy objdump ranlib readelf strip; do
+	[ -e "$DEV/usr/bin/$t" ] && ln -sf "$t" "$DEV/usr/bin/$TARGET-$t"
+done
 
 # --- size: report it; the image's root partition is DEV_ROOT_SIZE in the Makefile --
 used_kib=$(du -sk "$DEV" | cut -f1)

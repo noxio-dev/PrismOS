@@ -842,6 +842,18 @@ $B/imgtools.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(IMGTOOLS_PORT_FIL
 	sh usr/ports/imgtools/build.sh
 	@touch $@
 
+# ---- meson: Meson and Ninja for PrismOS, to build mlibc there ----------------
+# In the dev image only.
+#
+#   make meson                    build/meson-out, verified
+
+.PHONY: meson
+meson: $B/meson.stamp
+$B/meson.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/cxx.stamp usr/ports/meson/build.sh
+	@mkdir -p $(@D)
+	sh usr/ports/meson/build.sh
+	@touch $@
+
 # ---- rustc: a cross Rust compiler targeting x86_64-unknown-prismos ----------
 # usr/ports/rustc patches Rust 1.100.1 with a new tier-3 target and builds
 # std for it on mlibc.  Not part of the image -- see usr/ports/rustc/README.md.
