@@ -125,6 +125,8 @@ Phase 5 — self-hosting
 - [ ] Phase 5.4 — rebuild the userspace natively, then the kernel's C parts (loader)
 - [ ] Phase 5.5 — the Rust kernel: native `rustc` / `cargo` (the hardest; keep for last or defer)
   - [x] LLVM 23.1 (x86, static libraries) compiles a program on PrismOS (`make llvmtest`)
+  - [x] rustc 1.100.1 compiles, links and runs a Rust program on PrismOS, in the dev image (`make rustctest`)
+  - [ ] `cargo`, procedural macros (rustc is static and cannot load them)
 - [ ] Phase 5.6 — full bootstrap: PrismOS builds PrismOS, with a test comparing the produced binaries
 
 Phase 6 — virtual memory (demand paging, swap, OOM)

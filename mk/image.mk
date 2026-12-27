@@ -416,7 +416,8 @@ $B/$(NAME).img: $B/boot0.bin $B/boot1.bin $B/loader.bin $B/esp.stamp $B/root.sta
 # them: mlibc's headers in /usr/include, libstdc++'s in /usr/include/c++, the
 # static libc + the crt sandwich in /usr/lib, libgcc and crtbegin/crtend in
 # /usr/lib/gcc/x86_64-prismos/<ver>, so that on the target the sysroot is
-# simply "/" -- what a native gcc (phase 5.2) is configured with.  It is a
+# simply "/" -- what a native gcc (phase 5.2) is configured with, and rustc
+# once `sh usr/ports/rustc/build.sh stage rustc` has built it.  It is a
 # separate image on purpose: the sysroot is tens of MiB the everyday image
 # does not need, and its root partition has its own size, DEV_ROOT_SIZE (MiB).
 #
@@ -428,8 +429,9 @@ DEV_ROOT_SIZE ?= 2048
 DEVROOT_SCRIPT := usr/ports/toolchain/devroot.sh
 
 devroot: $B/root-dev.stamp
-$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $(DEVROOT_SCRIPT)
-	sh $(DEVROOT_SCRIPT) $(abspath $(TOOLCHAIN)) $(abspath $B/root) $(abspath $B/root-dev) $(abspath $B/gcc-native-out)
+$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $(DEVROOT_SCRIPT) $(wildcard $B/rustc-prismos/dist/usr/bin/rustc)
+	sh $(DEVROOT_SCRIPT) $(abspath $(TOOLCHAIN)) $(abspath $B/root) $(abspath $B/root-dev) $(abspath $B/gcc-native-out) \
+                $(abspath $B/rustc-prismos/dist)
 	touch $@
 
 dev: $B/$(NAME)-dev.img
@@ -468,7 +470,12 @@ llvmtest: $B/$(NAME)-dev.img $B/kernel
 roottest: $B/$(NAME)-dev.img
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/root_test.py $< "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
 
-.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest roottest
+# rustc on PrismOS (after the port's rustc stage): it compiles, links and runs
+# a Rust program there.
+rustctest: $B/$(NAME)-dev.img $B/kernel
+	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/rustc_test.py $< "$(QEMU)"
+
+.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest roottest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);

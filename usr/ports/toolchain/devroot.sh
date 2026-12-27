@@ -20,11 +20,12 @@
 # The shared half (ld.so, libc.so, libstdc++.so.6, libgcc_s.so.1) is already
 # installed by `make root`; this script only adds the development half.
 #
-# usage: devroot.sh <toolchain-prefix> <root-tree> <dev-tree> [<gcc-native-out>]
+# usage: devroot.sh <toolchain-prefix> <root-tree> <dev-tree> [<gcc-native-out> [<rustc-dist>]]
 #   <toolchain-prefix>  build/toolchain/usr  (holds x86_64-prismos/ and bin/)
 #   <root-tree>         build/root           (the tree `make root` produced)
 #   <dev-tree>          build/root-dev       (written; replaced when present)
 #   <gcc-native-out>    build/gcc-native-out (phase 5.2: cc1, cc1plus, gcc, g++ ...; optional)
+#   <rustc-dist>        build/rustc-prismos/dist (rustc, rust-ld, std; optional)
 
 set -eu
 
@@ -32,6 +33,7 @@ PREFIX=${1:?toolchain prefix}
 ROOT=${2:?root tree}
 DEV=${3:?dev tree}
 NATIVE=${4:-}
+RUSTC=${5:-}
 
 TARGET=x86_64-prismos
 SYSROOT=$PREFIX/$TARGET
@@ -154,6 +156,13 @@ if [ -n "$NATIVE" ] && [ -d "$NATIVE/usr" ]; then
 	grep -q -e '-lgcc_s' "$GCCDEV/specs" \
 		|| fail "no *libgcc section linking -lgcc_s in the cross gcc's specs (the cross driver was built without the shared libgcc)"
 	say native "*libgcc spec from the cross gcc (-lgcc_s) in $GCCDEV/specs"
+fi
+
+# --- rustc, its linker script and std, when the port's rustc stage built them ---
+if [ -n "$RUSTC" ] && [ -x "$RUSTC/usr/bin/rustc" ]; then
+	cp -a "$RUSTC/usr"/. "$DEV/usr"/
+	printf 'rustc=yes\n' >> "$DEV/usr/share/prismos/dev-image"
+	say rustc "rustc, rust-ld and std merged from $RUSTC"
 fi
 
 # --- size: report it; the image's root partition is DEV_ROOT_SIZE in the Makefile --

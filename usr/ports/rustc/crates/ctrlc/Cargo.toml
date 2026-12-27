@@ -1,0 +1,9 @@
+[package]
+name = "ctrlc"
+version = "3.5.1"
+edition = "2021"
+description = "Stands in for crates.io's ctrlc in rustc on PrismOS"
+license = "GPL-3.0-or-later"
+
+[features]
+termination = []

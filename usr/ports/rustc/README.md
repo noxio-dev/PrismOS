@@ -4,9 +4,12 @@
 ports/rustc/
 ├── build.sh              fetch → patch → check → compiler or std → stage → test
 ├── patch_std.py          std's per-system lists learn `prismos`
+├── patch_rustc.py        the compiler that runs on PrismOS: sources and crates
+├── crates/ctrlc          an empty replacement for that crate
 ├── check_abi.py          the libc module against mlibc's headers
 ├── cmake/                 what cmake has to know about PrismOS (llvm stage)
 ├── prism-rustc-ld        the linker rustc calls (static PIE on libc.a)
+├── rust-ld               the same on PrismOS
 ├── overlay/
 │   ├── base_prismos.rs             compiler: base target options
 │   ├── x86_64_unknown_prismos.rs   compiler: the tier-3 target
@@ -18,7 +21,7 @@ ports/rustc/
 
 Rust 1.100.1, running on the build host, for the target
 `x86_64-unknown-prismos`: `target_os = "prismos"`, `target_env = "mlibc"`,
-family `unix`. The result goes to `build/rustc-out` and is not in the image.
+family `unix`. The result goes to `build/rustc-out` and is not in the image; the rustc for PrismOS is (below).
 
 ## Usage
 
@@ -63,6 +66,33 @@ threads and writes their object files, PrismOS's `ld` links them, the program
 runs. For C++ programs `prism-rustc-ld` puts libc after libstdc++: mlibc has an
 `operator delete` of its own that aborts.
 
+## rustc for PrismOS
+
+```
+sh usr/ports/rustc/build.sh --jobs 1 stage rustc   # after llvm; build/rustc-prismos/dist
+make dev                                           # it goes into the dev image
+make rustctest                                     # run it on PrismOS in QEMU
+
+# a part of it:
+CARGO_PACKAGES="-p rustc_middle" sh usr/ports/rustc/build.sh --jobs 1 stage rustc
+```
+
+It takes about 50 minutes and 1.3 GB of memory with one job. Work done is kept in
+`build/rustc-prismos`; stopped, it resumes at the crate it was at.
+
+`make rustctest` passes: on PrismOS, rustc compiles a program that uses
+collections, a thread and a caught panic, `rust-ld` links it with PrismOS's
+`ld`, and it runs, with and without `-O`. It takes 241 MB of the dev image; the
+normal image does not have it.
+
+It does not use rustc's bootstrap, which would rebuild the host's compiler and
+LLVM first: cargo builds a copy of the compiler with the host's stage1.
+`patch_rustc.py` makes that copy. The compiler becomes one static program (the
+driver is no shared library), finds its sysroot from its own path, calls
+`rust-ld`, and four crates learn PrismOS; `ctrlc` is replaced, Ctrl-C ends rustc
+without it. It has the version string of the host's rustc, or it would refuse the
+std built by that one.
+
 ## The libc module
 
 Rust reads no C header, so `overlay/libc_prismos_mod.rs` repeats mlibc's
@@ -82,8 +112,9 @@ offset, and rustc for the same ones.
 
 ## Known gaps
 
-- `rustc` and `cargo` on PrismOS itself: LLVM works there (above), rustc itself
-  is not built for PrismOS yet.
+- `cargo` is not built for PrismOS.
+- rustc on PrismOS cannot load procedural macros (`#[derive(Serialize)]`): it is
+  a static program, they are shared libraries.
 - Programs are static; `dylib` and `proc-macro` crates for the target are not
   supported by `prism-rustc-ld`.
 - crates.io's `libc` does not know PrismOS: a crate that depends on it needs

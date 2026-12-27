@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 noxio-dev
+"""
+The dev image's rustc, under QEMU with the kernel of build/kernel: it compiles a
+Rust program and runs it.  (sh usr/ports/rustc/build.sh stage rustc, make dev.)
+
+    tests/rustc_test.py build/prismos-dev.img [qemu]
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from boot_test import run_vm                         # noqa: E402
+from dev_test import SHELL_PROMPT, verbose_variant   # noqa: E402
+from qemu_common import kvm_flags                    # noqa: E402
+
+HELLO = """use std::collections::BTreeMap;
+
+fn main() {
+    let mut m = BTreeMap::new();
+    for w in "le noyau le compilateur le noyau".split(' ') {
+        *m.entry(w).or_insert(0) += 1;
+    }
+    let caught = std::panic::catch_unwind(|| panic!("on purpose")).is_err();
+    let sum: u64 = std::thread::spawn(|| (1..=1000u64).sum()).join().unwrap();
+    println!("compiled by rustc on PrismOS: {m:?} {sum} {caught}");
+}
+"""
+OUTPUT = ('compiled by rustc on PrismOS: {"compilateur": 1, "le": 3, "noyau": 2} '
+          '500500 true')
+# Written to a script: the expected words must not be in what is typed.
+SCRIPT = """#!/bin/sh
+cd /root 2>/dev/null || cd /
+time rustc --version --verbose
+rustc --print sysroot
+time rustc hello.rs && ./hello
+time rustc -O -o hello2 hello.rs && ./hello2
+grep -E 'MemFree|SwapFree|OomKills' /proc/meminfo
+echo "rustc: the end"
+"""
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    build = os.path.dirname(os.path.abspath(sys.argv[1]))
+    files = {"root/hello.rs": HELLO, "usr/bin/rustcrun": SCRIPT,
+             "boot/kernel/kernel": open(os.path.join(build, "kernel"), "rb").read()}
+    if not os.path.exists(os.path.join(build, "root-dev", "usr", "bin", "rustc")):
+        sys.exit("no rustc in the dev image (build.sh stage rustc, then make dev)")
+    image = verbose_variant(build, int(os.environ.get("DEV_ROOT_SIZE", "2048")), files)
+    qemu = sys.argv[2] if len(sys.argv) > 2 else "qemu-system-x86_64"
+    cmd = [qemu] + kvm_flags() + [
+        "-snapshot", "-m", os.environ.get("TEST_MEM", "2048M"), "-smp", "2",
+        "-display", "none", "-no-reboot",
+        "-chardev", "stdio,id=ser,signal=off", "-serial", "chardev:ser",
+        "-device", "ahci,id=ahci0",
+        "-drive", "id=boot,file=%s,format=raw,if=none" % image,
+        "-device", "ide-hd,drive=boot,bus=ahci0.0"]
+    text, missing = run_vm(cmd, [(SHELL_PROMPT, "rustcrun\r", 1)],
+                           ["rustc: the end"],
+                           int(os.environ.get("TEST_TIMEOUT", "150")), autologin=True)
+    n = text.count(OUTPUT)
+    if missing or n != 2:
+        print("\nFAIL: rustc, %d of 2 programs" % n)
+        sys.exit(1)
+    print("\nrustc: 2 of 2 programs compiled and run on PrismOS")
+
+
+if __name__ == "__main__":
+    main()
