@@ -80,6 +80,8 @@ CHECKS = [
     ("TZ=CET-1CEST,M3.5.0,M10.5.0/3 date -d '2026-07-01 12:00' '+%s %Z'", "1782900000 CEST"),
     ("(mkdir -p /tmp/fx && cd /tmp/fx && touch a.c && find . -name '*.c' -exec true {} \\; 2>&1 | wc -c | sed 's/^/find wrote /')",
      "find wrote 0"),
+    ("TZ=CET-1CEST,M3.5.0,M10.5.0/3 python3 -c 'import time; t = time.localtime(1782900000); "
+     "print(\"python:\", t.tm_yday, t.tm_hour, t.tm_zone, int(time.mktime(t)))'", "python: 182 12 CEST 1782900000"),
     ("(cd /tmp && gcc -o tz /root/zones.c && ./tz)", "zones: bc21 0 wrong"),
     ("(cd /tmp && gcc -O2 -o sig /root/signals.c && ./sig)", "signals while computing: ok"),
     ("(cd /tmp && gcc -o lim /root/limits.c && ./lim)", "limits: 4096 9223372036854775807"),
