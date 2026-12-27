@@ -57,6 +57,19 @@ echo "loader: the end"
 """ % (" ".join("build/" + f for f in LOADER), " ".join(LOADER), " ".join(LOADER))
 
 
+def sources():
+    """The working tree, as files of the image: /root/PrismOS."""
+    names = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=REPO,
+                           check=True, capture_output=True, text=True).stdout.split("\0")
+    files = {}
+    for n in filter(None, names):
+        path = os.path.join(REPO, n)
+        if os.path.isfile(path) and not os.path.islink(path):
+            with open(path, "rb") as f:
+                files["root/PrismOS/" + n] = f.read()
+    return files
+
+
 def loader(files):
     with tempfile.TemporaryDirectory(prefix="loader-out.") as tmp:
         disk = os.path.join(tmp, "out.img")
@@ -82,14 +95,7 @@ def loader(files):
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
-    names = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=REPO,
-                           check=True, capture_output=True, text=True).stdout.split("\0")
-    files = {}
-    for n in filter(None, names):
-        path = os.path.join(REPO, n)
-        if os.path.isfile(path) and not os.path.islink(path):
-            with open(path, "rb") as f:
-                files["root/PrismOS/" + n] = f.read()
+    files = sources()
     if os.environ.get("PART") == "loader":
         loader(files)
     # typed after the reboot; the words it prints are not in it

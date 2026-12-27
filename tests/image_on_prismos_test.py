@@ -7,6 +7,10 @@ loaders, tools/mkimage.py runs in the guest with PrismOS's mke2fs, debugfs,
 mkfs.fat and mtools, and the image that comes back is checked and booted here,
 BIOS and UEFI.  Without the Alpine tree (/usr/linux) unless FULL=1.
 
+With SOURCE=1 the disk brings no kernel and no loader: the working tree is in
+the guest, which builds them first (make), and the kernel that boots here must
+be that one.  The rest of the root tree still comes from Linux.
+
     tests/image_on_prismos_test.py build/prismos-dev.img [qemu [ovmf_code ovmf_vars]]
 """
 import os
@@ -20,22 +24,37 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from boot_test import run_vm                         # noqa: E402
 from dev_test import SHELL_PROMPT                    # noqa: E402
+from kernel_on_prismos_test import LOADER, sources   # noqa: E402
 from qemu_common import kvm_flags                    # noqa: E402
 from rustc_test import run                           # noqa: E402
 
 REPO = os.path.dirname(HERE)
 FULL = os.environ.get("FULL") == "1"
+SOURCE = os.environ.get("SOURCE") == "1"
 ROOT_MIB = 1536 if FULL else 768
+MAKE = """export HOME=/root CARGO_TERM_COLOR=never
+cd /root/PrismOS; ls build 2>/dev/null
+for what in kernel "%s"; do
+    time make $what >/tmp/out 2>&1 ||
+        { tail -40 /tmp/out; echo "make: FAIL"; echo "image: the end"; exit 1; }
+done
+echo "running: $(uname -v)"
+cd build && ls -l kernel %s
+cp kernel /mnt/root/boot/kernel/kernel && mkdir -p /mnt/esp/EFI/BOOT &&
+    cp loader.efi /mnt/esp/EFI/BOOT/BOOTX64.EFI && cp *.bin /mnt &&
+    cp ../sys/include/prism.inc /mnt && cp -r ../tools /mnt && echo "make: ok"
+cd /mnt
+""" % (" ".join("build/" + f for f in LOADER), " ".join(LOADER))
 SCRIPT = """#!/bin/sh
 mkdir -p /mnt; mount -t ext4 disk1 /mnt && cd /mnt || { echo "image: the end"; exit 1; }
-mkdir tmp; export TMPDIR=/mnt/tmp
+%smkdir tmp; export TMPDIR=/mnt/tmp
 time python3 tools/mkimage.py --inc prism.inc --boot0 boot0.bin --boot1 boot1.bin \\
     --loader loader.bin --esp-dir esp --root-dir root --root-size %d --swap-size 0 -o new.img
 [ $? = 0 ] && echo "mkimage: ok"
 grep -E 'MemFree|OomKills' /proc/meminfo
 cd /; umount /mnt; sync
 echo "image: the end"
-""" % ROOT_MIB
+""" % (MAKE if SOURCE else "", ROOT_MIB)
 
 
 def sh(*argv, **kw):
@@ -59,22 +78,26 @@ def main():
         with open(ks, "w") as f:
             f.write("#!/bin/sh\nexit 0\n")
         os.chmod(ks, 0o755)
-        shutil.copytree(os.path.join(build, "esp"), os.path.join(tree, "esp"))
-        os.mkdir(os.path.join(tree, "tools"))
-        shutil.copy(os.path.join(REPO, "tools", "mkimage.py"), os.path.join(tree, "tools"))
-        shutil.copy(os.path.join(REPO, "sys", "include", "prism.inc"), tree)
-        for f in "boot0.bin", "boot1.bin", "loader.bin":
-            shutil.copy(os.path.join(build, f), tree)
+        if SOURCE:
+            os.remove(os.path.join(tree, "root", "boot", "kernel", "kernel"))
+        else:
+            shutil.copytree(os.path.join(build, "esp"), os.path.join(tree, "esp"))
+            os.mkdir(os.path.join(tree, "tools"))
+            shutil.copy(os.path.join(REPO, "tools", "mkimage.py"), os.path.join(tree, "tools"))
+            shutil.copy(os.path.join(REPO, "sys", "include", "prism.inc"), tree)
+            for f in "boot0.bin", "boot1.bin", "loader.bin":
+                shutil.copy(os.path.join(build, f), tree)
         sh("mke2fs", "-q", "-t", "ext4", "-E", "root_owner=0:0", "-d", tree, disk,
            "%dM" % (5120 if FULL else 3072))
         shutil.rmtree(tree)
 
-        os.environ.setdefault("TEST_TIMEOUT", "400")
-        text, missing = run(sys.argv, "mke2fs", SCRIPT, {}, "image: the end", more=[
+        os.environ.setdefault("TEST_TIMEOUT", "1500" if SOURCE else "400")
+        text, missing = run(sys.argv, "mke2fs", SCRIPT, sources() if SOURCE else {},
+                            "image: the end", more=[
             "-drive", "id=out,file=%s,format=raw,if=none,snapshot=off" % disk,
             "-device", "ide-hd,drive=out,bus=ahci0.1"])
-        if missing or "mkimage: ok" not in text:
-            sys.exit("\nFAIL: mkimage.py on PrismOS")
+        if missing or "mkimage: ok" not in text or SOURCE and "make: ok" not in text:
+            sys.exit("\nFAIL: %smkimage.py on PrismOS" % ("make or " if SOURCE else ""))
         subprocess.run(["e2fsck", "-fn", disk], check=True)
         image = os.path.join(tmp, "new.img")
         sh("debugfs", "-R", "dump /new.img " + image, disk, stderr=subprocess.DEVNULL)
@@ -86,6 +109,21 @@ def main():
             f.seek(2048 * 512)
             out.write(f.read((lba - 4096 - 2048) * 512))
         sh("fsck.fat", "-n", esp)
+
+        up = "up as 0"
+        if SOURCE:  # the version the new kernel must give, from the file in the image
+            new = os.path.join(tmp, "kernel")
+            sh("debugfs", "-R", "dump /boot/kernel/kernel " + new,
+               "%s?offset=%d" % (image, lba * 512), stderr=subprocess.DEVNULL)
+            stamp = rb"#\d+ \w{3}, \d+ \w{3} \d{4} \d\d:\d\d:\d\d [+-]\d{4}"
+            with open(new, "rb") as f:
+                new = re.search(stamp, f.read())[0].decode()
+            with open(os.path.join(build, "kernel"), "rb") as f:
+                here = re.search(stamp, f.read())[0].decode()
+            print("\nkernel made on Linux: %s\nkernel made on PrismOS: %s" % (here, new))
+            if new == here:
+                sys.exit("FAIL: the image has the kernel of Linux")
+            up += " on " + new
 
         base = [qemu] + kvm_flags() + [
             "-snapshot", "-m", "1024M", "-smp", "2", "-display", "none", "-no-reboot",
@@ -101,11 +139,13 @@ def main():
                 "-drive", "if=pflash,format=raw,file=" + nvram]
         bad = 0
         for kind, cmd in kinds.items():
-            _, missing = run_vm(cmd, [(SHELL_PROMPT, 'echo "up as $(id -u)"; ls -ld /etc\r', 1)],
-                                ["PrismOS loader (%s)" % kind, "up as 0", "root root"],
+            ask = 'echo "up as $(id -u) on $(uname -v)"; ls -ld /etc\r'
+            _, missing = run_vm(cmd, [(SHELL_PROMPT, ask, 1)],
+                                ["PrismOS loader (%s)" % kind, up, "root root"],
                                 120, autologin=True)
-            print("\nimage made on PrismOS, %s: %s" % (kind, "FAIL, no " + ", ".join(missing)
-                                                       if missing else "boots, logs in"))
+            print("\nimage made on PrismOS%s, %s: %s" % (
+                " from source" * SOURCE, kind,
+                "FAIL, no " + ", ".join(missing) if missing else "boots, logs in"))
             bad += bool(missing)
         sys.exit(bool(bad))
 

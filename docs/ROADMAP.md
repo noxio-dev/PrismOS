@@ -130,6 +130,7 @@ Phase 5 — self-hosting
   - [x] the kernel: `make kernel` runs on PrismOS, the machine boots the result (`make selfkerneltest`)
   - [x] the boot loader, BIOS and UEFI: gcc and GNU ld only (12 or later; `tools/elf2efi.py` writes the PE file), built on PrismOS and booted (`make selfloadertest`, `make loadertest`)
   - [x] the disk image: `tools/mkimage.py` runs there with mke2fs, debugfs, mkfs.fat and mtools (`usr/ports/imgtools`), and what it makes boots, BIOS and UEFI (`make selfimagetest`)
+  - [x] the three in one go: kernel and loader built there from the working tree, the image made with them, booted, BIOS and UEFI (`make selfbuildtest`); the rest of the root tree still comes from Linux
   - [ ] extended attributes and `fallocate` in mlibc (it says yes and does nothing)
   - [ ] the native binutils are 2.44, the cross ones 2.47: PrismOS's `as` still takes `/` for a comment
   - [ ] the rest of the image there: the modules, the ports, the ISO (`xorriso`)

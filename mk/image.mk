@@ -492,7 +492,12 @@ selfloadertest: $B/$(NAME)-dev.img $B/kernel
 selfimagetest: $B/$(NAME)-dev.img $B/kernel
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) FULL=$(FULL) $(PYTHON) -u tests/image_on_prismos_test.py $< "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
 
-.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest roottest
+# All three in one go: PrismOS builds its kernel and its loader from the working
+# tree and makes the image with them, which boots here.  Minutes.
+selfbuildtest: $B/$(NAME)-dev.img $B/kernel
+	SOURCE=1 DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) FULL=$(FULL) $(PYTHON) -u tests/image_on_prismos_test.py $< "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
+
+.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest selfbuildtest roottest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);
