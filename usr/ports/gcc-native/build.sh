@@ -461,6 +461,10 @@ do_stage() {
         for p in cc1 cc1plus collect2; do
                 [ -f "$OUT/usr/libexec/gcc/x86_64-prismos/$GCC_VER/$p" ] || fail "install-gcc left no libexec/.../$p"
         done
+        # This build saw no C library headers, so its limits.h does not go on to
+        # the library's: no PATH_MAX, no SSIZE_MAX.  The cross gcc's does.
+        inc=$(dirname "$("$PREFIX/bin/x86_64-prismos-gcc" -print-libgcc-file-name)")/include
+        cp "$inc/limits.h" "$inc/syslimits.h" "$OUT/usr/lib/gcc/x86_64-prismos/$GCC_VER/include/"
         do_selfhost
         say stage "$OUT/usr: $(du -sk "$OUT/usr" | cut -f1) KiB"
 }

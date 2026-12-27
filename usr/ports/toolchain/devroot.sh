@@ -111,7 +111,7 @@ for f in libgcc.a libgcc_eh.a libgcov.a crtbegin.o crtbeginS.o crtbeginT.o \
          crtend.o crtendS.o crtfastmath.o; do
 	[ -f "$GCCDIR/$f" ] && cp -a "$GCCDIR/$f" "$GCCDEV/$f"
 done
-[ -d "$GCCDIR/include" ] && cp -a "$GCCDIR/include" "$GCCDEV/include"
+[ -d "$GCCDIR/include" ] && mkdir -p "$GCCDEV/include" && cp -a "$GCCDIR/include"/. "$GCCDEV/include"/
 for f in libgcc.a crtbeginS.o crtendS.o; do
 	[ -f "$GCCDEV/$f" ] || fail "$f missing under $GCCDEV (the driver links with it)"
 done

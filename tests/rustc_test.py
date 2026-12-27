@@ -42,16 +42,24 @@ echo "rustc: the end"
 """
 
 
-def run(argv, tool, script, files, end, more=(), steps=()):
-    """Boot the dev image of argv[1] with `files` and `script` added, run it
-    until it prints `end`; return the text and what was missing.  With `steps`
-    (run_vm's, after the first) the guest may reboot."""
+def prepare(argv, tool, script, files):
+    """The dev image of argv[1] with `files` and `script` added."""
     build = os.path.dirname(os.path.abspath(argv[1]))
     if not os.path.exists(os.path.join(build, "root-dev", "usr", "bin", tool)):
         sys.exit("no %s in the dev image (build.sh stage %s, then make dev)" % (tool, tool))
     with open(os.path.join(build, "kernel"), "rb") as f:
         files = {**files, "usr/bin/rustcrun": script, "boot/kernel/kernel": f.read()}
-    image = verbose_variant(build, int(os.environ.get("DEV_ROOT_SIZE", "2048")), files)
+    return verbose_variant(build, int(os.environ.get("DEV_ROOT_SIZE", "2048")), files)
+
+
+def run(argv, tool, script, files, end, more=(), steps=()):
+    """Boot prepare()'s image, run the script until it prints `end`; return the
+    text and what was missing.  With `steps` (run_vm's, after the first) the
+    guest may reboot."""
+    return boot(argv, prepare(argv, tool, script, files), end, more, steps)
+
+
+def boot(argv, image, end, more=(), steps=()):
     qemu = argv[2] if len(argv) > 2 else "qemu-system-x86_64"
     cmd = [qemu] + kvm_flags() + [
         "-snapshot", "-m", os.environ.get("TEST_MEM", "2048M"), "-smp", "2",

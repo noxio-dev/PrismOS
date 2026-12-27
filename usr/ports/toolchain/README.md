@@ -108,6 +108,18 @@ sh usr/ports/toolchain/build.sh --prefix /usr --sysroot /root/out --jobs 1 stage
 
 `make selflibctest` does it under QEMU and compares the result.
 
+The ports' recipes and `tools/prism.py` look for the toolchain in
+`build/toolchain/usr`; `native.sh` puts links to the system's own gcc and
+library there, and they then work as on Linux:
+
+```sh
+sh usr/ports/toolchain/native.sh
+python3 tools/prism.py build
+sh usr/ports/bash/build.sh
+```
+
+`make selfbasetest` builds the base system that way.
+
 ## The two paths
 
 **`bootstrap.sh`** (fast, minutes): the cross compiler is a *prefixed

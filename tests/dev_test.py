@@ -12,10 +12,12 @@ program on the target.
 
     tests/dev_test.py build/prismos-dev.img [qemu]
 """
+import lzma
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -70,7 +72,79 @@ CHECKS = [
     ("(cd /tmp && g++ -o hx /usr/share/prismos/selfhost/hello-gxx.cpp && ./hx)",
      "native g++ compiled this on PrismOS (caught 42)"),
     ("(cd /tmp && gcc -o ft /root/first-touch.c && ./ft)", "first touch: ok"),
+    ("make -s -f /root/wildcard.mk", "wildcard: [/root/wildcard.mk] []"),
+    ("(cd /tmp && tar xf /root/old.tar.xz && cat old/file)", "from an old xz archive"),
+    ("bash /root/heredoc.sh", "here-documents: 9001 60001"),
+    ("(cd /tmp && gcc -O2 -o sig /root/signals.c && ./sig)", "signals while computing: ok"),
+    ("(cd /tmp && gcc -o lim /root/limits.c && ./lim)", "limits: 4096 9223372036854775807"),
 ]
+
+# Longer than one write to a pipe used to be, and than a pipe holds.
+HEREDOC = r"""n() { x=$(printf '%*s' $1 ''); wc -c <<EOF
+$x
+EOF
+}
+echo "here-documents: $(n 9000) $(n 60000)"
+"""
+
+# A program that makes no system call still gets its signals, and finds its
+# integer, vector and x87 registers as it left them.
+SIGNALS = r"""#include <signal.h>
+#include <stdio.h>
+#include <sys/time.h>
+static volatile sig_atomic_t hits;
+static volatile double sink;
+static volatile unsigned long seed = 42;
+static void on_alarm(int sig) {
+    for (int i = 1; i < 50; i++) sink = sink / i + 1.5 * sig;
+    hits++;
+}
+static __attribute__((noinline)) double work(void) {
+    unsigned long a = seed, b = 3, c = 5, d = 7, e = 11, f = 13;
+    double x = 1, y = 2;
+    long double z = 3;
+    for (int i = 1; i < 20000; i++) {
+        a = a * 6364136223846793005UL + b; b ^= a >> 7; c += b * d; d = (d << 9 | d >> 55) ^ c;
+        e -= d; f = f * 31 + e; x = x * 0.5 + (double)(f & 255); y += x / i; z = z * 0.75L + y;
+    }
+    return x + y + (double)z + (double)((a ^ b ^ c ^ d ^ e ^ f) >> 12);
+}
+int main(void) {
+    struct itimerval every = {{0, 10000}, {0, 10000}};
+    double want = work();
+    long bad = 0, n = 0;
+    signal(SIGALRM, on_alarm);
+    setitimer(ITIMER_REAL, &every, 0);
+    for (; hits < 100 && n < 200000; n++) bad += work() != want;
+    printf("signals while computing: %s (%d signals, %ld bad results)\n",
+           hits >= 100 && !bad ? "ok" : "FAILED", (int)hits, bad);
+    return 0;
+}
+"""
+
+# gcc's limits.h goes on to the C library's.
+LIMITS = """#include <limits.h>
+#include <stdio.h>
+int main(void) { printf("limits: %d %ld\\n", PATH_MAX, SSIZE_MAX); return 0; }
+"""
+
+# $(wildcard) names only files that exist.
+WILDCARD = """all:
+	@echo "wildcard: [$(wildcard /root/wild*.mk)] [$(wildcard /root/none /root/none* /none/*)]"
+"""
+
+
+def old_archive():
+    """An .tar.xz in the format before POSIX, as GNU still publishes them."""
+    data = b"from an old xz archive\n"
+    info = tarfile.TarInfo("old/file")
+    info.size = len(data)
+    head = bytearray(info.tobuf(tarfile.USTAR_FORMAT))
+    head[257:265] = bytes(8)
+    head[148:156] = b" " * 8
+    head[148:156] = b"%06o\0 " % sum(head)
+    return lzma.compress(bytes(head) + data.ljust(512, b"\0") + bytes(1024))
+
 
 # A page whose first touch is a system call's: zero around what the call wrote,
 # not executable, and given back.
@@ -174,7 +248,9 @@ def main():
         sys.exit(__doc__)
     build = os.path.dirname(os.path.abspath(sys.argv[1]))
     image = verbose_variant(build, int(os.environ.get("DEV_ROOT_SIZE", "2048")),
-                            {"root/first-touch.c": FIRST_TOUCH})
+                            {"root/first-touch.c": FIRST_TOUCH, "root/wildcard.mk": WILDCARD, "root/heredoc.sh": HEREDOC,
+                             "root/limits.c": LIMITS, "root/signals.c": SIGNALS,
+                             "root/old.tar.xz": old_archive()})
     qemu = sys.argv[2] if len(sys.argv) > 2 else "qemu-system-x86_64"
     tmp = tempfile.mkdtemp()
     disk = os.path.join(tmp, "disk.img")

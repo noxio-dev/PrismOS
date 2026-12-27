@@ -4,8 +4,8 @@
 # Copyright (c) 2026 noxio-dev
 #
 # Phase 4.1 -- the binutils utilities as PrismOS programs: `ar`, `ranlib`,
-# `strip`, `objdump` and `nm`, cross-built for x86_64-prismos and installed
-# into the image.  Phase 5.1 -- native binutils -- completes the set with the
+# `strip`, `objdump`, `nm`, `readelf` and `objcopy`, cross-built for
+# x86_64-prismos and installed into the image.  Phase 5.1 -- native binutils -- completes the set with the
 # assembler `as` and the linker `ld`: the same tree, the same driver, the
 # same triplet, so that PrismOS can assemble and link a program itself
 # (stage `selfhost` stages the proof's inputs, see below).  The roadmap's
@@ -59,7 +59,7 @@
 #
 # Requirements: whatever `make mlibc` already needed (the toolchain prefix
 # with the mlibc sysroot), plus the binutils tarball (stage fetch).  The
-# seven binaries (ar ranlib nm objdump strip as ld) land in
+# nine binaries (those of TOOLS) land in
 # build/binutils-out, each one verified against the loader's contract by
 # ports/toolchain/verify.sh; build/binutils-out/selfhost holds the inputs of
 # phase 5.1's proof (an assembly source and a libc-linked object).
@@ -79,7 +79,7 @@ MIRROR=${MIRROR:-https://mirrors.kernel.org/gnu}
 # strip-new -- the "objcopy and strip should be the same program" trick --
 # and gas/as-new, ld/ld-new) so the map lives in one place.  as and ld are
 # phase 5.1's: the native assembler and linker.
-TOOLS="ar ranlib nm objdump strip as ld"
+TOOLS="ar ranlib nm objdump strip as ld readelf objcopy"
 BUILD_NAME_NM=nm-new
 BUILD_NAME_STRIP=strip-new
 BUILD_NAME_AS=gas/as-new
@@ -386,7 +386,7 @@ do_build() {
         say build "make -j$JOBS all-binutils all-gas all-ld (ar, ranlib, nm-new, objdump, strip-new, as-new, ld-new...)"
         make -j"$JOBS" all-binutils all-gas all-ld > "$WORK/build.log" 2>&1 \
                 || { tail -40 "$WORK/build.log"; exit 1; }
-        for t in ar ranlib $BUILD_NAME_NM $BUILD_NAME_STRIP objdump; do
+        for t in ar ranlib $BUILD_NAME_NM $BUILD_NAME_STRIP objdump readelf objcopy; do
                 [ -f "binutils/$t" ] || { echo "ports/binutils: binutils/$t missing" >&2; exit 1; }
         done
         for t in $BUILD_NAME_AS $BUILD_NAME_LD; do
@@ -408,7 +408,7 @@ built_name() {
 }
 
 # ---- stage: stage --------------------------------------------------------------
-# The seven, under their image names, stripped with the cross strip into
+# All nine, under their image names, stripped with the cross strip into
 # build/binutils-out.  The loader streams segments from the file (phase 4.x
 # lifted the old 4 MiB whole-file read), so the ceiling is MAX_STAGED, a
 # sanity bound, not the loader's.
@@ -452,7 +452,7 @@ do_selfhost() {
 }
 
 # ---- stage: verify -------------------------------------------------------------
-# The loader's own checks on each of the seven (verify.sh's custom mode), on
+# The loader's own checks on each of the nine (verify.sh's custom mode), on
 # the unstripped binary -- the symbols the diet checks live in, exactly the
 # way tools/prism.py verifies an app before staging its stripped half.
 # The diet each tool actually speaks, traced under prism_emu (-v,
@@ -480,10 +480,12 @@ do_verify() {
         diet_strip="1 2 13 14 15 16 19 20 22 27 29 133 36 58"
         diet_as="1 2 13 14 15 16 19 20 22 27 29 36"
         diet_ld="1 2 13 14 15 16 19 20 22 27 29 36"
+        diet_readelf="1 2 13 14 15 16 19 20 22 27 29 36"
+        diet_objcopy="$diet_strip"
         for t in $TOOLS; do
                 eval diet="\$diet_$t"
                 syms="bfd_openr getopt_long"
-                case "$t" in as|ld) syms="bfd_openw" ;; esac
+                case "$t" in as|ld) syms="bfd_openw" ;; readelf) syms="getopt_long" ;; esac
                 say verify "verify.sh $t (loader contract + syscall diet)"
                 PRISM_VERIFY_SYSCALLS="$diet" \
                 PRISM_VERIFY_SYMBOLS="$syms" \

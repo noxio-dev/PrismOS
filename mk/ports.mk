@@ -13,7 +13,7 @@
 # 4.1's addition) -- an edited sysdep rebuilds the library, and this
 # stamp follows.
 #
-#   make binutils   the seven into build/binutils-out, verified, plus the
+#   make binutils   the tools into build/binutils-out, verified, plus the
 #                   inputs of 5.1's proof in build/binutils-out/selfhost
 #   make root       installs them into the image's /usr/bin below, the
 #                   proof's inputs into /usr/share/prismos/selfhost

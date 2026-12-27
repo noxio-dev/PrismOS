@@ -275,6 +275,15 @@ EOF
         say cc "$WORK/prism-cc (compile: $PREFIX/bin/x86_64-prismos-gcc, link: the static-PIE sandwich)"
 }
 
+# On PrismOS itself (usr/ports/toolchain/native.sh) this is a native build:
+# configure may run what it compiles.
+build_triplet() { # config.guess
+        case $(uname -s) in
+        PrismOS) echo x86_64-prismos ;;
+        *)       sh "$1" ;;
+        esac
+}
+
 # ---- stage: build ---------------------------------------------------------------
 # Out-of-tree configure + make, with the cross answers set in the
 # environment (see the header).  CC_FOR_BUILD runs on the host: the
@@ -297,7 +306,7 @@ do_build() {
         RANLIB="$PREFIX/bin/x86_64-prismos-ranlib" \
         CFLAGS="-O2" \
         "$SRC/bash-$BASH_VER/configure" \
-                --build="$(sh "$SRC/bash-$BASH_VER/support/config.guess")" \
+                --build="$(build_triplet "$SRC/bash-$BASH_VER/support/config.guess")" \
                 --host=x86_64-prismos \
                 --prefix=/usr \
                 --disable-nls \
@@ -331,6 +340,11 @@ do_stage() {
         [ "$size" -le 4194304 ] \
                 || { echo "ports/bash: $OUT/bash is $size bytes, over the kernel's 4 MiB read" >&2; exit 1; }
         say stage "$OUT/bash ($(du -h "$OUT/bash" | cut -f1))"
+        # PrismOS has no tic yet: a termcap made on Linux serves there
+        if [ "$(uname -s)" = PrismOS ] && ! command -v tic >/dev/null && [ -s "$OUT/termcap" ]; then
+                say stage "no tic: keeping $OUT/termcap"
+                return
+        fi
         command -v tic >/dev/null || {
                 echo "ports/bash: no host tic (the ncurses terminfo compiler) -- install ncurses-bin" >&2
                 exit 1
@@ -363,8 +377,13 @@ do_verify() {
         PRISM_VERIFY_SYMBOLS="rl_initialize tgetent getresuid getresgid gethostname" \
         sh "$REPO/usr/ports/toolchain/verify.sh" "$WORK/obj/bash" "$SYSROOT" custom
         say verify "smoke: bash --version under prism_emu"
-        cc -O2 -w -o "$WORK/prism_emu" "$REPO/prism_emu.c" > /dev/null 2>&1
-        version=$("$WORK/prism_emu" "$OUT/bash" "$OUT/bash" --version 2>/dev/null | head -1)
+        if [ "$(uname -s)" = PrismOS ]; then
+                emu() { shift; "$@"; }  # its own programs run as they are
+        else
+                cc -O2 -w -o "$WORK/prism_emu" "$REPO/prism_emu.c" > /dev/null 2>&1
+                emu() { "$WORK/prism_emu" "$@"; }
+        fi
+        version=$(emu "$OUT/bash" "$OUT/bash" --version 2>/dev/null | head -1)
         case "$version" in
         "GNU bash, version $BASH_VER"*)
                 say verify "smoke: $version" ;;
@@ -377,7 +396,7 @@ do_verify() {
         # line is a feature bash has and ash does not -- arithmetic for
         # loops, indexed arrays, [[ ]], local functions -- with the exit
         # status check that proves WEXITSTATUS_OFFSET=8 took.
-        "$WORK/prism_emu" "$OUT/bash" "$OUT/bash" -c '
+        emu "$OUT/bash" "$OUT/bash" -c '
                 false; echo st=$?
                 true && echo ok
                 [[ abc == a* ]] && echo glob

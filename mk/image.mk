@@ -86,7 +86,8 @@ $B/root.stamp: $B/kernel $(KMODS) sys/modules/include/prismos/module.h $(wildcar
 	# Stripped already: the cross strip did it at staging.
 	cp $B/binutils-out/ar $B/binutils-out/ranlib $B/binutils-out/nm \
 	   $B/binutils-out/objdump $B/binutils-out/strip \
-	   $B/binutils-out/as $B/binutils-out/ld $B/root/usr/bin/
+	   $B/binutils-out/as $B/binutils-out/ld \
+	   $B/binutils-out/readelf $B/binutils-out/objcopy $B/root/usr/bin/
 	# Phase 5.1: the proof's inputs (an assembly source, a libc-linked object)
 	mkdir -p $B/root/usr/share/prismos/selfhost
 	cp $B/binutils-out/selfhost/* $B/root/usr/share/prismos/selfhost/
@@ -502,7 +503,12 @@ selfbuildtest: $B/$(NAME)-dev.img $B/kernel
 selflibctest: $B/$(NAME)-dev.img $B/kernel
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/libc_on_prismos_test.py $< "$(QEMU)"
 
-.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest selfbuildtest selflibctest roottest
+# PrismOS builds its base system (usr/pkg, bash, BusyBox, make, the GNU tools) on
+# four machines at a time; OVERLAY=build/selfbase/overlay as above.
+selfbasetest: $B/$(NAME)-dev.img $B/kernel
+	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/base_on_prismos_test.py $< "$(QEMU)"
+
+.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest selfbuildtest selflibctest selfbasetest roottest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);

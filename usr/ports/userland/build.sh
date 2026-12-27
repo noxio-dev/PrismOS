@@ -265,14 +265,17 @@ link() {
         # optarg, and libc.a's unistd member (pulled in for other POSIX
         # functions) defines the same names.  The first definition wins --
         # the package's objects come before libc.a -- as with a shared libc.
+        # So do its libraries: make is compiled with the glob.h of its own
+        # libgnu.a, and mlibc's glob() answers "no match" with another number
+        # ($(wildcard) then named files that do not exist).
         "$LD" -m elf_x86_64 -pie --no-dynamic-linker -z separate-code \
                 -z max-page-size=4096 -z noexecstack -z norelro -z muldefs -e _start \
                 -o "$out" \
                 "$SYSROOT/usr/lib/Scrt1.o" "$SYSROOT/usr/lib/crti.o" \
                 "$CRTBEGIN" \
                 $objs \
-                --start-group "$SYSROOT/usr/lib/libc.a" \
-                $archives $resolved "$LIBGCC" --end-group \
+                --start-group $archives $resolved \
+                "$SYSROOT/usr/lib/libc.a" "$LIBGCC" --end-group \
                 "$CRTEND" "$SYSROOT/usr/lib/crtn.o"
         rc=$?
         rm -f $tmpobjs
@@ -309,6 +312,15 @@ find_guess() { # srcdir
         exit 1
 }
 
+# On PrismOS itself (usr/ports/toolchain/native.sh) this is a native build:
+# configure may run what it compiles.
+build_triplet() { # config.guess
+        case $(uname -s) in
+        PrismOS) echo x86_64-prismos ;;
+        *)       sh "$1" ;;
+        esac
+}
+
 # configure_pkg name srcdir [extra configure args...]
 configure_pkg() {
         p=$1; sd=$2; shift 2
@@ -316,8 +328,15 @@ configure_pkg() {
         mkdir -p "$WORK/$p"
         cd "$WORK/$p"
         say build "$p: configure --host=x86_64-prismos"
-        BUILD=$(sh "$(find_guess "$sd")")
-        env CC="$WORK/prism-cc" \
+        BUILD=$(build_triplet "$(find_guess "$sd")")
+        # mlibc declares renameat2 but PrismOS has none behind it: each mv would
+        # print mlibc's "missing sysdep" before falling back on renameat.
+        # gl_cv_func_fflush_stdin: gnulib's fseeko.c only takes a libc it does not
+        # know with the answer of a cross build; on PrismOS configure would test.
+        # FORCE_UNSAFE_CONFIGURE: on PrismOS the build may well run as root.
+        env gl_cv_onwards_func_renameat2=no gl_cv_func_fflush_stdin=cross \
+            FORCE_UNSAFE_CONFIGURE=1 \
+            CC="$WORK/prism-cc" \
             AR="$PREFIX/bin/x86_64-prismos-ar" \
             RANLIB="$PREFIX/bin/x86_64-prismos-ranlib" \
             STRIP="$PREFIX/bin/x86_64-prismos-strip" \
@@ -502,7 +521,7 @@ ac_cv_func_memalign=no ac_cv_func_valloc=no ac_cv_func_pvalloc=no"
         mkdir -p "$WORK/pkg-config"
         cd "$WORK/pkg-config"
         say build "pkg-config: configure --host=x86_64-prismos --with-internal-glib"
-        BUILD=$(sh "$(find_guess "$sd")")
+        BUILD=$(build_triplet "$(find_guess "$sd")")
         env $glib_cache \
             CC="$WORK/prism-cc" \
             AR="$PREFIX/bin/x86_64-prismos-ar" \
