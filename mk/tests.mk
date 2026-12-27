@@ -119,6 +119,13 @@ rlimittest:
 	rustc --edition 2021 --test tests/rlimit_host.rs -o $(B)/rlimit_host
 	$(B)/rlimit_host --test-threads=1
 
+# Host-side tests of the list of a process's memory reservations (no QEMU).
+.PHONY: vmatest
+vmatest:
+	mkdir -p $(B)
+	rustc --edition 2021 -O --test tests/vma_host.rs -o $(B)/vma_host
+	$(B)/vma_host
+
 # Host-side tests of inotify behind the real VFS and tmpfs (no QEMU needed).
 .PHONY: inotifytest
 inotifytest:

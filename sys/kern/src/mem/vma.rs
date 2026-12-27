@@ -81,22 +81,33 @@ impl VmaList {
         VmaList { vmas: Vec::new() }
     }
 
+    /// The indices of the regions that overlap `[start, end)`.  They are
+    /// disjoint and sorted: two binary searches (a compiler holds thousands
+    /// of them, and maps or unmaps some all the time).
+    fn span(&self, start: u64, end: u64) -> core::ops::Range<usize> {
+        if start >= end {
+            return 0..0;
+        }
+        let first = self.vmas.partition_point(|v| v.end <= start);
+        let last = self.vmas.partition_point(|v| v.start < end);
+        first..last.max(first)
+    }
+
     /// The region covering `addr`, if any.
     pub fn find(&self, addr: u64) -> Option<Vma> {
-        // Regions are disjoint and sorted; a linear probe is fine (a process
-        // holds a handful of regions).
-        self.vmas.iter().copied().find(|v| v.covers(addr))
+        let i = self.vmas.partition_point(|v| v.end <= addr);
+        self.vmas.get(i).copied().filter(|v| v.covers(addr))
     }
 
     /// Does `[start, start + len)` overlap any reservation?  (Placement.)
     pub fn overlaps(&self, start: u64, len: u64) -> bool {
         let Some(end) = start.checked_add(len) else { return true };
-        self.vmas.iter().any(|v| v.overlaps(start, end))
+        !self.span(start, end).is_empty()
     }
 
     /// End of the last reservation that overlaps `[start, end)`.
     pub fn last_overlap(&self, start: u64, end: u64) -> Option<u64> {
-        self.vmas.iter().rev().find(|v| v.overlaps(start, end)).map(|v| v.end)
+        self.vmas[self.span(start, end)].last().map(|v| v.end)
     }
 
     /// Is every page of `[start, end)` covered by a reservation?
@@ -115,28 +126,21 @@ impl VmaList {
     /// Remove the reservations covering `[start, end)` (munmap / MAP_FIXED /
     /// a shrinking brk), cutting the edge regions in half where needed.
     pub fn remove_range(&mut self, start: u64, end: u64) {
-        let mut out = Vec::new();
-        for v in self.vmas.drain(..) {
-            if !v.overlaps(start, end) {
-                out.push(v);
-                continue;
-            }
-            if v.start < start {
-                out.push(Vma { end: start, ..v });
-            }
-            if end < v.end {
-                out.push(Vma { start: end, ..v });
-            }
-        }
-        out.sort_unstable_by_key(|v| v.start);
-        self.vmas = out;
+        let span = self.span(start, end);
+        let Some((first, last)) = self.vmas[span.clone()].first().copied().zip(self.vmas[span.clone()].last().copied())
+        else {
+            return;
+        };
+        let left = (first.start < start).then_some(Vma { end: start, ..first });
+        let right = (end < last.end).then_some(Vma { start: end, ..last });
+        self.vmas.splice(span, left.into_iter().chain(right));
     }
 
     /// Record a new reservation (the caller has already chosen a free range).
     pub fn insert(&mut self, v: Vma) {
         self.remove_range(v.start, v.end);
-        self.vmas.push(v);
-        self.vmas.sort_unstable_by_key(|v| v.start);
+        let at = self.vmas.partition_point(|o| o.start < v.start);
+        self.vmas.insert(at, v);
     }
 
     /// Re-protect the reserved parts of `[start, end)`, splitting the

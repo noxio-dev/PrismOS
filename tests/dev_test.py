@@ -69,7 +69,57 @@ CHECKS = [
      "native gcc compiled this on PrismOS (argc=1)"),
     ("(cd /tmp && g++ -o hx /usr/share/prismos/selfhost/hello-gxx.cpp && ./hx)",
      "native g++ compiled this on PrismOS (caught 42)"),
+    ("(cd /tmp && gcc -o ft /root/first-touch.c && ./ft)", "first touch: ok"),
 ]
+
+# A page whose first touch is a system call's: zero around what the call wrote,
+# not executable, and given back.
+FIRST_TOUCH = r"""#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+enum { PAGES = 1024 };
+static long memfree(void)
+{
+	static char b[4096];
+	int f = open("/proc/meminfo", O_RDONLY), n = read(f, b, sizeof b - 1);
+	b[n > 0 ? n : 0] = 0;
+	close(f);
+	return atol(strstr(b, "MemFree:") + 8);
+}
+static int round_(int zero)
+{
+	int bad = 0;
+	char *p = mmap(0, PAGES * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	for (int i = 0; i < PAGES; i++) read(zero, p + i * 4096, 1);
+	for (int i = 0; i < PAGES * 4096; i++) bad += p[i] != 0;
+	munmap(p, PAGES * 4096);
+	return bad;
+}
+int main(void)
+{
+	int zero = open("/dev/zero", O_RDONLY), bad = round_(zero), st = 0, fd[2];
+	memfree();
+	long before = memfree();
+	for (int i = 0; i < 4; i++) bad += round_(zero);
+	long lost = before - memfree();
+	char *code = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	pipe(fd);
+	write(fd[1], "\xc3", 1);	/* ret */
+	read(fd[0], code, 1);
+	if (fork() == 0) { ((void (*)(void))code)(); _exit(0); }
+	wait(&st);
+	int nx = WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV;
+	int ok = !bad && lost < 8192 && nx;
+	printf("first touch: %s (%d stray bytes, %ld KiB lost, %s)\n", ok ? "ok" : "BAD", bad, lost,
+	       nx ? "not executable" : "EXECUTABLE");
+	return !ok;
+}
+"""
 
 
 
@@ -104,6 +154,9 @@ def verbose_variant(build, root_size, scripts=None):
         with open(os.path.join(vroot, path), "wb") as f:
             f.write(text if isinstance(text, bytes) else text.encode())
         os.chmod(os.path.join(vroot, path), 0o755)
+    # a tree laid over the image (build/selflibc/overlay: the libc PrismOS built)
+    if os.environ.get("OVERLAY"):
+        shutil.copytree(os.environ["OVERLAY"], vroot, symlinks=True, dirs_exist_ok=True)
     mkimage = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "..", "tools", "mkimage.py")
     subprocess.run([sys.executable, mkimage,
@@ -120,7 +173,8 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     build = os.path.dirname(os.path.abspath(sys.argv[1]))
-    image = verbose_variant(build, int(os.environ.get("DEV_ROOT_SIZE", "2048")))
+    image = verbose_variant(build, int(os.environ.get("DEV_ROOT_SIZE", "2048")),
+                            {"root/first-touch.c": FIRST_TOUCH})
     qemu = sys.argv[2] if len(sys.argv) > 2 else "qemu-system-x86_64"
     tmp = tempfile.mkdtemp()
     disk = os.path.join(tmp, "disk.img")

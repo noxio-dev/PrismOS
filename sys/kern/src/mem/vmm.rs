@@ -1322,7 +1322,8 @@ impl AddressSpace {
                 let i3 = ((virt >> 30) & 0x1FF) as usize;
                 let i2 = ((virt >> 21) & 0x1FF) as usize;
                 let i1 = ((virt >> 12) & 0x1FF) as usize;
-                walk_user(self.pml4, i4).and_then(|t| walk_user(t, i3)).and_then(|t| walk_user(t, i2)).and_then(|t| walk_user(t, i1)).map(|pt| (pt, i1))
+                // down to the leaf table, not through the leaf
+                walk_user(self.pml4, i4).and_then(|t| walk_user(t, i3)).and_then(|t| walk_user(t, i2)).map(|pt| (pt, i1))
             }
         };
         let Some((pt, i1)) = mapped else {
