@@ -7,12 +7,18 @@ loaders, tools/mkimage.py runs in the guest with PrismOS's mke2fs, debugfs,
 mkfs.fat and mtools, and the image that comes back is checked and booted here,
 BIOS and UEFI.  Without the Alpine tree (/usr/linux) unless FULL=1.
 
-With SOURCE=1 the disk brings no kernel and no loader: the working tree is in
-the guest, which builds them first (make), and the kernel that boots here must
-be that one.  The rest of the root tree still comes from Linux.
+With SOURCE=1 the disk brings no kernel, no module and no loader: the working
+tree is in the guest, which builds them first (make), the kernel that boots here
+must be that one and its modules must bring the network up.  The rest of the
+root tree still comes from Linux.  The kernel and the modules are left in
+build/selfbuild, for tests/module_test.py (FROM=build/selfbuild).
 
     tests/image_on_prismos_test.py build/prismos-dev.img [qemu [ovmf_code ovmf_vars]]
 """
+import concurrent.futures
+import contextlib
+import glob
+import io
 import os
 import re
 import shutil
@@ -34,13 +40,14 @@ SOURCE = os.environ.get("SOURCE") == "1"
 ROOT_MIB = 1536 if FULL else 768
 MAKE = """export HOME=/root CARGO_TERM_COLOR=never
 cd /root/PrismOS; ls build 2>/dev/null
-for what in kernel "%s"; do
+for what in kernel modules "%s"; do
     time make $what >/tmp/out 2>&1 ||
         { tail -40 /tmp/out; echo "make: FAIL"; echo "image: the end"; exit 1; }
 done
 echo "running: $(uname -v)"
 cd build && ls -l kernel %s
-cp kernel /mnt/root/boot/kernel/kernel && mkdir -p /mnt/esp/EFI/BOOT &&
+ls -l modules/*.kmod
+cp kernel /mnt/root/boot/kernel/kernel && cp modules/*.kmod /mnt/root/usr/lib/modules/*/ && mkdir -p /mnt/esp/EFI/BOOT &&
     cp loader.efi /mnt/esp/EFI/BOOT/BOOTX64.EFI && cp *.bin /mnt &&
     cp ../sys/include/prism.inc /mnt && cp -r ../tools /mnt && echo "make: ok"
 cd /mnt
@@ -80,6 +87,8 @@ def main():
         os.chmod(ks, 0o755)
         if SOURCE:
             os.remove(os.path.join(tree, "root", "boot", "kernel", "kernel"))
+            for f in glob.glob(os.path.join(tree, "root/usr/lib/modules/*/*.kmod")):
+                os.remove(f)
         else:
             shutil.copytree(os.path.join(build, "esp"), os.path.join(tree, "esp"))
             os.mkdir(os.path.join(tree, "tools"))
@@ -112,9 +121,17 @@ def main():
 
         up = "up as 0"
         if SOURCE:  # the version the new kernel must give, from the file in the image
-            new = os.path.join(tmp, "kernel")
-            sh("debugfs", "-R", "dump /boot/kernel/kernel " + new,
-               "%s?offset=%d" % (image, lba * 512), stderr=subprocess.DEVNULL)
+            out = os.path.join(build, "selfbuild")
+            shutil.rmtree(out, ignore_errors=True)
+            os.mkdir(out)
+            new = os.path.join(out, "kernel")
+            version = os.listdir(os.path.join(build, "root/usr/lib/modules"))[0]
+            for path, to in (("/boot/kernel/kernel", new),
+                             *(("/usr/lib/modules/%s/%s" % (version, m), os.path.join(out, m))
+                               for m in map(os.path.basename, glob.glob(
+                                   os.path.join(build, "modules/*.kmod"))))):
+                sh("debugfs", "-R", "dump %s %s" % (path, to),
+                   "%s?offset=%d" % (image, lba * 512), stderr=subprocess.DEVNULL)
             stamp = rb"#\d+ \w{3}, \d+ \w{3} \d{4} \d\d:\d\d:\d\d [+-]\d{4}"
             with open(new, "rb") as f:
                 new = re.search(stamp, f.read())[0].decode()
@@ -129,23 +146,34 @@ def main():
             "-snapshot", "-m", "1024M", "-smp", "2", "-display", "none", "-no-reboot",
             "-chardev", "stdio,id=ser,signal=off", "-serial", "chardev:ser",
             "-device", "ahci,id=ahci0", "-drive", "id=boot,file=%s,format=raw,if=none" % image,
-            "-device", "ide-hd,drive=boot,bus=ahci0.0"]
-        kinds = {"bios": base}
+            "-device", "ide-hd,drive=boot,bus=ahci0.0", "-netdev", "user,id=net0"]
+        # each machine has a card another module drives
+        kinds = {"bios": base + ["-device", "virtio-net-pci,disable-modern=on,netdev=net0"]}
+        cards = {"bios": "virtio_net", "uefi": "e1000"}
         if len(sys.argv) > 4 and all(map(os.path.exists, sys.argv[3:5])):
             nvram = os.path.join(tmp, "vars.fd")
             shutil.copy(sys.argv[4], nvram)
             kinds["uefi"] = base + [
+                "-device", "e1000,netdev=net0",
                 "-drive", "if=pflash,format=raw,readonly=on,file=" + sys.argv[3],
                 "-drive", "if=pflash,format=raw,file=" + nvram]
+
+        def boot(kind):
+            ask = 'echo "up as $(id -u) on $(uname -v)"; echo "has $(cut -d" " -f1 /proc/modules)"\r'
+            return run_vm(kinds[kind], [(SHELL_PROMPT, ask, 1)],
+                          ["PrismOS loader (%s)" % kind, up, "has " + cards[kind],
+                           "10.0.2.15 from DHCP"], 120, autologin=True)
+
+        with contextlib.redirect_stdout(io.StringIO()), \
+                concurrent.futures.ThreadPoolExecutor() as pool:
+            done = dict(zip(kinds, pool.map(boot, kinds)))
         bad = 0
-        for kind, cmd in kinds.items():
-            ask = 'echo "up as $(id -u) on $(uname -v)"; ls -ld /etc\r'
-            _, missing = run_vm(cmd, [(SHELL_PROMPT, ask, 1)],
-                                ["PrismOS loader (%s)" % kind, up, "root root"],
-                                120, autologin=True)
+        for kind, (text, missing) in done.items():
+            if missing:
+                print(text)
             print("\nimage made on PrismOS%s, %s: %s" % (
-                " from source" * SOURCE, kind,
-                "FAIL, no " + ", ".join(missing) if missing else "boots, logs in"))
+                " from source" * SOURCE, kind, "FAIL, no " + ", ".join(missing) if missing
+                else "boots, logs in, network through " + cards[kind]))
             bad += bool(missing)
         sys.exit(bool(bad))
 

@@ -130,10 +130,11 @@ Phase 5 — self-hosting
   - [x] the kernel: `make kernel` runs on PrismOS, the machine boots the result (`make selfkerneltest`)
   - [x] the boot loader, BIOS and UEFI: gcc and GNU ld only (12 or later; `tools/elf2efi.py` writes the PE file), built on PrismOS and booted (`make selfloadertest`, `make loadertest`)
   - [x] the disk image: `tools/mkimage.py` runs there with mke2fs, debugfs, mkfs.fat and mtools (`usr/ports/imgtools`), and what it makes boots, BIOS and UEFI (`make selfimagetest`)
-  - [x] the three in one go: kernel and loader built there from the working tree, the image made with them, booted, BIOS and UEFI (`make selfbuildtest`); the rest of the root tree still comes from Linux
-  - [ ] extended attributes and `fallocate` in mlibc (it says yes and does nothing)
+  - [x] the three in one go: kernel, modules and loader built there from the working tree, the image made with them, booted, BIOS and UEFI (`make selfbuildtest`); the rest of the root tree still comes from Linux
+  - [ ] extended attributes and `fallocate` in mlibc (it says yes and does nothing); `renameat2` is missing too, `mv` prints a warning and falls back
   - [ ] the native binutils are 2.44, the cross ones 2.47: PrismOS's `as` still takes `/` for a comment
-  - [ ] the rest of the image there: the modules, the ports, the ISO (`xorriso`)
+  - [x] the kernel modules, C and Rust: `make modules` runs there, `make moduletest FROM=build/selfbuild` checks each driver on its card with that kernel
+  - [ ] the rest of the image there: mlibc, the ports, the ISO (`xorriso`)
   - [ ] procedural macros (rustc is static and cannot load them), `rustdoc`
 - [ ] Phase 5.6 — full bootstrap: PrismOS builds PrismOS, with a test comparing the produced binaries
 

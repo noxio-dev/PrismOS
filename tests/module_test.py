@@ -7,9 +7,11 @@ the module system: loaded at boot for the card present, DHCP and a transfer
 through it, its interrupts, unloaded and loaded again many times, and everything the kernel
 must refuse.  One more machine takes a module that crashes.
 
-    [ONLINE=1] tests/module_test.py build/prismos-dev.img [qemu]
+    [ONLINE=1] [FROM=dir] tests/module_test.py build/prismos-dev.img [qemu]
 
 The machines run at the same time, one for two of the host's CPUs.  ONLINE=1 adds an HTTPS download.
+FROM: a directory with another kernel and other modules (build/selfbuild, the ones
+PrismOS built, after `make selfbuildtest`).
 """
 import concurrent.futures
 import contextlib
@@ -192,12 +194,23 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+def other(build):
+    """the files of FROM, at their places in the image"""
+    files = {}
+    for name in os.listdir(os.environ["FROM"]) if os.environ.get("FROM") else []:
+        with open(os.path.join(os.environ["FROM"], name), "rb") as f:
+            version = os.listdir(os.path.join(build, "root", "usr", "lib", "modules"))[0]
+            files["boot/kernel/kernel" if name == "kernel" else
+                  "usr/lib/modules/%s/%s" % (version, name)] = f.read()
+    return files
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     build = os.path.dirname(os.path.abspath(sys.argv[1]))
     image = verbose_variant(build, int(os.environ.get("DEV_ROOT_SIZE", "2048")),
-                            {"usr/bin/moduletest": GUEST})
+                            {"usr/bin/moduletest": GUEST, **other(build)})
     qemu = sys.argv[2] if len(sys.argv) > 2 else "qemu-system-x86_64"
     checks = CHECKS + (["https"] if os.environ.get("ONLINE") else [])
 

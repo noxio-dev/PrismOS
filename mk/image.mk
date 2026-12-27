@@ -492,8 +492,8 @@ selfloadertest: $B/$(NAME)-dev.img $B/kernel
 selfimagetest: $B/$(NAME)-dev.img $B/kernel
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) FULL=$(FULL) $(PYTHON) -u tests/image_on_prismos_test.py $< "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
 
-# All three in one go: PrismOS builds its kernel and its loader from the working
-# tree and makes the image with them, which boots here.  Minutes.
+# All in one go: PrismOS builds its kernel, its modules and its loader from the
+# working tree and makes the image with them, which boots here.  Minutes.
 selfbuildtest: $B/$(NAME)-dev.img $B/kernel
 	SOURCE=1 DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) FULL=$(FULL) $(PYTHON) -u tests/image_on_prismos_test.py $< "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
 

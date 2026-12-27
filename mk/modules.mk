@@ -3,7 +3,8 @@
 #   make modules       build them (the root image installs them in
 #                      /usr/lib/modules/<kernel version>)
 #   make moduletest    host tests of the loader, then QEMU: every driver on its
-#                      card (ONLINE=1: with an HTTPS download through each)
+#                      card (ONLINE=1: with an HTTPS download through each;
+#                      FROM=build/selfbuild: the kernel and modules PrismOS built)
 #
 # In C: every .c file of the directory.  In Rust: lib.rs, with the core library
 # only.  See docs/MODULES.md.
@@ -12,7 +13,8 @@ MODULES_C    := hello e1000 r8169
 MODULES_RUST := virtio_net
 KVERSION     := $(shell sed -n 's/^version = "\(.*\)"/\1/p' sys/kern/Cargo.toml | head -1)
 KMODS        := $(patsubst %,$B/modules/%.kmod,$(MODULES_C) $(MODULES_RUST))
-KM_CROSS     := $(TOOLCHAIN)/bin/x86_64-prismos-
+# on PrismOS (the dev image leaves that file) the native tools
+KM_CROSS     := $(if $(wildcard /usr/share/prismos/dev-image),,$(TOOLCHAIN)/bin/x86_64-prismos-)
 
 # The kernel's own rules: ring 0 has no red zone, no FPU state to spare, and
 # everything lives in the top 2 GiB.
@@ -57,7 +59,7 @@ r8169test:
 moduletest: $B/$(NAME)-dev.img r8169test
 	rustc --edition 2021 --test tests/kmod_host.rs -o $B/kmod_host
 	$B/kmod_host
-	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) ONLINE=$(ONLINE) $(PYTHON) -u tests/module_test.py $< "$(QEMU)"
+	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) ONLINE=$(ONLINE) FROM=$(FROM) $(PYTHON) -u tests/module_test.py $< "$(QEMU)"
 
 # A card behind a PCI Express bridge, its cable plugged after the boot.
 latelinktest: $B/$(NAME)-dev.img
