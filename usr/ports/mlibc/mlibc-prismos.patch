@@ -31,6 +31,64 @@ index 90c31608..9a4cb63b 100644
  		if (int e = io_seek(seek_offset, SEEK_CUR, &new_offset); e) {
  			__status_bits |= __MLIBC_ERROR_BIT;
  			if(!mlibc::processIsExiting.load(std::memory_order_relaxed))
+diff --git a/options/ansi/generic/stdlib.cpp b/options/ansi/generic/stdlib.cpp
+index d9fa1697..df2b7a2c 100644
+--- a/options/ansi/generic/stdlib.cpp
++++ b/options/ansi/generic/stdlib.cpp
+@@ -360,35 +360,27 @@ static void qsort_impl(void *base, size_t count, size_t size, Compare compare) {
+ 		}
+ 	};
+ 
+-	// Partition the range [begin, end) and return the position of the pivot.
+-	auto partition = [&] (size_t begin, size_t end) -> size_t {
+-		__ensure(begin < end);
+-		// Invariant: every element before i is compares smaller or equal to the pivot.
+-		auto pivot = end - 1;
+-		size_t i = begin;
+-		for (size_t j = begin; j < pivot; ++j) {
+-			if (compare_idx(j, pivot) <= 0) {
+-				swap_idx(i, j);
+-				++i;
+-			}
++	// Heap sort: sorted input, common in practice, is no worse than any other
++	// and there is no recursion.
++	// Element `root` of the heap [0, end) may be smaller than its children.
++	auto sift_down = [&] (size_t root, size_t end) {
++		while (root < end / 2) {
++			size_t child = 2 * root + 1;
++			if (child + 1 < end && compare_idx(child, child + 1) < 0)
++				++child;
++			if (compare_idx(root, child) >= 0)
++				return;
++			swap_idx(root, child);
++			root = child;
+ 		}
+-		swap_idx(i, pivot);
+-		return i;
+-	};
+-
+-	// Sort the range [begin, end).
+-	// TODO: If we are doing more than C * log_2(n) iterations for some C,
+-	//       fall back to a guaranteed O(log n) implementation.
+-	auto quick_sort = [&] (this auto self, size_t begin, size_t end) {
+-		__ensure(begin <= end);
+-		if (end - begin <= 1)
+-			return;
+-		auto pivot = partition(begin, end);
+-		self(begin, pivot);
+-		self(pivot + 1, end);
+ 	};
+ 
+-	quick_sort(0, count);
++	for (size_t i = count / 2; i-- > 0; )
++		sift_down(i, count);
++	for (size_t end = count; end > 1; ) {
++		swap_idx(0, --end);
++		sift_down(0, end);
++	}
+ }
+ 
+ void qsort(void *base, size_t count, size_t size,
 diff --git a/options/ansi/generic/time.cpp b/options/ansi/generic/time.cpp
 index 86146a6d..1eee3b3a 100644
 --- a/options/ansi/generic/time.cpp
