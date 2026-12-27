@@ -214,6 +214,7 @@ impl SysFs {
         };
         let now = vfs::now();
         Stat {
+            dev: 0,
             ino: idx as u64 + 1,
             ftype,
             mode,

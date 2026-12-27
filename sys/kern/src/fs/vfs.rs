@@ -357,6 +357,9 @@ pub enum FileType {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Stat {
+    /// The mounted file system (st_dev): `Vfs` fills it in, a driver leaves 0.
+    /// Inode numbers alone repeat, the root of every ext4 is inode 2.
+    pub dev: u32,
     pub ino: u64,
     pub ftype: FileType,
     /// Permission bits (the low 12 bits of the mode).
@@ -995,11 +998,16 @@ impl Vfs {
 
     // ------------------------------------------------------ path-based API
 
+    fn stat_on(&mut self, mi: usize, ino: u64) -> FsResult<Stat> {
+        let m = &mut self.mounts[mi];
+        Ok(Stat { dev: m.id + 1, ..m.fs.stat(ino)? })
+    }
+
     pub fn stat(&mut self, path: &str) -> FsResult<Stat> {
         Self::check_len(path)?;
         let p = normalize("/", path);
         let (mi, ino) = self.walk(&p, true)?;
-        self.mounts[mi].fs.stat(ino)
+        self.stat_on(mi, ino)
     }
 
     /// Like `stat` but does not follow a final symlink.
@@ -1007,7 +1015,7 @@ impl Vfs {
         Self::check_len(path)?;
         let p = normalize("/", path);
         let (mi, ino) = self.walk(&p, false)?;
-        self.mounts[mi].fs.stat(ino)
+        self.stat_on(mi, ino)
     }
 
     pub fn exists(&mut self, path: &str) -> bool {
@@ -1781,7 +1789,7 @@ impl Vfs {
         let f = self.file(fd)?;
         let (mid, ino) = (f.mount, f.ino);
         let mi = self.mount_index(mid)?;
-        self.mounts[mi].fs.stat(ino)
+        self.stat_on(mi, ino)
     }
 
     /// Positional read that does not touch the description's offset (phase

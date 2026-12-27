@@ -1618,7 +1618,7 @@ pub const STAT_SIZE: usize = 144;
 
 /// Serialize one VFS `Stat` (plus a device number for the pipe / device
 /// fstat synthetics) into the user layout at `buf`.
-fn put_stat(buf: u64, ino: u64, mode_perm: u16, owner: (u32, u32), ftype: &FileType, size: u64, nlink: u32, rdev: u64, blocks: u64, times: (u32, u32, u32)) -> bool {
+fn put_stat(buf: u64, dev: u32, ino: u64, mode_perm: u16, owner: (u32, u32), ftype: &FileType, size: u64, nlink: u32, rdev: u64, blocks: u64, times: (u32, u32, u32)) -> bool {
     let ifmt: u32 = match ftype {
         FileType::Regular => 0o100000,
         FileType::Dir => 0o040000,
@@ -1626,16 +1626,16 @@ fn put_stat(buf: u64, ino: u64, mode_perm: u16, owner: (u32, u32), ftype: &FileT
         FileType::Dev(_) => 0o020000, // character device
         _ => 0o010000,                // fifo / other
     };
-    put_stat_ifmt(buf, ino, ifmt, mode_perm, owner, size, nlink, rdev, blocks, times)
+    put_stat_ifmt(buf, dev, ino, ifmt, mode_perm, owner, size, nlink, rdev, blocks, times)
 }
 
 /// `put_stat` with the file-type bits given outright (a socket has no
 /// `FileType` of its own in the VFS).
-fn put_stat_ifmt(buf: u64, ino: u64, ifmt: u32, mode_perm: u16, owner: (u32, u32), size: u64, nlink: u32, rdev: u64, blocks: u64, times: (u32, u32, u32)) -> bool {
+fn put_stat_ifmt(buf: u64, dev: u32, ino: u64, ifmt: u32, mode_perm: u16, owner: (u32, u32), size: u64, nlink: u32, rdev: u64, blocks: u64, times: (u32, u32, u32)) -> bool {
     let mode = ifmt | (mode_perm as u32 & 0o7777);
     let mut w: Vec<u8> = Vec::with_capacity(STAT_SIZE);
     let mut push = |v: u64| w.extend_from_slice(&v.to_le_bytes());
-    push(0);                       // st_dev
+    push(dev as u64);              // st_dev
     push(ino);                     // st_ino
     push(nlink as u64);            // st_nlink
     push(mode as u64 | ((owner.0 as u64) << 32)); // st_mode (u32) + st_uid (u32)
@@ -1668,7 +1668,7 @@ pub fn sys_stat(path_p: u64, buf: u64) -> i64 {
     match crate::fs::fsys::vfs().stat(&abs) {
         Ok(st) => {
             let times = (st.atime, st.mtime, st.ctime);
-            if put_stat(buf, st.ino, st.mode, (st.uid, st.gid), &st.ftype, st.size, st.nlink, dev_rdev(&st.ftype), st.blocks, times) {
+            if put_stat(buf, st.dev, st.ino, st.mode, (st.uid, st.gid), &st.ftype, st.size, st.nlink, dev_rdev(&st.ftype), st.blocks, times) {
                 0
             } else {
                 -EFAULT
@@ -1690,7 +1690,7 @@ pub fn sys_lstat(path_p: u64, buf: u64) -> i64 {
     match crate::fs::fsys::vfs().lstat(&abs) {
         Ok(st) => {
             let times = (st.atime, st.mtime, st.ctime);
-            if put_stat(buf, st.ino, st.mode, (st.uid, st.gid), &st.ftype, st.size, st.nlink, dev_rdev(&st.ftype), st.blocks, times) {
+            if put_stat(buf, st.dev, st.ino, st.mode, (st.uid, st.gid), &st.ftype, st.size, st.nlink, dev_rdev(&st.ftype), st.blocks, times) {
                 0
             } else {
                 -EFAULT
@@ -1746,7 +1746,7 @@ pub fn sys_fstat(fd: u64, buf: u64) -> i64 {
         Kind::Vfs(slot) => match crate::fs::fsys::vfs().fstat(*slot) {
             Ok(st) => {
                 let times = (st.atime, st.mtime, st.ctime);
-                if put_stat(buf, st.ino, st.mode, (st.uid, st.gid), &st.ftype, st.size, st.nlink, dev_rdev(&st.ftype), st.blocks, times) {
+                if put_stat(buf, st.dev, st.ino, st.mode, (st.uid, st.gid), &st.ftype, st.size, st.nlink, dev_rdev(&st.ftype), st.blocks, times) {
                     0
                 } else {
                     -EFAULT
@@ -1770,7 +1770,7 @@ pub fn sys_fstat(fd: u64, buf: u64) -> i64 {
         // A pipe end fstats as a fifo: no inode, no size (the buffered
         // byte count is a snapshot nobody promises).
         Kind::Unix(_) | Kind::Inet(_) => {
-            if put_stat_ifmt(buf, 0, unix::S_IFSOCK, 0o777, (0, 0), 0, 1, 0, 0, (0, 0, 0)) {
+            if put_stat_ifmt(buf, 0, 0, unix::S_IFSOCK, 0o777, (0, 0), 0, 1, 0, 0, (0, 0, 0)) {
                 0
             } else {
                 -EFAULT
@@ -1784,7 +1784,7 @@ pub fn sys_fstat(fd: u64, buf: u64) -> i64 {
         | Kind::TimerFd(_)
         | Kind::SignalFd(_)
         | Kind::Inotify(_) => {
-            if put_stat(buf, 0, 0o600, (0, 0), &FileType::Other, 0, 1, 0, 0, (0, 0, 0)) {
+            if put_stat(buf, 0, 0, 0o600, (0, 0), &FileType::Other, 0, 1, 0, 0, (0, 0, 0)) {
                 0
             } else {
                 -EFAULT
@@ -1797,7 +1797,7 @@ fn put_dev_stat(buf: u64, id: u32, mode: u16) -> i64 {
     let now = crate::fs::vfs::now();
     let ftype = FileType::Dev(id);
     let rdev = rdev_of_id(id);
-    if put_stat(buf, id as u64, mode, (0, 0), &ftype, 0, 1, rdev, 0, (now, now, now)) {
+    if put_stat(buf, 0, id as u64, mode, (0, 0), &ftype, 0, 1, rdev, 0, (now, now, now)) {
         0
     } else {
         -EFAULT

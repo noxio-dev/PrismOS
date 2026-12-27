@@ -74,6 +74,10 @@ struct Cache {
     hot: BTreeSet<u64>,
     /// Where the next search for a victim starts.
     hand: u64,
+    /// Directory blocks whose checksum was right when they came from the disk:
+    /// every path walk reads them again, a `configure` spent 40 % of its time
+    /// summing them.
+    dir_ok: BTreeSet<u64>,
     cap: usize,
     _share: CacheShare,
 }
@@ -311,7 +315,7 @@ impl Ext4 {
             gdt_dirty: BTreeSet::new(),
             txn: Txn::default(),
             log_stale: false,
-            cache: Cache { map: BTreeMap::new(), dirty: BTreeSet::new(), hot: BTreeSet::new(), hand: 0, cap, _share: share },
+            cache: Cache { map: BTreeMap::new(), dirty: BTreeSet::new(), hot: BTreeSet::new(), hand: 0, dir_ok: BTreeSet::new(), cap, _share: share },
             ext_cache: None,
             gen_counter: 0x9E37_79B9,
             csum_checked: Cell::new(0),
@@ -465,6 +469,9 @@ impl Ext4 {
             self.cache.evict();
         }
         let kind = if data_kind { BlkKind::Data } else { BlkKind::Meta };
+        if !dirty {
+            self.cache.dir_ok.remove(&blk); // fresh from the disk
+        }
         if dirty {
             if let Some(u) = self.undo.as_mut() {
                 if !u.blocks.contains_key(&blk) {
@@ -515,7 +522,7 @@ impl Ext4 {
     /// verifying its checksum first (phase 1.5).
     pub(super) fn bread_dir(&mut self, dir: &Inode, blk: u64) -> FsResult<Vec<u8>> {
         let b = self.bread(blk)?;
-        if self.g.metadata_csum && dir_uses_tail(&b) {
+        if self.g.metadata_csum && !self.cache.dir_ok.contains(&blk) && dir_uses_tail(&b) {
             let n = b.len();
             let want = le32(&b, n - 4);
             let got = crc32c(self.inode_seed(dir.ino, dir.generation()), &b[..n - 12]);
@@ -523,6 +530,10 @@ impl Ext4 {
             if want != got {
                 return Err(FsError::Corrupt);
             }
+            if self.cache.dir_ok.len() >= self.cache.cap {
+                self.cache.dir_ok.clear();
+            }
+            self.cache.dir_ok.insert(blk);
         }
         Ok(b)
     }
@@ -996,6 +1007,7 @@ impl Ext4 {
 
     fn stat_of(&self, i: &Inode) -> Stat {
         Stat {
+            dev: 0,
             ino: i.ino as u64,
             ftype: file_type_of(i.mode()),
             mode: i.mode() & 0o7777,

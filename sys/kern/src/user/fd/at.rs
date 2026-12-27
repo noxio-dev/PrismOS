@@ -103,7 +103,7 @@ pub fn sys_fstatat(dirfd: u64, path_p: u64, buf: u64, flags: u64) -> i64 {
     match r {
         Ok(st) => {
             let times = (st.atime, st.mtime, st.ctime);
-            if put_stat(buf, st.ino, st.mode, (st.uid, st.gid), &st.ftype, st.size, st.nlink, dev_rdev(&st.ftype), st.blocks, times) {
+            if put_stat(buf, st.dev, st.ino, st.mode, (st.uid, st.gid), &st.ftype, st.size, st.nlink, dev_rdev(&st.ftype), st.blocks, times) {
                 0
             } else {
                 -EFAULT

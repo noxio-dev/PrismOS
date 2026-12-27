@@ -126,6 +126,7 @@ impl DevFs {
             || ino == PTS_DIR_INO
         {
             return Stat {
+                dev: 0,
                 ino,
                 ftype: FileType::Dir,
                 mode: 0o755,
@@ -146,6 +147,7 @@ impl DevFs {
             Self::node(ino as u32).map_or(0o600, |(_, m)| m)
         };
         Stat {
+            dev: 0,
             ino,
             ftype,
             // Permission bits only, like ext4's stat (S_IFCHR shows up as

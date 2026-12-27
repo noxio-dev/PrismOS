@@ -446,6 +446,7 @@ fn stat_of(ino: u64, ftype: FileType) -> Stat {
     };
     let size = if ftype == FileType::Dir { 0 } else { content_len(ino) };
     Stat {
+        dev: 0,
         ino,
         ftype,
         mode,

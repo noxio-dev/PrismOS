@@ -394,6 +394,7 @@ impl TmpFs {
         let n = self.node(ino)?;
         let size = n.size();
         Ok(Stat {
+            dev: 0,
             ino,
             ftype: n.ftype,
             mode: n.mode,
