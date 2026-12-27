@@ -75,6 +75,12 @@ CHECKS = [
     ("make -s -f /root/wildcard.mk", "wildcard: [/root/wildcard.mk] []"),
     ("(cd /tmp && tar xf /root/old.tar.xz && cat old/file)", "from an old xz archive"),
     ("bash /root/heredoc.sh", "here-documents: 9001 60001"),
+    ("date -u -d '2026-12-26 +1 day' '+%F day %j'", "2026-12-27 day 361"),
+    ("date -u -d '1960-02-29 01:02:03' +%s", "-310517877"),
+    ("TZ=CET-1CEST,M3.5.0,M10.5.0/3 date -d '2026-07-01 12:00' '+%s %Z'", "1782900000 CEST"),
+    ("(mkdir -p /tmp/fx && cd /tmp/fx && touch a.c && find . -name '*.c' -exec true {} \\; 2>&1 | wc -c | sed 's/^/find wrote /')",
+     "find wrote 0"),
+    ("(cd /tmp && gcc -o tz /root/zones.c && ./tz)", "zones: bc21 0 wrong"),
     ("(cd /tmp && gcc -O2 -o sig /root/signals.c && ./sig)", "signals while computing: ok"),
     ("(cd /tmp && gcc -o lim /root/limits.c && ./lim)", "limits: 4096 9223372036854775807"),
 ]
@@ -118,6 +124,34 @@ int main(void) {
     for (; hits < 100 && n < 200000; n++) bad += work() != want;
     printf("signals while computing: %s (%d signals, %ld bad results)\n",
            hits >= 100 && !bad ? "ok" : "FAILED", (int)hits, bad);
+    return 0;
+}
+"""
+
+# localtime and mktime on each side of the changes to and from summer time; the
+# number is what the same program prints with glibc.
+ZONES = r"""#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+int main(void) {
+    const char *zones[] = {"UTC0", "CET-1CEST,M3.5.0,M10.5.0/3", "EST5EDT,M3.2.0,M11.1.0",
+                           "AEST-10AEDT,M10.1.0,M4.1.0/3", "<+0530>-5:30", "XXX3YYY,J60,J300", "XXX3YYY,59,300"};
+    unsigned sum = 5381;
+    int wrong = 0;
+    for (int z = 0; z < 7; z++) {
+        setenv("TZ", zones[z], 1);
+        tzset();
+        for (time_t t = 0; t < 4000000000; t += 86400 / 2 + 1800) {
+            struct tm a, b;
+            localtime_r(&t, &a);
+            b = a;
+            b.tm_wday = b.tm_yday = -1;
+            wrong += mktime(&b) != t || b.tm_yday != a.tm_yday || b.tm_wday != a.tm_wday;
+            sum = sum * 33 + a.tm_year; sum = sum * 33 + a.tm_yday; sum = sum * 33 + a.tm_wday;
+            sum = sum * 33 + a.tm_mon * 31 + a.tm_mday; sum = sum * 33 + a.tm_hour * 60 + a.tm_min + a.tm_isdst;
+        }
+    }
+    printf("zones: %x %d wrong\n", sum & 0xffff, wrong);
     return 0;
 }
 """
@@ -249,7 +283,7 @@ def main():
     build = os.path.dirname(os.path.abspath(sys.argv[1]))
     image = verbose_variant(build, int(os.environ.get("DEV_ROOT_SIZE", "2048")),
                             {"root/first-touch.c": FIRST_TOUCH, "root/wildcard.mk": WILDCARD, "root/heredoc.sh": HEREDOC,
-                             "root/limits.c": LIMITS, "root/signals.c": SIGNALS,
+                             "root/limits.c": LIMITS, "root/signals.c": SIGNALS, "root/zones.c": ZONES,
                              "root/old.tar.xz": old_archive()})
     qemu = sys.argv[2] if len(sys.argv) > 2 else "qemu-system-x86_64"
     tmp = tempfile.mkdtemp()

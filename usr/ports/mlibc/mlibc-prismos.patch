@@ -31,6 +31,288 @@ index 90c31608..9a4cb63b 100644
  		if (int e = io_seek(seek_offset, SEEK_CUR, &new_offset); e) {
  			__status_bits |= __MLIBC_ERROR_BIT;
  			if(!mlibc::processIsExiting.load(std::memory_order_relaxed))
+diff --git a/options/ansi/generic/time.cpp b/options/ansi/generic/time.cpp
+index 86146a6d..1eee3b3a 100644
+--- a/options/ansi/generic/time.cpp
++++ b/options/ansi/generic/time.cpp
+@@ -68,10 +68,6 @@ double difftime(time_t a, time_t b) {
+ 	return a - b;
+ }
+ 
+-time_t mktime(struct tm *tm) {
+-	return timegm(tm);
+-}
+-
+ /* There is no other implemented value than TIME_UTC; all other values
+  * are considered erroneous. */
+ // Function taken from musl
+@@ -550,6 +546,14 @@ void do_tzset(void) {
+ 	if (*tz == '\0')
+ 		tz = "UTC0";
+ 
++	// localtime() comes here each time: parse a value once.
++	static char last_tz[128];
++	if (*last_tz && !strcmp(tz, last_tz))
++		return;
++	*last_tz = '\0';
++	if (strlen(tz) < sizeof(last_tz))
++		strcpy(last_tz, tz);
++
+ 	size_t tz_name_max = TZNAME_MAX;
+ #if __MLIBC_POSIX_OPTION
+ 	if (long sc_tz_name_max = sysconf(_SC_TZNAME_MAX); sc_tz_name_max > TZNAME_MAX)
+@@ -682,6 +686,11 @@ time_t time(time_t *out) {
+ 
+ namespace {
+ 
++// Rounds down: the times before 1970 are negative.
++time_t days_from_secs(time_t secs) {
++	return secs / 86400 - (secs % 86400 < 0);
++}
++
+ void civil_from_days(time_t days_since_epoch, int *year, unsigned int *month, unsigned int *day) {
+ 	time_t time = days_since_epoch + 719468;
+ 	int era = (time >= 0 ? time : time - 146096) / 146097;
+@@ -706,7 +715,8 @@ void weekday_from_days(time_t days_since_epoch, unsigned int *weekday) {
+ void yearday_from_date(unsigned int year, unsigned int month, unsigned int day, unsigned int *yday) {
+ 	unsigned int n1 = 275 * month / 9;
+ 	unsigned int n2 = (month + 9) / 12;
+-	unsigned int n3 = (1 + (year - 4 * year / 4 + 2) / 3);
++	bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
++	unsigned int n3 = leap ? 1 : 2;
+ 	*yday = n1 - (n2 * n3) + day - 30;
+ }
+ 
+@@ -714,54 +724,41 @@ static bool is_leap_year(int year) {
+ 	return (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+ }
+ 
+-// Given a rule and a year, compute the time of the transition in seconds since the epoch.
+-// TODO: Take into account the time of day when the transition occurs
++// Given a rule and a year, compute the time of the transition, on the clock
++// of the zone, as if that clock were UTC.
+ time_t time_from_rule(const Rule &rule, int year) {
++	struct tm t = {};
++	t.tm_year = year - 1900;
+ 	if (rule.type == JULIAN_DAY) {
+ 		// Jn: Julian day, ignoring Feb 29
+-		uint16_t day = rule.day - 1;
+-		if (is_leap_year(year) && day >= 60)
+-			day = rule.day;
+-
+-		struct tm t = {};
+-		t.tm_year = year - 1900;
+-		t.tm_yday = day;
+-		return mktime(&t);
++		t.tm_mday = rule.day + (is_leap_year(year) && rule.day >= 60);
+ 	} else if (rule.type == DAY_OF_YEAR) {
+ 		// n: zero-based day of year, including Feb 29 in leap years
+-		struct tm t = {};
+-		t.tm_year = year - 1900;
+-		t.tm_yday = rule.day;
+-		return mktime(&t);
++		t.tm_mday = rule.day + 1;
+ 	} else if (rule.type == MONTH_NTH_DAY_OF_WEEK) {
+ 		// Mm.n.d: Month, week, weekday (month 1-12, week 1-5, weekday 0=Sun)
+ 
+ 		// Find the first day of the month
+-		struct tm t = {};
+-		t.tm_year = year - 1900;
+ 		t.tm_mon = rule.month - 1;
+ 		t.tm_mday = 1;
+-		mktime(&t);
++		timegm(&t);
+ 
+-		int first_wday = t.tm_wday;
+-		int day = 1 + ((7 + rule.day - first_wday) % 7) + (rule.week - 1) * 7;
++		int day = 1 + ((7 + rule.day - t.tm_wday) % 7) + (rule.week - 1) * 7;
+ 		// If week==5, but that day is past the end of the month, go back by 7 days
+ 		t.tm_mday = day;
+-		mktime(&t);
++		timegm(&t);
+ 		if (rule.week == 5 && t.tm_mon != rule.month - 1)
+ 			day -= 7;
+ 
++		t = {};
+ 		t.tm_year = year - 1900;
+ 		t.tm_mon = rule.month - 1;
+ 		t.tm_mday = day;
+-		t.tm_hour = 0;
+-		t.tm_min = 0;
+-		t.tm_sec = 0;
+-		return mktime(&t);
+ 	} else {
+ 		__ensure(!"Invalid rule type");
+ 		__builtin_unreachable();
+ 	}
++	return timegm(&t) + rule.time;
+ }
+ 
+ // Assumes TZ environment variable rules are used, not TZFILE.
+@@ -772,11 +769,12 @@ bool is_in_dst(time_t unix_gmt) {
+ 	int year;
+ 	unsigned int _month;
+ 	unsigned int _day;
+-	civil_from_days(unix_gmt / (60 * 60 * 24), &year, &_month, &_day);
++	civil_from_days(days_from_secs(unix_gmt + tt_infos[0].tt_gmtoff), &year, &_month, &_day);
+ 
+-	// Get the start and end transition days of the year
+-	int start_time = time_from_rule(rules[0], year);
+-	int end_time = time_from_rule(rules[1], year);
++	// The transitions of the year: the first one is given in standard time,
++	// the other one in daylight saving time.
++	time_t start_time = time_from_rule(rules[0], year) - tt_infos[0].tt_gmtoff;
++	time_t end_time = time_from_rule(rules[1], year) - tt_infos[1].tt_gmtoff;
+ 
+ 	// Check if the unix_gmt falls within the DST period
+ 	if (start_time <= end_time) {
+@@ -901,31 +899,35 @@ int unix_local_from_gmt(time_t unix_gmt, time_t *offset, bool *dst, char **tm_zo
+ 	return 0;
+ }
+ 
+-} //anonymous namespace
+-
+-struct tm *gmtime_r(const time_t *unix_gmt, struct tm *res) {
++// Everything but tm_isdst, tm_zone and tm_gmtoff.
++void fill_tm(time_t secs, struct tm *res) {
+ 	int year;
+ 	unsigned int month;
+ 	unsigned int day;
+ 	unsigned int weekday;
+ 	unsigned int yday;
+ 
+-	time_t unix_local = *unix_gmt;
+-
+-	int days_since_epoch = unix_local / (60*60*24);
++	time_t days_since_epoch = days_from_secs(secs);
++	int left = secs - days_since_epoch * 86400;
+ 	civil_from_days(days_since_epoch, &year, &month, &day);
+ 	weekday_from_days(days_since_epoch, &weekday);
+ 	yearday_from_date(year, month, day, &yday);
+ 
+-	res->tm_sec = unix_local % 60;
+-	res->tm_min = (unix_local / 60) % 60;
+-	res->tm_hour = (unix_local / (60*60)) % 24;
++	res->tm_sec = left % 60;
++	res->tm_min = (left / 60) % 60;
++	res->tm_hour = left / (60*60);
+ 	res->tm_mday = day;
+ 	res->tm_mon = month - 1;
+ 	res->tm_year = year - 1900;
+ 	res->tm_wday = weekday;
+ 	res->tm_yday = yday - 1;
+-	res->tm_isdst = -1;
++}
++
++} //anonymous namespace
++
++struct tm *gmtime_r(const time_t *unix_gmt, struct tm *res) {
++	fill_tm(*unix_gmt, res);
++	res->tm_isdst = 0;
+ 	res->tm_zone = __utc;
+ 	res->tm_gmtoff = 0;
+ 
+@@ -933,12 +935,6 @@ struct tm *gmtime_r(const time_t *unix_gmt, struct tm *res) {
+ }
+ 
+ struct tm *localtime_r(const time_t *unix_gmt, struct tm *res) {
+-	int year;
+-	unsigned int month;
+-	unsigned int day;
+-	unsigned int weekday;
+-	unsigned int yday;
+-
+ 	time_t offset = 0;
+ 	bool dst;
+ 	char *tm_zone;
+@@ -948,21 +944,8 @@ struct tm *localtime_r(const time_t *unix_gmt, struct tm *res) {
+ 		__ensure(!"Error parsing /etc/localtime");
+ 		__builtin_unreachable();
+ 	}
+-	time_t unix_local = *unix_gmt + offset;
+ 
+-	int days_since_epoch = unix_local / (60*60*24);
+-	civil_from_days(days_since_epoch, &year, &month, &day);
+-	weekday_from_days(days_since_epoch, &weekday);
+-	yearday_from_date(year, month, day, &yday);
+-
+-	res->tm_sec = unix_local % 60;
+-	res->tm_min = (unix_local / 60) % 60;
+-	res->tm_hour = (unix_local / (60*60)) % 24;
+-	res->tm_mday = day;
+-	res->tm_mon = month - 1;
+-	res->tm_year = year - 1900;
+-	res->tm_wday = weekday;
+-	res->tm_yday = yday - 1;
++	fill_tm(*unix_gmt + offset, res);
+ 	res->tm_isdst = dst;
+ 	res->tm_zone = tm_zone;
+ 	res->tm_gmtoff = offset;
+@@ -992,9 +975,8 @@ char *ctime_r(const time_t *clock, char *buf) {
+ 	return asctime_r(localtime(clock), buf);
+ }
+ 
+-time_t timelocal(struct tm *) {
+-	__ensure(!"Not implemented");
+-	__builtin_unreachable();
++time_t timelocal(struct tm *tm) {
++	return mktime(tm);
+ }
+ 
+ constexpr static int days_from_civil(int y, unsigned m, unsigned d) noexcept {
+@@ -1006,10 +988,48 @@ constexpr static int days_from_civil(int y, unsigned m, unsigned d) noexcept {
+ 	return era * 146097 + static_cast<int>(doe) - 719468;
+ }
+ 
++// The fields may be out of their ranges: they carry over.
++static time_t secs_from_tm(const struct tm *tm) {
++	time_t month = tm->tm_mon % 12;
++	time_t year = static_cast<time_t>(tm->tm_year) + 1900 + tm->tm_mon / 12;
++	if(month < 0) {
++		month += 12;
++		year--;
++	}
++	time_t days = static_cast<time_t>(days_from_civil(year, month + 1, 1)) + tm->tm_mday - 1;
++	return days * 86400 + static_cast<time_t>(tm->tm_hour) * 3600
++		+ static_cast<time_t>(tm->tm_min) * 60 + tm->tm_sec;
++}
++
+ time_t timegm(struct tm *tm) {
+-	time_t year = tm->tm_year + 1900;
+-	time_t month = tm->tm_mon + 1;
+-	time_t days = days_from_civil(year, month, tm->tm_mday);
+-	time_t secs = (days * 86400) + (tm->tm_hour * 60 * 60) + (tm->tm_min * 60) + tm->tm_sec;
++	time_t secs = secs_from_tm(tm);
++	gmtime_r(&secs, tm);
++	return secs;
++}
++
++time_t mktime(struct tm *tm) {
++	time_t local = secs_from_tm(tm);
++	time_t secs = local;
++	{
++		frg::unique_lock<FutexLock> lock(__time_lock);
++		time_t offset = 0;
++		bool dst = false;
++		char *tm_zone;
++		// The offset depends on the time looked for: start from the one in
++		// force around it, and check it there.
++		for(int i = 0; i < 3; i++) {
++			if(unix_local_from_gmt(secs, &offset, &dst, &tm_zone))
++				return -1;
++			if(secs == local - offset)
++				break;
++			secs = local - offset;
++		}
++		// The caller read a clock that was not on the season's time.
++		if(tm->tm_isdst > 0 && !dst)
++			secs -= 3600;
++		else if(tm->tm_isdst == 0 && dst)
++			secs += 3600;
++	}
++	localtime_r(&secs, tm);
+ 	return secs;
+ }
 diff --git a/options/glibc/generic/resolv.cpp b/options/glibc/generic/resolv.cpp
 index 475cc370..87994279 100644
 --- a/options/glibc/generic/resolv.cpp
@@ -125,7 +407,7 @@ index 475cc370..87994279 100644
  
  /* Taken from musl */
 diff --git a/options/glibc/generic/stdio_ext.cpp b/options/glibc/generic/stdio_ext.cpp
-index ccb37257..fed62393 100644
+index ccb37257..a6bccb81 100644
 --- a/options/glibc/generic/stdio_ext.cpp
 +++ b/options/glibc/generic/stdio_ext.cpp
 @@ -1,4 +1,5 @@
@@ -134,7 +416,7 @@ index ccb37257..fed62393 100644
  #include <mlibc/file-io.hpp>
  #include <stdio_ext.h>
  #include <bits/ensure.h>
-@@ -22,13 +23,19 @@ int __flbf(FILE *file_base) {
+@@ -22,21 +23,28 @@ int __flbf(FILE *file_base) {
  	return file->bufmode() == mlibc::buffer_mode::line_buffer;
  }
  
@@ -160,7 +442,18 @@ index ccb37257..fed62393 100644
  }
  
  int __freading(FILE *file_base) {
-@@ -56,9 +63,9 @@ int __fsetlocking(FILE *file_base, int state) {
+-	return file_base->__io_mode == 0;
++	// Read-only, or last read from: a stream nobody used yet is not being read.
++	return file_base->__io_mode == 0 && (file_base->__valid_limit || !__fwritable(file_base));
+ }
+ 
+ int __fwriting(FILE *file_base) {
+-	return file_base->__io_mode == 1;
++	return file_base->__io_mode == 1 || !__freadable(file_base);
+ }
+ 
+ int __fsetlocking(FILE *file_base, int state) {
+@@ -56,9 +64,9 @@ int __fsetlocking(FILE *file_base, int state) {
  	}
  }
  
@@ -172,7 +465,7 @@ index ccb37257..fed62393 100644
  }
  
  // The following functions are defined by musl.
-@@ -71,14 +78,24 @@ size_t __freadahead(FILE *file_base) {
+@@ -71,14 +79,24 @@ size_t __freadahead(FILE *file_base) {
  	return file_base->__valid_limit - file_base->__offset;
  }
  
@@ -364,6 +657,18 @@ index 47c6c2b0..6419d5ea 100644
  	set(_NL_CTYPE_CLASS_OFFSET, uint32_t{72});
  	set(_NL_CTYPE_MAP_OFFSET, uint32_t{84});
  	set(_NL_CTYPE_INDIGITS_MB_LEN, uint32_t{1});
+diff --git a/options/internal/generic/locale.cpp b/options/internal/generic/locale.cpp
+index 930bd3a1..ead7d329 100644
+--- a/options/internal/generic/locale.cpp
++++ b/options/internal/generic/locale.cpp
+@@ -831,6 +831,7 @@ char *nl_langinfo_l(nl_item item, localeinfo * loc) {
+ 			return const_cast<char *>(l->ctype.get(CODESET).asString().data());
+ 
+ 		case ABDAY_1 ... ALT_DIGITS:
++		case _DATE_FMT:
+ 			return const_cast<char *>(l->time.get(item).asString().data());
+ 
+ 		case DECIMAL_POINT:
 diff --git a/options/linux/generic/malloc.cpp b/options/linux/generic/malloc.cpp
 index 065de6c1..26ce81d2 100644
 --- a/options/linux/generic/malloc.cpp
