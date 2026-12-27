@@ -150,7 +150,7 @@ Implemented in `user/fd/epoll.rs` over the host-tested interest list
 | 144 | `shmctl(id, cmd, buf)` | `IPC_RMID` (deferred to the last detach), `IPC_SET`, `IPC_STAT`, `IPC_INFO`, `SHM_INFO`, `SHM_STAT[_ANY]`, `SHM_LOCK/UNLOCK` (root, no-op); Linux x86-64 `shmid64_ds` |
 | 145 | `pselect(nfds, r, w, e, timeval, sigmask)` | 4th..6th arguments in `r10`, `r8`, `r9`; `select` with the blocked mask swapped for `sigmask` (8 bytes, kernel bit order) for the call, restored after the handler on `-EINTR` (like `epoll_pwait`); `sigmask` NULL is plain `select` (42). mlibc turns the timespec into the timeval |
 | 146 | `getsid(pid)` | 0 = the caller |
-| 147 | `pread(fd, buf, len, off)` | files only (`-ESPIPE` otherwise); the offset does not move; at most 256 KiB per call |
+| 147 | `pread(fd, buf, len, off)` | files only (`-ESPIPE` otherwise); the offset does not move; up to 2 GiB per call, like `read` and `write` on a file |
 | 148 | `pwrite(fd, buf, len, off)` | same; `O_APPEND` does not matter (POSIX) |
 | 149 | `fstatfs(fd, buf)` | `statfs` (48) by descriptor |
 | 150 | `flock(fd, op)` | whole-file advisory locks; the owner is the open file description, released with its last descriptor; `LOCK_NB` gives `-EAGAIN` |

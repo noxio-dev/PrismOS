@@ -51,6 +51,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::Cell;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use crc::crc32c;
 use disk::*;
 use extent::ExtTree;
@@ -74,6 +75,26 @@ struct Cache {
     /// Where the next search for a victim starts.
     hand: u64,
     cap: usize,
+    _share: CacheShare,
+}
+
+/// The bytes one file system may cache.  They come out of the 16 MiB kernel
+/// heap: the first one mounted (the root) gets 6 MiB, the others 2 MiB each.
+struct CacheShare(usize);
+
+static MOUNTED: AtomicUsize = AtomicUsize::new(0);
+
+impl CacheShare {
+    fn take() -> CacheShare {
+        let first = MOUNTED.fetch_add(1, Ordering::Relaxed) == 0;
+        CacheShare(if first { 6 << 20 } else { 2 << 20 })
+    }
+}
+
+impl Drop for CacheShare {
+    fn drop(&mut self) {
+        MOUNTED.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl Cache {
@@ -273,7 +294,8 @@ impl Ext4 {
         }
         dev.read(gdt_blk * spb, &mut gdt)?;
 
-        let cap = core::cmp::max(256, (6 << 20) / bs);
+        let share = CacheShare::take();
+        let cap = core::cmp::max(256, share.0 / bs);
         let mut fs = Ext4 {
             undo: None,
             dev,
@@ -289,7 +311,7 @@ impl Ext4 {
             gdt_dirty: BTreeSet::new(),
             txn: Txn::default(),
             log_stale: false,
-            cache: Cache { map: BTreeMap::new(), dirty: BTreeSet::new(), hot: BTreeSet::new(), hand: 0, cap },
+            cache: Cache { map: BTreeMap::new(), dirty: BTreeSet::new(), hot: BTreeSet::new(), hand: 0, cap, _share: share },
             ext_cache: None,
             gen_counter: 0x9E37_79B9,
             csum_checked: Cell::new(0),
@@ -593,11 +615,12 @@ impl Ext4 {
     }
 
     /// Write a sorted list of blocks to the device, merging consecutive
-    /// ones into a single write, of a size the kernel heap always has.
+    /// ones into a single write.  Block by block when the kernel heap has no
+    /// room for that: this runs in the background commit, which cannot fail.
     fn write_runs(&mut self, blks: &[u64]) -> FsResult<()> {
         const RUN_MAX: usize = 512 * 1024;
-        let most = (RUN_MAX / self.bs).max(1);
-        let mut buf = Vec::new();
+        let mut most = (RUN_MAX / self.bs).max(1);
+        let mut buf: Vec<u8> = Vec::new();
         let mut i = 0usize;
         while i < blks.len() {
             let mut j = i + 1;
@@ -612,7 +635,11 @@ impl Ext4 {
                 }
             } else {
                 buf.clear();
-                buf.reserve_exact(n * self.bs);
+                if buf.try_reserve_exact(n * self.bs).is_err() {
+                    buf = Vec::new();
+                    most = 1;
+                    continue;
+                }
                 for b in &blks[i..j] {
                     if let Some((data, _)) = self.cache.map.get(b) {
                         buf.extend_from_slice(data);

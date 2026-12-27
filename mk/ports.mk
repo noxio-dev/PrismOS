@@ -827,6 +827,21 @@ $B/git.stamp: $B/curl.stamp $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(GIT_PORT
 	sh usr/ports/git/build.sh
 	@touch $@
 
+# ---- imgtools: what tools/mkimage.py runs, for PrismOS ----------------------
+# usr/ports/imgtools builds mke2fs, debugfs, mkfs.fat and mtools.  In the dev
+# image only.
+#
+#   make imgtools                 build/imgtools-out, verified
+
+IMGTOOLS_PORT_FILES := $(shell find usr/ports/imgtools -type f ! -name '*.md' | sort) usr/ports/git/cc
+
+.PHONY: imgtools
+imgtools: $B/imgtools.stamp
+$B/imgtools.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(IMGTOOLS_PORT_FILES)
+	@mkdir -p $(@D)
+	sh usr/ports/imgtools/build.sh
+	@touch $@
+
 # ---- rustc: a cross Rust compiler targeting x86_64-unknown-prismos ----------
 # usr/ports/rustc patches Rust 1.100.1 with a new tier-3 target and builds
 # std for it on mlibc.  Not part of the image -- see usr/ports/rustc/README.md.

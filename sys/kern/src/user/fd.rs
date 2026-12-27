@@ -126,12 +126,13 @@ pub(crate) mod fifo;
 pub const MAX_FDS: usize = 1024;
 /// Most one read/write/getdents call moves: the rest needs another call.
 const MAX_RW: usize = 4096;
-/// Most one read() of a regular file moves.  Short reads are legal, but gcc's
-/// read_specs (and plenty of other tools) read a whole regular file with ONE
-/// read() and treat the result as complete: with the 4 KiB cap above, the
-/// native gcc's `specs` file (30 KB) came back truncated mid-spec (phase
-/// 5.2).  Pipes, ttys and devices keep MAX_RW.
-const MAX_RW_FILE: usize = 256 * 1024;
+/// Most one read or write of a regular file moves: Linux's MAX_RW_COUNT.  A
+/// short count is legal, but gcc's read_specs or mke2fs (1 MiB of journal in
+/// one write) take it for an error.  Pipes, ttys and devices keep MAX_RW.
+const MAX_RW_FILE: usize = 0x7fff_f000;
+/// A long file read or write gives the CPU away this often: the kernel is not
+/// preemptible.
+const BREATHE: usize = 256 * 1024;
 /// Upper half of open()'s mode argument ("MODE"): the call had no mode for a
 /// long time, and a program that does not pass one leaves garbage there.
 const OPEN_MODE_TAG: u64 = 0x4D4F_4445;
@@ -638,6 +639,17 @@ pub(crate) fn bulk_buf(len: usize) -> Option<Vec<u8>> {
     Some(v)
 }
 
+/// Between two chunks of a file read or write, `done` bytes in: let the others
+/// run now and then.  True when the process has been killed meanwhile, and the
+/// call should end with what it did.
+pub(crate) fn breathe(done: usize) -> bool {
+    if done == 0 || done % BREATHE != 0 {
+        return false;
+    }
+    process::yield_current();
+    crate::user::signal::dying()
+}
+
 /// The evdev open behind descriptor `fd` of the current process, if it is one.
 pub fn evdev_file_of(fd: usize) -> Option<Rc<crate::input::EvFile>> {
     let d = process::current()?.fds.get(fd)?;
@@ -783,6 +795,9 @@ fn read_vfs(slot: usize, buf: u64, len: usize) -> i64 {
             return if done > 0 { done as i64 } else { -EFAULT };
         }
         done += got;
+        if breathe(done) {
+            break;
+        }
     }
     done as i64
 }
@@ -1143,6 +1158,9 @@ pub(crate) fn write_vfs(slot: usize, buf: u64, len: usize) -> i64 {
             Err(e) => return if done > 0 { done as i64 } else { -fs_errno(e) },
         };
         done += put;
+        if breathe(done) {
+            break;
+        }
     }
     done as i64
 }

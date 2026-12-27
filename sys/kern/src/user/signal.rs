@@ -397,6 +397,12 @@ pub fn interrupt_pending() -> bool {
     with_current(|s| s.pending & !s.blocked != 0).unwrap_or(false)
 }
 
+/// Whether the running process dies at the syscall return (a default action
+/// that terminates it).
+pub fn dying() -> bool {
+    with_current(|s| s.dflt_pending & !s.blocked != 0).unwrap_or(false)
+}
+
 /// Whether the running process has a signal that must end a sleep (phase
 /// 3.5.1, `nanosleep`): a default action that terminates it (`dflt_pending`,
 /// which dies at the syscall return), or an unblocked pending signal with a

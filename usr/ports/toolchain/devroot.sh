@@ -20,12 +20,13 @@
 # The shared half (ld.so, libc.so, libstdc++.so.6, libgcc_s.so.1) is already
 # installed by `make root`; this script only adds the development half.
 #
-# usage: devroot.sh <toolchain-prefix> <root-tree> <dev-tree> [<gcc-native-out> [<rustc-dist>]]
+# usage: devroot.sh <toolchain-prefix> <root-tree> <dev-tree> [<gcc-native-out> [<rustc-dist> [<imgtools-out>]]]
 #   <toolchain-prefix>  build/toolchain/usr  (holds x86_64-prismos/ and bin/)
 #   <root-tree>         build/root           (the tree `make root` produced)
 #   <dev-tree>          build/root-dev       (written; replaced when present)
 #   <gcc-native-out>    build/gcc-native-out (phase 5.2: cc1, cc1plus, gcc, g++ ...; optional)
 #   <rustc-dist>        build/rustc-prismos/dist (rustc, rust-ld, std, cargo; optional)
+#   <imgtools-out>      build/imgtools-out   (mke2fs, debugfs, mkfs.fat, mtools; optional)
 
 set -eu
 
@@ -34,6 +35,7 @@ ROOT=${2:?root tree}
 DEV=${3:?dev tree}
 NATIVE=${4:-}
 RUSTC=${5:-}
+IMGTOOLS=${6:-}
 
 TARGET=x86_64-prismos
 SYSROOT=$PREFIX/$TARGET
@@ -164,6 +166,12 @@ if [ -n "$RUSTC" ] && [ -x "$RUSTC/usr/bin/rustc" ]; then
 	[ -d "$RUSTC/root" ] && cp -a "$RUSTC/root"/. "$DEV/root"/
 	printf 'rustc=yes\n' >> "$DEV/usr/share/prismos/dev-image"
 	say rustc "$(ls "$RUSTC/usr/bin" | tr '\n' ' ')and std merged from $RUSTC"
+fi
+
+# --- the tools tools/mkimage.py runs ---------------------------------------------
+if [ -n "$IMGTOOLS" ] && [ -x "$IMGTOOLS/usr/bin/mke2fs" ]; then
+	cp -a "$IMGTOOLS"/. "$DEV"/
+	say imgtools "$(find "$IMGTOOLS/usr/bin" -type f -exec basename {} \; | sort | tr '\n' ' ')"
 fi
 
 # --- size: report it; the image's root partition is DEV_ROOT_SIZE in the Makefile --

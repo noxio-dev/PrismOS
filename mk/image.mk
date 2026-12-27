@@ -429,9 +429,9 @@ DEV_ROOT_SIZE ?= 2048
 DEVROOT_SCRIPT := usr/ports/toolchain/devroot.sh
 
 devroot: $B/root-dev.stamp
-$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $(DEVROOT_SCRIPT) $(wildcard $B/rustc-prismos/dist/usr/bin/*)
+$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $B/imgtools.stamp $(DEVROOT_SCRIPT) $(wildcard $B/rustc-prismos/dist/usr/bin/*)
 	sh $(DEVROOT_SCRIPT) $(abspath $(TOOLCHAIN)) $(abspath $B/root) $(abspath $B/root-dev) $(abspath $B/gcc-native-out) \
-                $(abspath $B/rustc-prismos/dist)
+                $(abspath $B/rustc-prismos/dist) $(abspath $B/imgtools-out)
 	touch $@
 
 dev: $B/$(NAME)-dev.img
@@ -487,7 +487,12 @@ selfkerneltest: $B/$(NAME)-dev.img $B/kernel
 selfloadertest: $B/$(NAME)-dev.img $B/kernel
 	PART=loader DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/kernel_on_prismos_test.py $< "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
 
-.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest selfloadertest roottest
+# PrismOS makes a disk image with its own tools (usr/ports/imgtools); it is
+# checked and booted here.  FULL=1: with the Alpine tree.
+selfimagetest: $B/$(NAME)-dev.img $B/kernel
+	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) FULL=$(FULL) $(PYTHON) -u tests/image_on_prismos_test.py $< "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
+
+.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest roottest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);

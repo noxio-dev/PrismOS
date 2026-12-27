@@ -28,11 +28,12 @@ Disk layout (GPT with a protective MBR carrying boot0):
                      handler reads them back (--swap-size 0 = no P4)
     last 33 LBAs     backup GPT
 
-Only the Python standard library plus mkfs.fat, mtools and mke2fs are
-required.
+Only the Python standard library plus mkfs.fat, mtools, mke2fs and debugfs
+are required; PrismOS has them all (usr/ports/imgtools).
 """
 
 import argparse
+import binascii
 import os
 import re
 import struct
@@ -40,7 +41,6 @@ import subprocess
 import sys
 import tempfile
 import uuid
-import zlib
 
 SECTOR = 512
 ESP_START = 2048
@@ -68,7 +68,7 @@ def read_constants(path):
 
 
 def crc32(data):
-    return zlib.crc32(data) & 0xFFFFFFFF
+    return binascii.crc32(data) & 0xFFFFFFFF
 
 
 def part_entry(type_guid, name, first, last):
@@ -156,6 +156,18 @@ def validate_root(root_dir):
             sys.exit("root tree: /%s -> %r, wanted %r"
                      % (name, os.readlink(p), target))
     print("root tree: usr-merge layout ok (%d binaries in /usr/bin)" % len(bins))
+
+
+def copy_sparse(src, out):
+    """Append the file src to out without holding it in memory (the root is
+    GiBs); zeros become holes, `out` is a fresh file."""
+    chunk = 1 << 20
+    with open(src, "rb") as f:
+        while data := f.read(chunk):
+            if data.count(0) == len(data):
+                out.seek(len(data), os.SEEK_CUR)
+            else:
+                out.write(data)
 
 
 def build_ext4(root_dir, size_mib, workdir):
@@ -249,7 +261,11 @@ def main():
     # --- build the two filesystem images ------------------------------------
     with tempfile.TemporaryDirectory() as tmp:
         esp = open(build_fat(args.esp_dir, args.esp_size, tmp), "rb").read()
-        root = open(build_ext4(args.root_dir, args.root_size, tmp), "rb").read()
+        root = build_ext4(args.root_dir, args.root_size, tmp)
+        with open(args.output, "wb") as out:
+            out.truncate(total * SECTOR)
+            out.seek(root_start * SECTOR)
+            copy_sparse(root, out)
 
     # --- patch boot0 / boot1 ------------------------------------------------
     struct.pack_into("<Q", boot0, lba_off, boot_start)
@@ -287,9 +303,7 @@ def main():
                         last - 32, entries_crc)
 
     # --- assemble -------------------------------------------------------------
-    with open(args.output, "wb") as out:
-        out.truncate(total * SECTOR)
-        out.seek(0)
+    with open(args.output, "r+b") as out:       # the root is already there
         out.write(mbr)
         out.write(primary)
         out.write(entries)
@@ -298,8 +312,6 @@ def main():
         out.seek(boot_start * SECTOR)
         out.write(boot1)
         out.write(loader)
-        out.seek(root_start * SECTOR)
-        out.write(root)
         out.seek((last - 32) * SECTOR)
         out.write(entries)
         out.write(backup)

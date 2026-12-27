@@ -55,6 +55,9 @@ pub fn sys_pread(fd: u64, buf: u64, len: u64, off: u64) -> i64 {
             return if done > 0 { done as i64 } else { -EFAULT };
         }
         done += got;
+        if super::breathe(done) {
+            break;
+        }
     }
     done as i64
 }
@@ -84,6 +87,9 @@ pub fn sys_pwrite(fd: u64, buf: u64, len: u64, off: u64) -> i64 {
             Err(e) => return if done > 0 { done as i64 } else { -fs_errno(e) },
         };
         done += put;
+        if super::breathe(done) {
+            break;
+        }
     }
     done as i64
 }
