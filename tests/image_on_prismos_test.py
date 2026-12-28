@@ -5,7 +5,8 @@
 PrismOS makes a PrismOS disk image: a second disk brings the root tree and the
 loaders, tools/mkimage.py runs in the guest with PrismOS's mke2fs, debugfs,
 mkfs.fat and mtools, and the image that comes back is checked and booted here,
-BIOS and UEFI.  Without the Alpine tree (/usr/linux) unless FULL=1.
+BIOS and UEFI.  Then tools/mkiso.py makes the live ISO there (xorriso), which
+tests/iso_test.py boots.  Without the Alpine tree (/usr/linux) unless FULL=1.
 
 With SOURCE=1 the disk brings no kernel, no module and no loader: the working
 tree is in the guest, which builds them first (make), the kernel that boots here
@@ -48,8 +49,8 @@ echo "running: $(uname -v)"
 cd build && ls -l kernel %s
 ls -l modules/*.kmod
 cp kernel /mnt/root/boot/kernel/kernel && cp modules/*.kmod /mnt/root/usr/lib/modules/*/ && mkdir -p /mnt/esp/EFI/BOOT &&
-    cp loader.efi /mnt/esp/EFI/BOOT/BOOTX64.EFI && cp *.bin /mnt &&
-    cp ../sys/include/prism.inc /mnt && cp -r ../tools /mnt && echo "make: ok"
+    cp loader.efi /mnt/esp/EFI/BOOT/BOOTX64.EFI && cp *.bin loader.efi /mnt &&
+    cp ../sys/include/prism.inc /mnt && cp -r ../tools ../sys/boot/lua ../sys/boot/conf /mnt && echo "make: ok"
 cd /mnt
 """ % (" ".join("build/" + f for f in LOADER), " ".join(LOADER))
 SCRIPT = """#!/bin/sh
@@ -58,6 +59,10 @@ mkdir -p /mnt; mount -t ext4 disk1 /mnt && cd /mnt || { echo "image: the end"; e
 time python3 tools/mkimage.py --inc prism.inc --boot0 boot0.bin --boot1 boot1.bin \\
     --loader loader.bin --esp-dir esp --root-dir root --root-size %d --swap-size 0 -o new.img
 [ $? = 0 ] && echo "mkimage: ok"
+time python3 tools/mkiso.py --work iso --root-dir root --boot0vbr boot0vbr.bin --boot1 boot1.bin \
+    --loader loader.bin --loader-efi loader.efi --kernel root/boot/kernel/kernel --lua-dir lua \
+    --defaults conf/defaults-loader.conf --loader-conf conf/loader.conf -o new.iso
+[ $? = 0 ] && echo "mkiso: ok"
 grep -E 'MemFree|OomKills' /proc/meminfo
 cd /; umount /mnt; sync
 echo "image: the end"
@@ -92,12 +97,15 @@ def main():
         else:
             shutil.copytree(os.path.join(build, "esp"), os.path.join(tree, "esp"))
             os.mkdir(os.path.join(tree, "tools"))
-            shutil.copy(os.path.join(REPO, "tools", "mkimage.py"), os.path.join(tree, "tools"))
+            for f in "mkimage.py", "mkiso.py":
+                shutil.copy(os.path.join(REPO, "tools", f), os.path.join(tree, "tools"))
             shutil.copy(os.path.join(REPO, "sys", "include", "prism.inc"), tree)
-            for f in "boot0.bin", "boot1.bin", "loader.bin":
+            for d in "lua", "conf":
+                shutil.copytree(os.path.join(REPO, "sys", "boot", d), os.path.join(tree, d))
+            for f in "boot0.bin", "boot0vbr.bin", "boot1.bin", "loader.bin", "loader.efi":
                 shutil.copy(os.path.join(build, f), tree)
         sh("mke2fs", "-q", "-t", "ext4", "-E", "root_owner=0:0", "-d", tree, disk,
-           "%dM" % (5120 if FULL else 3072))
+           "%dM" % (9216 if FULL else 5120))
         shutil.rmtree(tree)
 
         os.environ.setdefault("TEST_TIMEOUT", "1500" if SOURCE else "400")
@@ -105,11 +113,13 @@ def main():
                             "image: the end", more=[
             "-drive", "id=out,file=%s,format=raw,if=none,snapshot=off" % disk,
             "-device", "ide-hd,drive=out,bus=ahci0.1"])
-        if missing or "mkimage: ok" not in text or SOURCE and "make: ok" not in text:
-            sys.exit("\nFAIL: %smkimage.py on PrismOS" % ("make or " if SOURCE else ""))
+        if missing or "mkimage: ok" not in text or "mkiso: ok" not in text or SOURCE and "make: ok" not in text:
+            sys.exit("\nFAIL: %smkimage.py or mkiso.py on PrismOS" % ("make, " if SOURCE else ""))
         subprocess.run(["e2fsck", "-fn", disk], check=True)
         image = os.path.join(tmp, "new.img")
-        sh("debugfs", "-R", "dump /new.img " + image, disk, stderr=subprocess.DEVNULL)
+        iso = os.path.join(tmp, "new.iso")
+        for f in image, iso:
+            sh("debugfs", "-R", "dump /%s %s" % (os.path.basename(f), f), disk, stderr=subprocess.DEVNULL)
         os.remove(disk)
         lba = int(re.search(r"root @ LBA (\d+)", text[text.rindex("ESP @ LBA"):])[1])
         sh("e2fsck", "-fn", "%s?offset=%d" % (image, lba * 512))
@@ -175,6 +185,9 @@ def main():
                 " from source" * SOURCE, kind, "FAIL, no " + ", ".join(missing) if missing
                 else "boots, logs in, network through " + cards[kind]))
             bad += bool(missing)
+        print("the ISO made on PrismOS:", flush=True)
+        bad += subprocess.run([sys.executable, "-u", os.path.join(HERE, "iso_test.py"), iso, qemu,
+                               *sys.argv[3:5]]).returncode != 0
         sys.exit(bool(bad))
 
 

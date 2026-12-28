@@ -3,9 +3,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 noxio-dev
 #
-# The file system tools tools/mkimage.py runs, for PrismOS to make its own
-# disk image: mke2fs and debugfs (e2fsprogs, with e2fsck, tune2fs and dumpe2fs),
-# mkfs.fat and fsck.fat (dosfstools), mcopy and the like (mtools).  Dynamic
+# The tools tools/mkimage.py and tools/mkiso.py run, for PrismOS to make its own
+# disk image and its ISO: mke2fs and debugfs (e2fsprogs, with e2fsck, tune2fs and dumpe2fs),
+# mkfs.fat and fsck.fat (dosfstools), mcopy and the like (mtools), xorriso.  Dynamic
 # programs on the shared libc; they go into the dev image (devroot.sh).
 #
 # Usage:
@@ -26,6 +26,7 @@ JOBS=$(nproc 2>/dev/null || echo 2)
 E2FS=e2fsprogs-1.47.4
 MTOOLS=mtools-4.0.50
 DOSFS=dosfstools-4.2
+XORRISO=xorriso-1.5.8  # patch level 2
 HOST=x86_64-linux
 STAGE=all
 
@@ -33,7 +34,7 @@ while [ $# -gt 0 ]; do
         case "$1" in
         --jobs) JOBS=$2; shift 2 ;;
         stage)  STAGE=$2; shift 2 ;;
-        list)   echo "fetch e2fs mtools dosfs stage verify"; exit 0 ;;
+        list)   echo "fetch e2fs mtools dosfs xorriso stage verify"; exit 0 ;;
         *) echo "usage: $0 [--jobs n] [stage <name>|list]" >&2; exit 2 ;;
         esac
 done
@@ -43,14 +44,14 @@ die() { echo "usr/ports/imgtools: $1" >&2; exit 1; }
 
 [ -x "$T-gcc" ] || die "no toolchain -- run \`make mlibc\` first"
 
-fetch() { # file url sha256
+fetch() { # file url sha256 [directory in it]
         if [ ! -f "$SRC/$1" ] || [ "$(sha256sum "$SRC/$1" | cut -d' ' -f1)" != "$3" ]; then
                 say fetch "$1"
                 curl -sS -fL --retry 3 -o "$SRC/$1.part" "$2" || { rm -f "$SRC/$1.part"; die "$1: the download failed"; }
                 [ "$(sha256sum "$SRC/$1.part" | cut -d' ' -f1)" = "$3" ] || { rm -f "$SRC/$1.part"; die "$1: its SHA-256 is not $3"; }
                 mv "$SRC/$1.part" "$SRC/$1"
         fi
-        d=${1%.tar.*}
+        d=${4:-${1%.tar.*}}
         [ -d "$SRC/$d" ] || tar xf "$SRC/$1" -C "$SRC"
 }
 
@@ -62,6 +63,8 @@ do_fetch() {
                 f3a58e6cfc2634b03c240442548e3b00103692357afc28e1e7104744dd6478b5
         fetch $DOSFS.tar.gz https://github.com/dosfstools/dosfstools/releases/download/v${DOSFS#*-}/$DOSFS.tar.gz \
                 64926eebf90092dca21b14259a5301b7b98e7b1943e8a201c7d726084809b527
+        fetch $XORRISO.pl02.tar.gz https://ftp.gnu.org/gnu/xorriso/$XORRISO.pl02.tar.gz \
+                b1455ecafbf0692ddafe1d71002a96f2ce2d77f4deae602678261ce033f97bc8 $XORRISO
 }
 
 build() { # name srcdir "make targets" configure-args...
@@ -96,10 +99,23 @@ do_e2fs() {
 do_mtools() { HOST=x86_64-unknown-elf build mtools $MTOOLS mtools --without-x --disable-floppyd; }
 do_dosfs()  { build dosfs $DOSFS all --without-udev --without-iconv; }
 
+# mlibc has no iconv: xorriso takes GLib's small one.
+do_xorriso() {
+        i=$WORK/iconv; compat=$REPO/usr/ports/glib/compat
+        mkdir -p "$i"
+        cp "$compat/include/iconv.h" "$i/"
+        $CC -O2 -Wall -Werror -I"$i" -c "$compat/iconv.c" -o "$i/iconv.o" || die "xorriso: iconv.c"
+        rm -f "$i/libiconv.a"; "$T-ar" rcs "$i/libiconv.a" "$i/iconv.o"
+        build xorriso $XORRISO all --disable-libbz2 --disable-libreadline --disable-libedit \
+                --disable-libacl --disable-xattr --disable-libcdio --disable-xattr-h-pref-attr \
+                --disable-launch-frontend CPPFLAGS="-I$i" LDFLAGS="-L$i" LIBS=-liconv
+}
+
 do_stage() {
         rm -rf "$OUT"; mkdir -p "$OUT/usr/bin" "$OUT/etc"
         for f in e2fs/misc/mke2fs e2fs/misc/tune2fs e2fs/misc/dumpe2fs e2fs/e2fsck/e2fsck \
-                 e2fs/debugfs/debugfs mtools/mtools dosfs/src/mkfs.fat dosfs/src/fsck.fat; do
+                 e2fs/debugfs/debugfs mtools/mtools dosfs/src/mkfs.fat dosfs/src/fsck.fat \
+                 xorriso/xorriso/xorriso; do
                 "$T-strip" --strip-all -o "$OUT/usr/bin/${f##*/}" "$WORK/$f"
                 chmod 755 "$OUT/usr/bin/${f##*/}"
         done
@@ -114,7 +130,7 @@ do_stage() {
 }
 
 do_verify() {
-        for f in mke2fs tune2fs dumpe2fs e2fsck debugfs mtools mkfs.fat fsck.fat; do
+        for f in mke2fs tune2fs dumpe2fs e2fsck debugfs mtools mkfs.fat fsck.fat xorriso; do
                 need=$("$T-readelf" -d "$OUT/usr/bin/$f" | sed -n 's/.*NEEDED.*\[\(.*\)\]/\1/p' | tr '\n' ' ')
                 [ "${need#libpthread.so }" = "libc.so " ] || die "$f needs: $need"
         done
@@ -122,7 +138,7 @@ do_verify() {
 }
 
 case "$STAGE" in
-        all)    do_fetch; do_e2fs; do_mtools; do_dosfs; do_stage; do_verify ;;
-        fetch|e2fs|mtools|dosfs|stage|verify) "do_$STAGE" ;;
+        all)    do_fetch; do_e2fs; do_mtools; do_dosfs; do_xorriso; do_stage; do_verify ;;
+        fetch|e2fs|mtools|dosfs|xorriso|stage|verify) "do_$STAGE" ;;
         *) echo "unknown stage: $STAGE (try: list)" >&2; exit 2 ;;
 esac

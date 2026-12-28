@@ -7,8 +7,8 @@
  * mlibc has no iconv at all.  GLib's configure/meson looks `iconv.pc` up and
  * its gconvert.c calls iconv_open() for conversions the internal UTF-8 path
  * does not cover; GTK and friends expect the header to exist.  This shim
- * implements the handful of encodings the ports actually use: UTF-8, ASCII
- * and ISO-8859-1 (LATIN1).  Anything else makes iconv_open() fail with
+ * implements the handful of encodings the ports actually use: UTF-8, ASCII,
+ * ISO-8859-1 (LATIN1), and UTF-16BE, UCS-2BE and WCHAR_T for xorriso.  Anything else makes iconv_open() fail with
  * EINVAL, so GLib's own UTF-8 fallback takes over.
  */
 #ifndef _PRISM_ICONV_H

@@ -828,7 +828,7 @@ $B/git.stamp: $B/curl.stamp $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(GIT_PORT
 	@touch $@
 
 # ---- imgtools: what tools/mkimage.py runs, for PrismOS ----------------------
-# usr/ports/imgtools builds mke2fs, debugfs, mkfs.fat and mtools.  In the dev
+# usr/ports/imgtools builds mke2fs, debugfs, mkfs.fat, mtools and xorriso.  In the dev
 # image only.
 #
 #   make imgtools                 build/imgtools-out, verified

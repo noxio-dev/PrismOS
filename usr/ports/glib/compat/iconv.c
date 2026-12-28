@@ -2,7 +2,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (c) 2026 noxio-dev
  *
- * Minimal iconv for PrismOS: UTF-8, ASCII and ISO-8859-1.
+ * Minimal iconv for PrismOS: UTF-8, ASCII, ISO-8859-1, and what xorriso
+ * (usr/ports/imgtools) writes Joliet names with: UTF-16BE, UCS-2BE, wchar_t.
  */
 #include <errno.h>
 #include <iconv.h>
@@ -10,7 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum enc { ENC_BAD = 0, ENC_UTF8, ENC_ASCII, ENC_LATIN1 };
+enum enc { ENC_BAD = 0, ENC_UTF8, ENC_ASCII, ENC_LATIN1, ENC_UTF16BE, ENC_UCS2BE, ENC_WCHAR };
 
 struct iconv_cd {
 	int from;
@@ -55,6 +56,12 @@ static int lookup(const char *name)
 	    strcmp(n, "CP819") == 0 || strcmp(n, "IBM819") == 0 ||
 	    strcmp(n, "CSISOLATIN1") == 0)
 		return ENC_LATIN1;
+	if (strcmp(n, "UTF16BE") == 0)
+		return ENC_UTF16BE;
+	if (strcmp(n, "UCS2BE") == 0)
+		return ENC_UCS2BE;
+	if (strcmp(n, "WCHART") == 0)
+		return ENC_WCHAR;
 	return ENC_BAD;
 }
 
@@ -138,6 +145,48 @@ static size_t decode_one(int enc, const unsigned char *in, size_t inleft,
 		*cp = v;
 		return n;
 	}
+	case ENC_UTF16BE:
+	case ENC_UCS2BE: {
+		uint32_t lo;
+
+		if (inleft < 2) {
+			errno = EINVAL;
+			return 0;
+		}
+		*cp = (uint32_t)in[0] << 8 | in[1];
+		if (*cp < 0xD800 || *cp > 0xDFFF)
+			return 2;
+		if (enc == ENC_UCS2BE || *cp > 0xDBFF) {
+			errno = EILSEQ;
+			return 0;
+		}
+		if (inleft < 4) {
+			errno = EINVAL;
+			return 0;
+		}
+		lo = (uint32_t)in[2] << 8 | in[3];
+		if (lo < 0xDC00 || lo > 0xDFFF) {
+			errno = EILSEQ;
+			return 0;
+		}
+		*cp = 0x10000 + ((*cp - 0xD800) << 10) + (lo - 0xDC00);
+		return 4;
+	}
+	case ENC_WCHAR: {
+		wchar_t w;
+
+		if (inleft < sizeof(w)) {
+			errno = EINVAL;
+			return 0;
+		}
+		memcpy(&w, in, sizeof(w));
+		*cp = (uint32_t)w;
+		if (*cp > 0x10FFFF || (*cp >= 0xD800 && *cp <= 0xDFFF)) {
+			errno = EILSEQ;
+			return 0;
+		}
+		return sizeof(w);
+	}
 	default:
 		errno = EINVAL;
 		return 0;
@@ -205,6 +254,39 @@ static size_t encode_one(int enc, uint32_t cp, unsigned char *out, size_t outlef
 			out[3] = (unsigned char)(0x80 | (cp & 0x3F));
 		}
 		return n;
+	}
+	case ENC_UTF16BE:
+	case ENC_UCS2BE: {
+		size_t n = cp < 0x10000 ? 2 : 4;
+		uint32_t hi = cp, lo;
+
+		if (n == 4 && enc == ENC_UCS2BE) {
+			errno = EILSEQ;
+			return 0;
+		}
+		if (outleft < n) {
+			errno = E2BIG;
+			return 0;
+		}
+		if (n == 4) {
+			hi = 0xD800 + ((cp - 0x10000) >> 10);
+			lo = 0xDC00 + (cp & 0x3FF);
+			out[2] = (unsigned char)(lo >> 8);
+			out[3] = (unsigned char)lo;
+		}
+		out[0] = (unsigned char)(hi >> 8);
+		out[1] = (unsigned char)hi;
+		return n;
+	}
+	case ENC_WCHAR: {
+		wchar_t w = (wchar_t)cp;
+
+		if (outleft < sizeof(w)) {
+			errno = E2BIG;
+			return 0;
+		}
+		memcpy(out, &w, sizeof(w));
+		return sizeof(w);
 	}
 	default:
 		errno = EINVAL;
