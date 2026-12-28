@@ -13,7 +13,8 @@ disk that brings the sources and takes the result.
 build/selfbase keeps a log and the result of each part; overlay/ has the
 programs where the image has them, for the other tests of the dev image.
 PARTS="pkgs busybox" builds only those, and PARTS="terminal btop python binutils perl network"
-the next programs; JOBS is the number of machines at a time (4), TEST_MEM the
+the next programs, PARTS=gcc the compiler, then libgcc and libstdc++ with it;
+JOBS is the number of machines at a time (4), TEST_MEM the
 memory of each (640M, more where a part says so).  COMPARE=1 only compares the last
 result again.
 """
@@ -31,7 +32,7 @@ from rustc_test import boot, prepare                 # noqa: E402
 REPO = os.path.dirname(HERE)
 USERLAND = "sh usr/ports/userland/build.sh --jobs 1 --only '%s'"
 T = "toolchain-src/"
-# name: (commands, source archives in build/, recipes of usr/ports[, memory])
+# name: (commands, source archives in build/, recipes of usr/ports[, memory[, disk]])
 PARTS = {
     "pkgs": (["python3 tools/prism.py build", "python3 tools/prism.py install --dest /mnt/PrismOS/build/pkg-root"],
              [], []),
@@ -56,11 +57,14 @@ PARTS = {
                 [T + "openssl-3.5.10.tar.gz", T + "curl-8.24.0.tar.xz", T + "cacert-2026-12-03.pem",
                  "openssh-src/openssh-portable-V_10_6_P2", T + "git-2.98.0.tar.xz", T + "zlib-1.3.1.tar.gz"],
                 ["openssl", "curl", "openssh", "git"], "768M"),
+    "gcc": (["sh usr/ports/gcc-native/build.sh --jobs 1"],
+            [T + a for a in ("gcc-14.2.0.tar.xz", "gmp-6.3.0.tar.xz", "mpfr-4.2.1.tar.xz", "mpc-1.3.1.tar.gz")],
+            ["gcc-native", "binutils", "libstdcxx"], "2048M", "8192M"),
 }
 BASE = ("pkgs", "shell", "coreutils", "busybox")
 OUTS = ("pkg-out", "pkg-root", "bash-out", "busybox-out", "userland-out",
         "ncurses-out", "nano-out", "htop-out", "btop-out", "cpython-out", "binutils-out",
-        "perl-out", "openssl-out", "curl-out", "openssh-out", "git-out")
+        "perl-out", "openssl-out", "curl-out", "openssh-out", "git-out", "gcc-native-out", "gcc-runtime-out")
 SCRIPT = """#!/bin/sh
 export HOME=/root
 mkdir -p /mnt; mount -t ext4 disk1 /mnt && cd /mnt/PrismOS || { echo "base: the end"; exit 1; }
@@ -100,7 +104,8 @@ def make_disk(build, part, tmp):
         # /tmp holds 16 MiB: less than the assembly of one file of Python
         f.write("set -ex\nexport TMPDIR=/mnt/tmp\nmkdir -p $TMPDIR\nsh usr/ports/toolchain/native.sh\n" + "".join("time %s\n" % c for c in commands))
     disk = os.path.join(tmp, "disk.img")
-    sh("mke2fs", "-q", "-t", "ext4", "-E", "root_owner=0:0", "-d", tree, disk, "2048M")
+    sh("mke2fs", "-q", "-t", "ext4", "-E", "root_owner=0:0", "-d", tree, disk,
+       (PARTS[part][4:] or ("2048M",))[0])
     shutil.rmtree(tree)
     return disk
 
@@ -142,7 +147,14 @@ def place(out, rel):
         return rel
     if out in ("nano-out", "ncurses-out") and rel.startswith("libncursesw.so"):
         return "usr/lib/" + rel
-    if out == "cpython-out" and rel.startswith("usr/"):
+    if out == "gcc-runtime-out":  # the headers and libtool's files stay Linux's
+        name = os.path.basename(rel)
+        if name.startswith(("libstdc++.so.6.", "libgcc_s.so.")) and not name.endswith(".py"):
+            return "usr/lib/" + ("libgcc_s.so.1" if "gcc_s" in name else "libstdc++.so.6")
+        if name in ("libstdc++.a", "libsupc++.a"):
+            return "usr/lib/" + name
+        return rel if "/gcc/x86_64-prismos/" in rel and name.endswith((".a", ".o")) else None
+    if out == "gcc-native-out" or out == "cpython-out" and rel.startswith("usr/"):
         return rel
     if out in ("curl-out", "git-out", "perl-out"):
         return rel[len("root/"):]
@@ -153,6 +165,18 @@ def place(out, rel):
     if out in ("pkg-out", "ncurses-out", "binutils-out") and "/" in rel or rel.endswith(".list"):
         return None
     return None if out == "pkg-out" else "usr/bin/" + os.path.basename(rel)
+
+
+def on_linux(build, d, rel):
+    """The file Linux makes for `rel` of build/`d`."""
+    if d != "gcc-runtime-out":
+        return os.path.join(build, d, rel)
+    to = place(d, rel)
+    if to and to.endswith((".so.1", ".so.6")):
+        return os.path.join(build, "cxx-out", os.path.basename(to))
+    if to and "/gcc/" in to:
+        return os.path.join(build, "toolchain", to)
+    return os.path.join(build, "toolchain/usr/x86_64-prismos/lib", os.path.basename(rel)) if to else None
 
 
 def compare(build, parts):
@@ -180,7 +204,9 @@ def compare(build, parts):
                     # features here: configure can run its tests
                     if d == "pkg-root" or f.startswith("_sysconfigdata"):
                         continue
-                    linux = os.path.join(build, os.path.relpath(here, top))
+                    linux = on_linux(build, d, os.path.relpath(here, os.path.join(top, d)))
+                    if linux is None:
+                        continue
                     a, b = text_size(tools, linux), text_size(tools, here)
                     if b is None:  # a list, a script: the same text, but for the paths
                         with open(linux, "rb") as x, open(here, "rb") as y:
@@ -196,7 +222,7 @@ def compare(build, parts):
                     bad += not ok
         # and every file Linux makes
         for d in OUTS:
-            if d == "userland-out" or not os.path.isdir(os.path.join(top, d)) or d == "pkg-root":
+            if d in ("userland-out", "gcc-runtime-out") or not os.path.isdir(os.path.join(top, d)) or d == "pkg-root":
                 continue
             for path, _, files in os.walk(os.path.join(build, d)):
                 for f in files:

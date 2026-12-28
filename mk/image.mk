@@ -491,7 +491,7 @@ selfloadertest: $B/$(NAME)-dev.img $B/kernel
 	PART=loader DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/kernel_on_prismos_test.py $< "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
 
 # PrismOS makes a disk image with its own tools (usr/ports/imgtools); it is
-# checked and booted here.  FULL=1: with the Alpine tree.
+# checked and booted here, and so is the live ISO.  FULL=1: with the Alpine tree.
 selfimagetest: $B/$(NAME)-dev.img $B/kernel
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) FULL=$(FULL) $(PYTHON) -u tests/image_on_prismos_test.py $< "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
 
@@ -514,7 +514,12 @@ selfbasetest: $B/$(NAME)-dev.img $B/kernel
 selftoolstest: $B/$(NAME)-dev.img $B/kernel
 	PARTS="terminal btop python binutils perl network" DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/base_on_prismos_test.py $< "$(QEMU)"
 
-.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest selfbuildtest selflibctest selfbasetest selftoolstest roottest
+# GCC, then libgcc and libstdc++ with the compiler just built.  An hour or
+# more on one processor.
+selfgcctest: $B/$(NAME)-dev.img $B/kernel
+	PARTS=gcc TEST_TIMEOUT=10800 DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/base_on_prismos_test.py $< "$(QEMU)"
+
+.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest selfbuildtest selflibctest selfbasetest selftoolstest selfgcctest roottest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);

@@ -59,6 +59,12 @@
 #   sh ports/gcc-native/build.sh stage <name>  # one stage
 #   sh ports/gcc-native/build.sh list
 #
+# On PrismOS (usr/ports/toolchain/native.sh first) the same recipe builds the
+# compiler with the one of the dev image, and one more stage, `runtime`, has
+# the new compiler build libgcc, crtbegin/crtend and libstdc++: there build,
+# host and target are the same, so what usr/ports/libstdcxx builds a second
+# gcc for on Linux comes out of this one (build/gcc-runtime-out).
+#
 # Environment / flags:
 #   --prefix <dir>    toolchain prefix (default build/toolchain/usr)
 #   --src <dir>       sources directory (default build/toolchain-src,
@@ -110,7 +116,7 @@ while [ $# -gt 0 ]; do
         --src)    SRC=$2; shift 2 ;;
         --jobs)   JOBS=$2; shift 2 ;;
         stage)    STAGE=$2; shift 2 ;;
-        list)     echo "fetch prep cc configure build stage verify"; exit 0 ;;
+        list)     echo "fetch prep cc configure build stage runtime verify"; exit 0 ;;
         *) echo "usage: $0 [--prefix dir] [--src dir] [--jobs n] [stage <name>|list]" >&2; exit 2 ;;
         esac
 done
@@ -124,7 +130,18 @@ export PATH
 say()  { printf '[gcc-native/%s] %s\n' "$1" "$2"; }
 fail() { printf 'ports/gcc-native: %s\n' "$*" >&2; exit 1; }
 
+PRISMOS=
+if [ "$(uname -s)" = PrismOS ]; then
+        PRISMOS=1
+        # /tmp holds 16 MiB: less than the assembly of insn-recog.cc
+        mkdir -p "$WORK/tmp"
+        export TMPDIR="$WORK/tmp"
+        # the disassembly of cc1 was checked where it was cross-built
+        export PRISM_SKIP_SYSCALL_CHECK=1
+fi
+
 GCCSRC=$SRC/gcc-$GCC_VER
+RUNTIME=$REPO/build/gcc-runtime-out
 CROSS_GCC=$PREFIX/bin/x86_64-prismos-gcc
 CROSS_GXX=$PREFIX/bin/x86_64-prismos-g++
 
@@ -165,7 +182,7 @@ TARGET_DUMMY=x86_64-prismos/lib
 do_fetch() {
         if [ ! -d "$GCCSRC" ] || [ ! -e "$GCCSRC/gmp" ] || [ ! -e "$GCCSRC/mpfr" ] || [ ! -e "$GCCSRC/mpc" ]; then
                 say fetch "gcc-$GCC_VER and prerequisites: ports/toolchain/build.sh stage fetch"
-                sh "$REPO/usr/ports/toolchain/build.sh" --src "$SRC" stage fetch
+                FETCH_NO_BINUTILS=1 sh "$REPO/usr/ports/toolchain/build.sh" --src "$SRC" stage fetch
         fi
         [ -f "$GCCSRC/gcc/config/i386/prismos.h" ] \
                 || fail "$GCCSRC is not patched for x86_64-prismos (gcc/config/i386/prismos.h missing)"
@@ -193,6 +210,8 @@ do_prep() {
                         cmp -s "$GCCSRC/config.guess" "$g" || cp "$GCCSRC/config.guess" "$g"
                 done
         done
+        # the runtime stage: libstdc++'s configure
+        [ -z "$PRISMOS" ] || python3 -I "$REPO/usr/ports/libstdcxx/prep.py" "$GCCSRC"
         say prep "config.sub taught x86_64-prismos in gmp / mpfr / mpc ($n files updated)"
 }
 
@@ -330,8 +349,17 @@ do_configure() {
         rm -rf "$WORK/obj"
         mkdir -p "$WORK/obj"
         cd "$WORK/obj"
-        say configure "--build=<this machine> --host=x86_64-prismos --target=x86_64-prismos"
-        BUILD=$(sh "$GCCSRC/config.guess")
+        say configure "--host=x86_64-prismos --target=x86_64-prismos"
+        BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$GCCSRC/config.guess")
+        shared=--enable-shared=libgcc
+        if [ -n "$PRISMOS" ]; then
+                CC_FOR_BUILD=$WORK/prism-cc CXX_FOR_BUILD=$WORK/prism-c++
+                # for the runtime stage, what usr/ports/libstdcxx says and why
+                shared="--enable-shared --enable-clocale=generic --enable-libstdcxx-time=yes --disable-libstdcxx-backtrace"
+                export CFLAGS_FOR_TARGET="-O2 -g0" CXXFLAGS_FOR_TARGET="-O2 -g0"
+                export LDFLAGS_FOR_TARGET="-Wl,-z,max-page-size=4096 -Wl,-z,separate-code -Wl,-z,noexecstack -Wl,-z,norelro -Wl,-rpath-link,$SYSROOT/usr/lib -Wl,--as-needed"
+        fi
+        # shellcheck disable=SC2086
         env CC="$WORK/prism-cc" CXX="$WORK/prism-c++" \
             CC_FOR_BUILD=${CC_FOR_BUILD:-gcc} CXX_FOR_BUILD=${CXX_FOR_BUILD:-g++} \
             AR="$PREFIX/bin/x86_64-prismos-ar" \
@@ -352,7 +380,7 @@ do_configure() {
                 --enable-threads=posix --enable-__cxa_atexit \
                 --enable-default-pie \
                 --disable-bootstrap --disable-multilib --disable-nls \
-                --disable-werror --disable-fixincludes --enable-shared=libgcc \
+                --disable-werror --disable-fixincludes $shared \
                 --disable-lto --disable-plugin --disable-libcc1 \
                 --disable-libsanitizer --disable-libquadmath --disable-libgomp \
                 --disable-libitm --disable-libatomic --disable-libssp \
@@ -415,14 +443,14 @@ do_build() {
 # span file -- the loader's window: highest PT_LOAD end minus lowest start
 # (elf.rs refuses more than MAX_IMAGE_SPAN).
 span() {
-        "$PREFIX/bin/x86_64-prismos-readelf" -lW "$1" | awk '
-                $1 == "LOAD" {
-                        lo_i = strtonum($3); hi_i = strtonum($3) + strtonum($6)
-                        if (!n || lo_i < lo) lo = lo_i
-                        if (!n || hi_i > hi) hi = hi_i
-                        n++
-                }
-                END { printf "%d\n", hi - lo }'
+        "$PREFIX/bin/x86_64-prismos-readelf" -lW "$1" | awk '$1 == "LOAD" { print $3, $6 }' | {
+                lo= hi=0
+                while read -r at size; do
+                        [ -n "$lo" ] && [ $((at)) -ge "$lo" ] || lo=$((at))
+                        [ $((at + size)) -le "$hi" ] || hi=$((at + size))
+                done
+                echo $((hi - lo))
+        }
 }
 
 # ---- stage: stage -------------------------------------------------------------
@@ -480,6 +508,25 @@ do_selfhost() {
         say selfhost "$d: $(ls "$d" | tr '\n' ' ')"
 }
 
+# ---- stage: runtime (on PrismOS) ----------------------------------------------
+# libgcc, crtbegin/crtend and libstdc++, by the compiler just built.
+do_runtime() {
+        [ -n "$PRISMOS" ] || { say runtime "on PrismOS only: here usr/ports/libstdcxx builds it"; return 0; }
+        do_build
+        cd "$WORK/obj"
+        say runtime "make -j$JOBS all-target-libgcc all-target-libstdc++-v3"
+        make -j"$JOBS" MAKEINFO=true all-target-libgcc all-target-libstdc++-v3 > "$WORK/runtime.log" 2>&1 \
+                || { grep -n -B3 -A6 -E 'error:|\*\*\*|undefined reference' "$WORK/runtime.log" | head -60; fail "runtime (log: $WORK/runtime.log)"; }
+        rm -rf "$RUNTIME"; mkdir -p "$RUNTIME"
+        make MAKEINFO=true DESTDIR="$RUNTIME" install-target-libgcc install-target-libstdc++-v3 > "$WORK/runtime-install.log" 2>&1 \
+                || { tail -40 "$WORK/runtime-install.log"; exit 1; }
+        find "$RUNTIME" -name '*.so.*' -type f ! -name '*.py' -exec "$PREFIX/bin/x86_64-prismos-strip" --strip-unneeded {} +
+        for f in libgcc.a libgcc_eh.a crtbeginS.o crtendS.o libgcc_s.so.1 libstdc++.so.6 libstdc++.a; do
+                [ -n "$(find "$RUNTIME" -name $f)" ] || fail "the runtime has no $f"
+        done
+        say runtime "$RUNTIME: $(du -sk "$RUNTIME" | cut -f1) KiB"
+}
+
 # ---- stage: verify ------------------------------------------------------------
 # The loader's own checks (verify.sh's custom mode) on every unstripped
 # program of the build tree, with the common core of calls every PrismOS
@@ -508,7 +555,7 @@ do_verify() {
 }
 
 case "$STAGE" in
-        all)       do_fetch; do_prep; do_cc; do_configure; do_build; do_stage; do_verify ;;
+        all)       do_fetch; do_prep; do_cc; do_configure; do_build; do_stage; do_runtime; do_verify ;;
         fetch)     do_fetch ;;
         prep)      do_prep ;;
         cc)        do_cc ;;
@@ -516,6 +563,7 @@ case "$STAGE" in
         build)     do_build ;;
         stage)     do_stage ;;
         selfhost)  do_selfhost ;;
+        runtime)   do_runtime ;;
         verify)    do_verify ;;
         *) echo "unknown stage: $STAGE (try: list)" >&2; exit 2 ;;
 esac

@@ -129,7 +129,7 @@ Phase 5 — self-hosting
   - [x] cargo 0.101 builds, runs and tests projects there, crates.io included (`make cargotest`); it needed fcntl's record locks in the kernel (`user/fd/reclock.rs`, for SQLite)
   - [x] the kernel: `make kernel` runs on PrismOS, the machine boots the result (`make selfkerneltest`)
   - [x] the boot loader, BIOS and UEFI: gcc and GNU ld only (12 or later; `tools/elf2efi.py` writes the PE file), built on PrismOS and booted (`make selfloadertest`, `make loadertest`)
-  - [x] the disk image: `tools/mkimage.py` runs there with mke2fs, debugfs, mkfs.fat and mtools (`usr/ports/imgtools`), and what it makes boots, BIOS and UEFI (`make selfimagetest`)
+  - [x] the disk image: `tools/mkimage.py` runs there with mke2fs, debugfs, mkfs.fat and mtools (`usr/ports/imgtools`), `tools/mkiso.py` with xorriso as well, and the image and the live ISO they make boot, BIOS and UEFI (`make selfimagetest`)
   - [x] the three in one go: kernel, modules and loader built there from the working tree, the image made with them, booted, BIOS and UEFI (`make selfbuildtest`); the rest of the root tree still comes from Linux
   - [ ] extended attributes and `fallocate` in mlibc (it says yes and does nothing); `renameat2` is missing too, `mv` prints a warning and falls back
   - [ ] the native binutils are 2.44, the cross ones 2.47: PrismOS's `as` still takes `/` for a comment
@@ -137,7 +137,8 @@ Phase 5 — self-hosting
   - [x] mlibc: Meson and Ninja are in the dev image (`usr/ports/meson`), `libc.so` and `ld.so` built there have the code size and the exports of the cross-built ones and run the dev image (`make selflibctest`, 14 minutes; then `OVERLAY=build/selflibc/overlay make devtest`)
   - [x] the base system: the programs of `usr/pkg`, bash, BusyBox, make, coreutils, diffutils, findutils and pkg-config, from the same recipes as on Linux (`usr/ports/toolchain/native.sh` first); `make selfbasetest` shares the work between four machines
   - [x] the tools: ncurses with `tic`, nano, htop, btop, Python, binutils, patch, OpenSSL, curl, OpenSSH and git, from the same recipes (`make selftoolstest`).  OpenSSL's Configure needs Perl: `usr/ports/perl` (5.44.0), in the dev image, built on both systems from the answers its Configure gave on PrismOS
-  - [ ] the rest of the image there: GCC and the graphical ports, the ISO (`xorriso`)
+  - [ ] GCC: the recipe builds the compiler, then libgcc and libstdc++ with it (`make selfgcctest`); it configures there, the whole compilation has not been run yet
+  - [ ] the rest of the image there: the graphical ports
   - [ ] procedural macros (rustc is static and cannot load them), `rustdoc`
 - [ ] Phase 5.6 — full bootstrap: PrismOS builds PrismOS, with a test comparing the produced binaries
 

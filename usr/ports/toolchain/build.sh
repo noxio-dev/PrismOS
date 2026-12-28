@@ -131,20 +131,28 @@ fetch_tar() { # file url [url ...]
 # ---- stage: fetch ------------------------------------------------------------
 # The tarballs, the prerequisites (gmp / mpfr / mpc, linked into gcc's tree
 # so its build builds them), and the two triplet patches.
+# FETCH_NO_BINUTILS=1: only gcc and its libraries (usr/ports/gcc-native).
 do_fetch() {
         mkdir -p "$SRC"
         cd "$SRC"
+        # What no port builds: five of the six files of gcc, minutes on PrismOS.
+        # (Not gcc/ada: its options are in the C compiler's table.)
+        skip=
+        [ "$(uname -s)" != PrismOS ] || for d in gcc/testsuite libstdc++-v3/testsuite libgo libphobos; do
+                skip="$skip --exclude=gcc-$GCC_VER/$d"
+        done
         for a in binutils/binutils-$BINUTILS_VER.tar.xz \
                  gcc/gcc-$GCC_VER/gcc-$GCC_VER.tar.xz \
                  gmp/gmp-$GMP_VER.tar.xz \
                  mpfr/mpfr-$MPFR_VER.tar.xz \
                  mpc/mpc-$MPC_VER.tar.gz; do
+                case $a in binutils/*) [ -z "$FETCH_NO_BINUTILS" ] || continue ;; esac
                 f=$(basename "$a")
                 d=${f%.tar.*}
                 if [ ! -f "$f" ]; then
                         say fetch "$f"
                         fetch_tar "$f" "$MIRROR/$a" "https://ftp.gnu.org/gnu/$a"
-                elif [ ! -d "$d" ] && ! tar tf "$f" >/dev/null 2>&1; then
+                elif [ ! -d "$d" ] && [ "$(wc -c < "$f")" -lt 200000 ]; then
                         say fetch "$f: not a readable tarball (a failed download saved an error page), refetching"
                         rm -f "$f"
                         say fetch "$f"
@@ -153,10 +161,12 @@ do_fetch() {
         done
         for a in binutils-$BINUTILS_VER.tar.xz gcc-$GCC_VER.tar.xz \
                  gmp-$GMP_VER.tar.xz mpfr-$MPFR_VER.tar.xz mpc-$MPC_VER.tar.gz; do
+                case $a in binutils-*) [ -z "$FETCH_NO_BINUTILS" ] || continue ;; esac
                 d=${a%.tar.*}
                 if [ ! -d "$d" ]; then
                         say fetch "extracting $a"
                         case $a in
+                        gcc-*)    tar x $skip -f "$a" ;;
                         *.tar.xz) tar xf "$a" ;;
                         *.tar.gz) tar xzf "$a" ;;
                         esac
@@ -168,7 +178,7 @@ do_fetch() {
         ln -sfn "$SRC/mpc-$MPC_VER" "$SRC/gcc-$GCC_VER/mpc"
         # Teach both trees the triplet: config.sub's OS list, bfd's / ld's / gas's
         # ELF cases, gcc's config.gcc and libgcc's config.host.
-        patch -d "$SRC/binutils-$BINUTILS_VER" -p1 -N --no-backup-if-mismatch \
+        [ -n "$FETCH_NO_BINUTILS" ] || patch -d "$SRC/binutils-$BINUTILS_VER" -p1 -N --no-backup-if-mismatch \
                 < "$PATCHES/binutils-$BINUTILS_VER-prismos.patch" \
                 || [ $? -eq 1 ]   # already applied
         patch -d "$SRC/gcc-$GCC_VER" -p1 -N --no-backup-if-mismatch \
