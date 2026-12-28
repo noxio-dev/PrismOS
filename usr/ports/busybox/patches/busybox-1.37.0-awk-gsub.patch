@@ -1,0 +1,15 @@
+awk: gsub("\\+", "\\+", s) must put the backslash in, as POSIX says; GCC's options
+are generated with it (opt-functions.awk).
+--- a/editors/awk.c
++++ b/editors/awk.c
+@@ -2625,6 +2625,10 @@
+ 					if (bslash)
+ 						continue;
+ 				}
++				/* sub() and gsub(): only \& and \\ are special,
++				 * "\+" stays as it is */
++				if (bslash && !subexp && c != '&' && c != '\\')
++					resbuf[residx++] = '\\';
+ 				if ((!bslash && c == '&')
+ 				 || (subexp && bslash && c >= '0' && c <= '9')
+ 				) {

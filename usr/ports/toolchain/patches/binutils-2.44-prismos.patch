@@ -41,3 +41,21 @@
    i386-*-fuchsia*)			fmt=elf ;;
    i386-*-haiku*)			fmt=elf em=haiku ;;
    i386-*-genode*)			fmt=elf ;;
+--- a/bfd/elf64-x86-64.c
++++ b/bfd/elf64-x86-64.c
+@@ -1793,6 +1793,15 @@
+ 	 add, and, cmp, or, sbb, sub, test, xor instructions.  */
+       if (!relocx)
+ 	return true;
++
++      /* PrismOS: libc.a comes from a newer gas, which gives "push
++	 foo@GOTPCREL(%rip)" the relocation of a call or a jmp too.  */
++      if (opcode == 0xff)
++	{
++	  modrm = bfd_get_8 (abfd, contents + roff - 1);
++	  if (modrm != 0x15 && modrm != 0x25)
++	    return true;
++	}
+     }
+ 
+   /* We convert only to R_X86_64_PC32:

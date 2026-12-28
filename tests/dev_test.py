@@ -64,6 +64,11 @@ CHECKS = [
      "/usr/share/prismos/selfhost/hello-libc.o --start-group /usr/lib/libc.a "
      "$G/libgcc.a --end-group $G/crtendS.o /usr/lib/crtn.o && ./hl)",
      "native ld linked libc.a (argc=1)"),
+    # posix_spawn in libc.a has a "push foo@GOTPCREL(%rip)", which ld made a call
+    ("(cd /tmp && G=$(echo /usr/lib/gcc/x86_64-prismos/*) && gcc -c /root/spawn.c && " + LDF +
+     " -o sp /usr/lib/Scrt1.o /usr/lib/crti.o $G/crtbeginS.o spawn.o --start-group "
+     "/usr/lib/libc.a $G/libgcc.a --end-group $G/crtendS.o /usr/lib/crtn.o && ./sp)",
+     "static program: spawned, status 0"),
     # phase 5.2: native gcc -- source to running program on the target alone.
     # The messages are in the source files, not in the typed commands.
     ("gcc --version | head -1", "gcc"),
@@ -72,6 +77,8 @@ CHECKS = [
     ("(cd /tmp && g++ -o hx /usr/share/prismos/selfhost/hello-gxx.cpp && ./hx)",
      "native g++ compiled this on PrismOS (caught 42)"),
     ("(cd /tmp && gcc -o ft /root/first-touch.c && ./ft)", "first touch: ok"),
+    # GCC generates its table of options with this
+    ("echo c++ | awk '{ gsub(\"\\\\+\", \"\\\\+\"); print \"awk: \" $0 }'", "awk: c\\+\\+"),
     ("make -s -f /root/wildcard.mk", "wildcard: [/root/wildcard.mk] []"),
     ("(cd /tmp && tar xf /root/old.tar.xz && cat old/file)", "from an old xz archive"),
     ("bash /root/heredoc.sh", "here-documents: 9001 60001"),
@@ -261,6 +268,22 @@ int main(void)
 
 
 
+SPAWN = """#include <spawn.h>
+#include <stdio.h>
+#include <sys/wait.h>
+int main(void)
+{
+	char *argv[] = {"true", 0};
+	pid_t pid;
+	int st = -1;
+	if (posix_spawn(&pid, "/usr/bin/true", 0, 0, argv, argv + 1) == 0)
+		waitpid(pid, &st, 0);
+	printf("static program: spawned, status %d\\n", st);
+	return st;
+}
+"""
+
+
 def verbose_variant(build, root_size, scripts=None):
     """The dev image as built boots with kernel_options="splash": the console
     is the framebuffer only, so the keyboard menu of /etc/rc waits for a key
@@ -313,7 +336,7 @@ def main():
     build = os.path.dirname(os.path.abspath(sys.argv[1]))
     image = verbose_variant(build, int(os.environ.get("DEV_ROOT_SIZE", "2048")),
                             {"root/first-touch.c": FIRST_TOUCH, "root/wildcard.mk": WILDCARD, "root/heredoc.sh": HEREDOC,
-                             "root/limits.c": LIMITS, "root/sorted.c": SORTED, "root/signals.c": SIGNALS, "root/zones.c": ZONES,
+                             "root/limits.c": LIMITS, "root/sorted.c": SORTED, "root/signals.c": SIGNALS, "root/zones.c": ZONES, "root/spawn.c": SPAWN,
                              "root/old.tar.xz": old_archive()})
     qemu = sys.argv[2] if len(sys.argv) > 2 else "qemu-system-x86_64"
     tmp = tempfile.mkdtemp()

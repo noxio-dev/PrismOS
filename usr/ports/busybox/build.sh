@@ -122,8 +122,7 @@ fetch_tar() { # file url [url ...]
 }
 
 # ---- stage: fetch -------------------------------------------------------------
-# The tarball, once, into the shared sources directory; no patch -- the
-# port's whole influence on the tree is the committed config.
+# The tarball, once, into the shared sources directory, and the port's patches.
 do_fetch() {
         mkdir -p "$SRC"
         cd "$SRC"
@@ -143,6 +142,11 @@ do_fetch() {
                 say fetch "extracting $f"
                 tar xf "$f"
         fi
+        for p in "$REPO"/usr/ports/busybox/patches/*.patch; do
+                patch -d "busybox-$BUSYBOX_VER" -p1 -N --no-backup-if-mismatch -r - < "$p" >/dev/null \
+                        || patch -d "busybox-$BUSYBOX_VER" -p1 -R --dry-run -f < "$p" >/dev/null \
+                        || { echo "ports/busybox: ${p##*/} does not apply" >&2; exit 1; }
+        done
         say fetch "sources ready (busybox-$BUSYBOX_VER)"
 }
 
