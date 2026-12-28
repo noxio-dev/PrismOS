@@ -514,9 +514,10 @@ do_runtime() {
         [ -n "$PRISMOS" ] || { say runtime "on PrismOS only: here usr/ports/libstdcxx builds it"; return 0; }
         do_build
         cd "$WORK/obj"
-        # configure tries thread-local storage in a -static program too, and
-        # the kernel does not load one linked at a fixed address: it would say
-        # no, and libstdc++ would lose std::call_once's symbols
+        # configure tries thread-local storage in a -static program too.  The
+        # new xgcc links it at a fixed address, which the kernel does not load
+        # (the installed gcc has tools/gcc-specs.sh's specs): it would say no,
+        # and libstdc++ would lose std::call_once's symbols
         export gcc_cv_have_tls=yes
         say runtime "make -j$JOBS all-target-libgcc all-target-libstdc++-v3"
         make -j"$JOBS" MAKEINFO=true all-target-libgcc all-target-libstdc++-v3 > "$WORK/runtime.log" 2>&1 \

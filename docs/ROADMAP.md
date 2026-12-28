@@ -138,7 +138,8 @@ Phase 5 — self-hosting
   - [x] the base system: the programs of `usr/pkg`, bash, BusyBox, make, coreutils, diffutils, findutils and pkg-config, from the same recipes as on Linux (`usr/ports/toolchain/native.sh` first); `make selfbasetest` shares the work between four machines
   - [x] the tools: ncurses with `tic`, nano, htop, btop, Python, binutils, patch, OpenSSL, curl, OpenSSH and git, from the same recipes (`make selftoolstest`).  OpenSSL's Configure needs Perl: `usr/ports/perl` (5.44.0), in the dev image, built on both systems from the answers its Configure gave on PrismOS
   - [x] GCC: the recipe builds the compiler, then libgcc and libstdc++ with it (`make selfgcctest`, about an hour and a quarter); the same files and nearly the same code size as Linux's.  Built there in several steps from one saved disk, not yet in a single run.  It found three bugs: the native `ld` turned `push foo@GOTPCREL(%rip)` into a call (`posix_spawn` in a static program), and BusyBox's awk lost the backslash of `gsub("\\+", "\\+")` (both fixed); the third is the next line
-  - [ ] `gcc -static` on PrismOS makes a program at a fixed address, which the kernel does not load: it should make a static PIE (`rcrt1.o` is missing)
+  - [x] `gcc -static` on PrismOS makes a static PIE, the kernel loads nothing at gcc's fixed address: the image's `specs` and `rcrt1.o` (`tools/gcc-specs.sh`, `tools/rcrt1.S`).  `rcrt1.o` also calls `_init`, without which no static C++ program caught an exception
+  - [ ] mlibc's static start should call `_init` and `_fini` itself: a static C++ program the ports link by hand with `Scrt1.o` still catches nothing
   - [ ] the rest of the image there: the graphical ports
   - [ ] procedural macros (rustc is static and cannot load them), `rustdoc`
 - [ ] Phase 5.6 — full bootstrap: PrismOS builds PrismOS, with a test comparing the produced binaries

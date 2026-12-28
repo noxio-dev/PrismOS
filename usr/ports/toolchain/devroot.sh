@@ -153,17 +153,8 @@ if [ -n "$NATIVE" ] && [ -d "$NATIVE/usr" ]; then
 		|| fail "$NATIVE holds no cc1 / cc1plus under usr/libexec/gcc/$TARGET"
 	printf 'native-gcc=yes\n' >> "$DEV/usr/share/prismos/dev-image"
 	say native "gcc, g++, cc1, cc1plus merged from $NATIVE"
-	# The native driver's built-in specs link no unwinder for a C++ program
-	# (undefined _Unwind_* from libstdc++.a); the cross driver, built with the
-	# shared libgcc, links -lgcc_s.  gcc reads a `specs` file from its own
-	# library directory and a section in it REPLACES the built-in one, so only
-	# the cross gcc's `*libgcc:` section goes there: copying the whole dump
-	# would also bring the cross driver's startfile choice (crt1.o, it is not
-	# PIE by default) over the native one (Scrt1.o).
-	"$CC" -dumpspecs | awk 'BEGIN { RS = ""; ORS = "\n\n" } /^\*libgcc:\n/ { print }' > "$GCCDEV/specs"
-	grep -q -e '-lgcc_s' "$GCCDEV/specs" \
-		|| fail "no *libgcc section linking -lgcc_s in the cross gcc's specs (the cross driver was built without the shared libgcc)"
-	say native "*libgcc spec from the cross gcc (-lgcc_s) in $GCCDEV/specs"
+	sh "$(dirname "$0")/../../../tools/gcc-specs.sh" "$CC" "$DEV"
+	say native "$GCCDEV/specs, rcrt1.o"
 fi
 
 # --- rustc, its linker script and std, when the port's rustc stage built them ---

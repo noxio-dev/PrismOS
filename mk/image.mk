@@ -49,7 +49,7 @@ FORCE:
 
 $B/root.stamp: $B/kernel $(KMODS) sys/modules/include/prismos/module.h $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf/*) \
 	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp $B/htop.stamp $B/btop.stamp $B/cxx.stamp $B/userland.stamp $B/bash.stamp $B/gcc-native.stamp $B/cpython.stamp \
-	$(DOOM_WAD) $B/root.wad $(ROOTFS_FILES) $B/linux-rootfs.stamp
+	$(DOOM_WAD) $B/root.wad $(ROOTFS_FILES) $B/linux-rootfs.stamp tools/gcc-specs.sh tools/rcrt1.S
 	rm -rf $B/root
 	mkdir -p $B/root/boot/lua $B/root/boot/defaults $B/root/boot/kernel \
                  $B/root/dev $B/root/etc $B/root/proc $B/root/sys $B/root/tmp \
@@ -185,7 +185,7 @@ $B/root.stamp: $B/kernel $(KMODS) sys/modules/include/prismos/module.h $(wildcar
 			[ -f $$d/$$f ] && { cp -a $$d/$$f $B/root/usr/lib/$$f; break; }; \
 		done; \
 	done; \
-	$$CCX -dumpspecs | awk 'BEGIN { RS = ""; ORS = "\n\n" } /^\*libgcc:\n/ { print }' > $$GCCDEV/specs; \
+	sh tools/gcc-specs.sh $$CCX $B/root; \
 	for a in $B/root/usr/lib/*.a $$GCCDEV/*.a; do \
 		[ -f $$a ] && $(TOOLCHAIN)/bin/x86_64-prismos-strip --strip-debug $$a 2>/dev/null || true; \
 	done; \
@@ -431,7 +431,7 @@ DEV_ROOT_SIZE ?= 2048
 DEVROOT_SCRIPT := usr/ports/toolchain/devroot.sh
 
 devroot: $B/root-dev.stamp
-$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $B/imgtools.stamp $B/meson.stamp $B/perl.stamp $(DEVROOT_SCRIPT) $(wildcard $B/rustc-prismos/dist/usr/bin/*)
+$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $B/imgtools.stamp $B/meson.stamp $B/perl.stamp $(DEVROOT_SCRIPT) tools/gcc-specs.sh tools/rcrt1.S $(wildcard $B/rustc-prismos/dist/usr/bin/*)
 	sh $(DEVROOT_SCRIPT) $(abspath $(TOOLCHAIN)) $(abspath $B/root) $(abspath $B/root-dev) $(abspath $B/gcc-native-out) \
                 $(abspath $B/rustc-prismos/dist) $(abspath $B/imgtools-out) $(abspath $B/meson-out) \
                 $(abspath $B/perl-out/root)

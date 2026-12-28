@@ -76,6 +76,13 @@ CHECKS = [
      "native gcc compiled this on PrismOS (argc=1)"),
     ("(cd /tmp && g++ -o hx /usr/share/prismos/selfhost/hello-gxx.cpp && ./hx)",
      "native g++ compiled this on PrismOS (caught 42)"),
+    # -static makes a static PIE (tools/gcc-specs.sh): threads, __thread, C++ exceptions
+    ("(cd /tmp && gcc -static -o ss /root/spawn.c && ./ss && echo STATIC_SPAWN_$((40+2)))", "STATIC_SPAWN_42"),
+    ("(cd /tmp && gcc -static -o st /root/threads.c && ./st && readelf -l st | grep -c INTERP)",
+     "static threads: apart"),
+    ("(cd /tmp && g++ -static -o sx /usr/share/prismos/selfhost/hello-gxx.cpp && ./sx && echo STATIC_CXX_$((40+2)))",
+     "STATIC_CXX_42"),
+    ("(cd /tmp && gcc -static-pie -o sp2 /root/threads.c && ./sp2 && echo STATIC_PIE_$((40+2)))", "STATIC_PIE_42"),
     ("(cd /tmp && gcc -o ft /root/first-touch.c && ./ft)", "first touch: ok"),
     # GCC generates its table of options with this
     ("echo c++ | awk '{ gsub(\"\\\\+\", \"\\\\+\"); print \"awk: \" $0 }'", "awk: c\\+\\+"),
@@ -284,6 +291,23 @@ int main(void)
 """
 
 
+THREADS = """#include <pthread.h>
+#include <stdio.h>
+static __thread int a;
+static int *volatile there;
+static void *run(void *arg) { there = &a; return arg; }
+int main(void)
+{
+	pthread_t t;
+	int *volatile here = &a;
+	if (pthread_create(&t, 0, run, 0) || pthread_join(t, 0))
+		return 1;
+	puts(here == there ? "static threads: shared" : "static threads: apart");
+	return here == there;
+}
+"""
+
+
 def verbose_variant(build, root_size, scripts=None):
     """The dev image as built boots with kernel_options="splash": the console
     is the framebuffer only, so the keyboard menu of /etc/rc waits for a key
@@ -336,7 +360,7 @@ def main():
     build = os.path.dirname(os.path.abspath(sys.argv[1]))
     image = verbose_variant(build, int(os.environ.get("DEV_ROOT_SIZE", "2048")),
                             {"root/first-touch.c": FIRST_TOUCH, "root/wildcard.mk": WILDCARD, "root/heredoc.sh": HEREDOC,
-                             "root/limits.c": LIMITS, "root/sorted.c": SORTED, "root/signals.c": SIGNALS, "root/zones.c": ZONES, "root/spawn.c": SPAWN,
+                             "root/limits.c": LIMITS, "root/sorted.c": SORTED, "root/signals.c": SIGNALS, "root/zones.c": ZONES, "root/spawn.c": SPAWN, "root/threads.c": THREADS,
                              "root/old.tar.xz": old_archive()})
     qemu = sys.argv[2] if len(sys.argv) > 2 else "qemu-system-x86_64"
     tmp = tempfile.mkdtemp()
