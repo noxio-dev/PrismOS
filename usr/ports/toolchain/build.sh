@@ -136,9 +136,10 @@ do_fetch() {
         mkdir -p "$SRC"
         cd "$SRC"
         # What no port builds: five of the six files of gcc, minutes on PrismOS.
-        # (Not gcc/ada: its options are in the C compiler's table.)
+        # Not gcc/ada, whose options are in the C compiler's table, nor what the
+        # build reads of the tests: gcc's selftests, libstdc++'s Makefile.in.
         skip=
-        [ "$(uname -s)" != PrismOS ] || for d in gcc/testsuite libstdc++-v3/testsuite libgo libphobos; do
+        [ "$(uname -s)" != PrismOS ] || for d in 'gcc/testsuite/[!s]*' 'libstdc++-v3/testsuite/[!M]*' libgo libphobos; do
                 skip="$skip --exclude=gcc-$GCC_VER/$d"
         done
         for a in binutils/binutils-$BINUTILS_VER.tar.xz \

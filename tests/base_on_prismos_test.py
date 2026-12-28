@@ -179,6 +179,12 @@ def on_linux(build, d, rel):
     return os.path.join(build, "toolchain/usr/x86_64-prismos/lib", os.path.basename(rel)) if to else None
 
 
+def exports(tools, path):
+    """The symbols a shared library gives."""
+    out = subprocess.run([tools + "nm", "-D", "--defined-only", path], capture_output=True, text=True, check=True).stdout
+    return {line.split()[-1] for line in out.splitlines()}
+
+
 def compare(build, parts):
     """The same files as Linux makes, and overlay/."""
     base = os.path.join(build, "selfbase")
@@ -205,7 +211,11 @@ def compare(build, parts):
                     if d == "pkg-root" or f.startswith("_sysconfigdata"):
                         continue
                     linux = on_linux(build, d, os.path.relpath(here, os.path.join(top, d)))
-                    if linux is None:
+                    # GCC sees the C library's headers here: the whole limits.h
+                    if linux is None or here.endswith("install-tools/include/limits.h"):
+                        continue
+                    if not os.path.exists(linux):
+                        print("%-24s only on PrismOS" % f)
                         continue
                     a, b = text_size(tools, linux), text_size(tools, here)
                     if b is None:  # a list, a script: the same text, but for the paths
@@ -217,6 +227,9 @@ def compare(build, parts):
                         ok = a is not None and abs(a - b) <= a // 25
                         n += 1
                         same += a == b
+                    if ".so." in f and (lost := exports(tools, linux) - exports(tools, here)):
+                        print("%-24s does not export %s" % (f, " ".join(sorted(lost))))
+                        ok = False
                     if a != b or not ok:
                         print("%-24s text %s bytes on Linux, %s on PrismOS%s" % (f, a, b, "" if ok else "  BAD"))
                     bad += not ok
