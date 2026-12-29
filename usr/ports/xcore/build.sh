@@ -247,7 +247,7 @@ cross_pkg() {
 	if cfg_has "$sd/configure" "enable-malloc0returnsnull"; then
 		extra="$extra --enable-malloc0returnsnull=no"
 	fi
-	BUILD=$(sh "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
+	BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
 	# Teach libtool in configure that prismos* can build shared libraries
 	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; /prismos/!s/linux\*)/linux*|prismos*)/g; /prismos/!s/linux\* |/linux* | prismos* |/g' "$sd/configure"
 	say "$p" "configure --host=$TARGET --enable-shared --enable-static"

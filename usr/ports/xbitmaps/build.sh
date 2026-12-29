@@ -66,7 +66,7 @@ do_install() {
 	sd="$SRC/xbitmaps-${XBITMAPS_VER}"
 	mkdir -p "$WORK/$p" "$SYSROOT"
 	cd "$WORK/$p"
-	BUILD=$(sh "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
+	BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
 
 	say "$p" "configure --host=$TARGET --prefix=/usr"
 	env PKG_CONFIG=pkg-config \

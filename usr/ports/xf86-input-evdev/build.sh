@@ -98,7 +98,7 @@ do_build() {
 	rm -rf "$WORK/build"
 	mkdir -p "$WORK/build"
 
-	HOST_BUILD=$(sh "$SD/config.guess")
+	HOST_BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$SD/config.guess")
 	PC_PATH="$WORK/pkgconfig:$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/share/pkgconfig"
 
 	say build "configure --host=x86_64-prismos"

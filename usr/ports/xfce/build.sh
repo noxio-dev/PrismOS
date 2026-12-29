@@ -23,7 +23,7 @@
 #   sh usr/ports/xfce/build.sh stage <name>  # one stage
 #   sh usr/ports/xfce/build.sh list
 #
-# Host tools: those of usr/ports/xfwm4, hwdata (pnp.ids), rsvg-convert,
+# Host tools: those of usr/ports/xfwm4, rsvg-convert,
 # gtk-encode-symbolic-svg and gtk-update-icon-cache.
 set -e
 
@@ -141,8 +141,10 @@ auto_pkg() { # source-dir configure-option...
 	run "$n" configure env CC="$DYNCC" AR="$TARGET-ar" RANLIB="$TARGET-ranlib" \
 		NM="$TARGET-nm" STRIP="$TARGET-strip" CFLAGS="-O2 -fPIC" \
 		CPPFLAGS="-I$SYSROOT/usr/include" LDFLAGS="-L$SYSROOT/usr/lib" \
-		GDBUS_CODEGEN="$WORK/hostbin/gdbus-codegen" \
-		./configure --build="$(sh ./config.guess)" --host=$TARGET --prefix=/usr \
+		GDBUS_CODEGEN="$WORK/hostbin/gdbus-codegen" GLIB_GENMARSHAL="$WORK/hostbin/glib-genmarshal" \
+		GLIB_MKENUMS="$WORK/hostbin/glib-mkenums" \
+		GLIB_COMPILE_RESOURCES="$(command -v glib-compile-resources)" \
+		./configure --build="$(sh "$REPO/usr/ports/toolchain/guess.sh" ./config.guess)" --host=$TARGET --prefix=/usr \
 		--sysconfdir=/etc --localstatedir=/var --libexecdir=/usr/libexec \
 		--enable-shared --disable-static --disable-dependency-tracking \
 		--disable-nls --disable-linker-opts --enable-introspection=no --enable-vala=no "$@"
@@ -178,6 +180,10 @@ pkg_config_libdir = ['$SYSROOT/usr/lib/pkgconfig', '$SYSROOT/usr/share/pkgconfig
 EOF
 	rm -rf "$WORK/display-build"
 	say display "$DISPLAYINFO"
+	# the table of the makers of monitors: hwdata's, kept here
+	sed -i -e "s|files('[^']*pnp.ids')|files('$REPO/usr/ports/xfce/pnp.ids')|" \
+		-e "s|^dep_hwdata = .*|dep_hwdata = disabler()|" -e "s|^if dep_hwdata.found()|if false|" \
+		"$SRC/$DISPLAYINFO/meson.build"
 	run display setup meson setup "$WORK/display-build" "$SRC/$DISPLAYINFO" --cross-file "$WORK/cross.txt" \
 		--prefix=/usr --libdir=lib --buildtype=release
 	run display build ninja -C "$WORK/display-build" -j"$JOBS"

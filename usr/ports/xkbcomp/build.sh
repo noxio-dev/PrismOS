@@ -145,7 +145,7 @@ do_xkbcomp() {
 	XKBCOMP_LIBS=$(pkg-config --static --libs x11 xkbfile)
 	export XKBCOMP_CFLAGS XKBCOMP_LIBS
 	( cd "$WORK/$KD" \
-		&& CC=$CC "$SRC/$KD/configure" --host=$TARGET --build="$(sh "$SRC/$KD/config.guess")" \
+		&& CC=$CC "$SRC/$KD/configure" --host=$TARGET --build="$(sh "$REPO/usr/ports/toolchain/guess.sh" "$SRC/$KD/config.guess")" \
 			--prefix=/usr --disable-selective-werror >configure.log 2>&1 ) \
 		|| { tail -n 25 "$WORK/$KD/configure.log" >&2; die "xkbcomp: configure failed (log: $WORK/$KD/configure.log)"; }
 	( cd "$WORK/$KD" && make -j"$JOBS" >make.log 2>&1 ) \

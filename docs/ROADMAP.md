@@ -15,6 +15,7 @@ Phase 1 — kernel foundations
   - [x] ext4 write path: file reads, writes and `mmap` fills go through 64 KiB chunks (`fd::bulk_buf`); a journal transaction logs only the blocks changed since the last commit; a program's writes are committed within 1 s (`fsys::background_commit`, from the scheduler's idle loop and the tick), or at once by `fsync`, `sync` or any metadata operation.  A power cut can lose that last second, not the consistency of the volume (`make fstest` cuts the power at many points of a workload)
   - [x] ext4: a journal replay no longer puts an old directory block over file data that reused it (the log is checkpointed after such a write).  Not yet: jbd2 revoke records, which would close the window left inside the write itself
   - [x] AHCI: interrupt-driven completion and NCQ instead of polling (MSI, FPDMA reads, per-slot bounce buffers)
+  - [x] ext4: a large directory without an index gets one when it is full, whatever its names (some lost entries, then gave EIO)
   - [x] boot from the ext4 volume (loader ext4 driver) instead of the FAT32 ESP only (BIOS loader; UEFI still needs a FAT32 ESP)
   - [x] three-partition layout: minimal ESP (UEFI stub only), BIOS boot partition, ext4 root read by both the loader and the kernel
   - [x] kernel logging (`dmesg` ring buffer), proper `panic` backtrace, unit tests in-kernel
@@ -140,7 +141,7 @@ Phase 5 — self-hosting
   - [x] GCC: the recipe builds the compiler, then libgcc and libstdc++ with it (`make selfgcctest`, about an hour and a quarter); the same files and nearly the same code size as Linux's.  Built there in several steps from one saved disk, not yet in a single run.  It found three bugs: the native `ld` turned `push foo@GOTPCREL(%rip)` into a call (`posix_spawn` in a static program), and BusyBox's awk lost the backslash of `gsub("\\+", "\\+")` (both fixed); the third is the next line
   - [x] `gcc -static` on PrismOS makes a static PIE, the kernel loads nothing at gcc's fixed address: the image's `specs` and `rcrt1.o` (`tools/gcc-specs.sh`, `tools/rcrt1.S`).  `rcrt1.o` also calls `_init`, without which no static C++ program caught an exception
   - [ ] mlibc's static start should call `_init` and `_fini` itself: a static C++ program the ports link by hand with `Scrt1.o` still catches nothing
-  - [ ] the rest of the image there: the graphical ports
+  - [ ] the rest of the image there: the graphical ports.  Every one of them but Mesa and twm was built there, on its own (`tools/native.env`, `usr/ports/devtools`, `make selfgfxtest`).  Still missing: `bison`, `flex`, `m4` and Mako (Mesa, twm), and a program that draws SVG (the icons and the background of XFCE); then a whole run
   - [ ] procedural macros (rustc is static and cannot load them), `rustdoc`
 - [ ] Phase 5.6 — full bootstrap: PrismOS builds PrismOS, with a test comparing the produced binaries
 

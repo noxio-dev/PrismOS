@@ -431,10 +431,11 @@ DEV_ROOT_SIZE ?= 2048
 DEVROOT_SCRIPT := usr/ports/toolchain/devroot.sh
 
 devroot: $B/root-dev.stamp
-$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $B/imgtools.stamp $B/meson.stamp $B/perl.stamp $(DEVROOT_SCRIPT) tools/gcc-specs.sh tools/rcrt1.S $(wildcard $B/rustc-prismos/dist/usr/bin/*)
+$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $B/imgtools.stamp $B/meson.stamp $B/perl.stamp $B/devtools.stamp $(DEVROOT_SCRIPT) tools/gcc-specs.sh tools/rcrt1.S $(wildcard $B/rustc-prismos/dist/usr/bin/*)
 	sh $(DEVROOT_SCRIPT) $(abspath $(TOOLCHAIN)) $(abspath $B/root) $(abspath $B/root-dev) $(abspath $B/gcc-native-out) \
                 $(abspath $B/rustc-prismos/dist) $(abspath $B/imgtools-out) $(abspath $B/meson-out) \
                 $(abspath $B/perl-out/root)
+	cp -a $B/devtools-out/. $B/root-dev/
 	touch $@
 
 dev: $B/$(NAME)-dev.img
@@ -519,7 +520,12 @@ selftoolstest: $B/$(NAME)-dev.img $B/kernel
 selfgcctest: $B/$(NAME)-dev.img $B/kernel
 	PARTS=gcc TEST_TIMEOUT=10800 DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/base_on_prismos_test.py $< "$(QEMU)"
 
-.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest selfbuildtest selflibctest selfbasetest selftoolstest selfgcctest roottest
+# The graphical ports: X, GLib and GTK, the desktop.  Hours, on four machines at
+# a time.  PARTS="xbase xlibs" builds only those, on the last result of the others.
+selfgfxtest: $B/$(NAME)-dev.img $B/kernel
+	PARTS="$(or $(PARTS),xbase xlibs xserver gtk desktop)" TEST_TIMEOUT=10800 DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/base_on_prismos_test.py $< "$(QEMU)"
+
+.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest selfbuildtest selflibctest selfbasetest selftoolstest selfgcctest selfgfxtest roottest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);

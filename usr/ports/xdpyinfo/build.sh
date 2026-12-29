@@ -80,7 +80,7 @@ build_xtst() {
 	mkdir -p "$WORK/libXtst" "$SYSROOT"
 	cd "$WORK/libXtst"
 
-	BUILD=$(sh "$sd/config.guess")
+	BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$sd/config.guess")
 	say libXtst "configure --host=$TARGET"
 	env \
 		PRISM_PREFIX="$PREFIX" \
@@ -124,7 +124,7 @@ build_xdpyinfo() {
 	mkdir -p "$WORK/xdpyinfo" "$OUT"
 	cd "$WORK/xdpyinfo"
 
-	BUILD=$(sh "$sd/config.guess")
+	BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$sd/config.guess")
 	say xdpyinfo "configure --host=$TARGET"
 	env \
 		PRISM_PREFIX="$PREFIX" \

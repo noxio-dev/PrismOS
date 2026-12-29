@@ -287,7 +287,7 @@ build() {
 
     cd "$WORK"
 
-    BUILD=$(sh "$sd/config.guess")
+    BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$sd/config.guess")
 
     log "configure --host=$TARGET"
 

@@ -240,7 +240,7 @@ do_libffi() {
 	# the generated configure the prismos* case the remaining ports get
 	# from their upstream configure.
 	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; /prismos/!s/linux\*)/linux*|prismos*)/g; /prismos/!s/linux\* |/linux* | prismos* |/g' "$sd/configure"
-	build=$(sh "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
+	build=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
 	cd "$sd"
 	extra=
 	for fl in --disable-docs --disable-maintainer-mode --disable-multi-os-directory; do
@@ -285,7 +285,7 @@ do_pcre2() {
 	teach_triplet "$WORK/pcre2"
 	sd=$WORK/pcre2
 	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; /prismos/!s/linux\*)/linux*|prismos*)/g; /prismos/!s/linux\* |/linux* | prismos* |/g' "$sd/configure"
-	build=$(sh "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
+	build=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
 	cd "$sd"
 	cross_pkgconfig
 	say pcre2 "configure --host=x86_64-prismos --enable-pcre2-8 only"

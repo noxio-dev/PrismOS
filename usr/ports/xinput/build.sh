@@ -320,7 +320,7 @@ do_mtdev() {
 	done
 
 	say mtdev "configure --host=x86_64-prismos (shared + static)"
-	BUILD=$(sh "$(for g in "$sd/config.guess" "$sd/config-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
+	BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$(for g in "$sd/config.guess" "$sd/config-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
 	# shellcheck disable=SC2086
 	(cd "$WORK/mtdev" && env CC="$CC" \
 	    AR="$PREFIX/bin/x86_64-prismos-ar" \

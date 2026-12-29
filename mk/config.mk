@@ -11,6 +11,14 @@ CARGO     ?= cargo
 CARGOFLAGS ?=
 -include qemu.conf
 
+# PrismOS builds itself: the environment of its ports, and the programs of the
+# GLib just built (glib-compile-resources ...), which run here.
+ifeq ($(shell uname -s),PrismOS)
+include tools/native.env
+export $(shell sed -n 's/^\([A-Za-z_]*\)=.*/\1/p' tools/native.env)
+export PATH := $(PATH):$(CURDIR)/build/xorg-native/sysroot/usr/bin
+endif
+
 QEMU      ?= qemu-system-x86_64
 QEMU_RAM  ?= 2048M
 QEMU_CPUS ?= 2

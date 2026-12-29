@@ -121,7 +121,7 @@ auto_pkg() { # source-dir: a libX* library
 	run "$n" configure env CC="$DYNCC" AR="$TARGET-ar" RANLIB="$TARGET-ranlib" \
 		NM="$TARGET-nm" STRIP="$TARGET-strip" CFLAGS="-O2 -fPIC" \
 		CPPFLAGS="-I$SYSROOT/usr/include" LDFLAGS="-L$SYSROOT/usr/lib" \
-		./configure --build="$(sh ./config.guess)" --host=$TARGET --prefix=/usr \
+		./configure --build="$(sh "$REPO/usr/ports/toolchain/guess.sh" ./config.guess)" --host=$TARGET --prefix=/usr \
 		--enable-shared --enable-static --disable-dependency-tracking \
 		--enable-malloc0returnsnull=no
 	run "$n" build make -j"$JOBS"

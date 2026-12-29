@@ -14,6 +14,9 @@ build/selfbase keeps a log and the result of each part; overlay/ has the
 programs where the image has them, for the other tests of the dev image.
 PARTS="pkgs busybox" builds only those, and PARTS="terminal btop python binutils perl network"
 the next programs, PARTS=gcc the compiler, then libgcc and libstdc++ with it;
+PARTS="xbase xserver xlibs gtk desktop" the graphical ports, which hand each
+other the sysroot of build/xorg-native: a part waits for those it needs, or
+takes their last result, or else Linux's sysroot;
 JOBS is the number of machines at a time (4), TEST_MEM the
 memory of each (640M, more where a part says so).  COMPARE=1 only compares the last
 result again.
@@ -61,10 +64,37 @@ PARTS = {
             [T + a for a in ("gcc-14.2.0.tar.xz", "gmp-6.3.0.tar.xz", "mpfr-4.2.1.tar.xz", "mpc-1.3.1.tar.gz")],
             ["gcc-native", "binutils", "libstdcxx"], "2048M", "8192M"),
 }
+
+
+def ports(names):
+    """The commands that build these ports, for sources `make` fetched."""
+    return ["%ssh usr/ports/%s/build.sh%s" % (
+        "env LIBDRM_LIBRARY=both " if p == "libdrm" else "", p,
+        " --jobs 1" if p in TAKE_JOBS else "") for p in names.split()]
+
+
+TAKE_JOBS = ("xorg xcore xfont xkbcvtfile xkbcomp libdrm pixman xinput xserver mesa glib gtk-deps "
+             "gtk3 xfwm4 xfce xfce-apps").split()
+# name: (ports, the parts whose sysroot it needs, other directories of build/, memory)
+GRAPHICS = {
+    "xbase": ("xorg xcore xfont xkbcvtfile xkbcomp xkbtools libdrm pixman xinput", (), (), "768M"),
+    "xlibs": ("libxpm xeyes libxaw xbitmaps libxcursor libpng libjpeg imlib2 feh twm xterm xdpyinfo xauth xinit "
+              "xclip xsetroot xclock xcalc", ("xbase",), ("ncurses-out",), "640M"),
+    "xserver": ("mesa xserver xf86-input-evdev glxgears", ("xbase", "xlibs"), ("openssl-out",), "1024M"),
+    "gtk": ("glib gtk-deps", ("xbase", "xlibs"), (), "1280M"),
+    "desktop": ("gtk3 xfwm4 xfce xfce-apps", ("xbase", "xlibs", "xserver", "gtk"), (), "1536M"),
+}
+for name, (what, _, dirs, mem) in GRAPHICS.items():
+    PARTS[name] = (ports(what), ["xorg-src"] + list(dirs), None, mem, "4096M")
+SYSROOT = "xorg-native/sysroot"
+# what they leave, laid out as the image has it
+GRAPHICS_OUTS = (SYSROOT, *(p + "-out/root" for p in ("xserver", "xkbcomp", "gtk3", "xfce", "xfce-apps")),
+                 *(p + "-out" for p in ("xkbtools", "xeyes", "feh", "twm", "xterm", "xdpyinfo", "xauth", "xinit",
+                                        "xclip", "xsetroot", "xclock", "xcalc", "glxgears")))
 BASE = ("pkgs", "shell", "coreutils", "busybox")
 OUTS = ("pkg-out", "pkg-root", "bash-out", "busybox-out", "userland-out",
         "ncurses-out", "nano-out", "htop-out", "btop-out", "cpython-out", "binutils-out",
-        "perl-out", "openssl-out", "curl-out", "openssh-out", "git-out", "gcc-native-out", "gcc-runtime-out")
+        "perl-out", "openssl-out", "curl-out", "openssh-out", "git-out", "gcc-native-out", "gcc-runtime-out", *GRAPHICS_OUTS)
 SCRIPT = """#!/bin/sh
 export HOME=/root
 mkdir -p /mnt; mount -t ext4 disk1 /mnt && cd /mnt/PrismOS || { echo "base: the end"; exit 1; }
@@ -89,20 +119,34 @@ def make_disk(build, part, tmp):
     repo = os.path.join(tree, "PrismOS")
     shutil.copytree(os.path.join(REPO, "usr", "pkg"), os.path.join(repo, "usr", "pkg"), symlinks=True,
                     ignore=lambda d, names: ["build"] if os.path.exists(os.path.join(d, "prism.toml")) else [])
-    for d in ports + ["toolchain", "mlibc/linux-headers"]:
+    for d in [""] if ports is None else ports + ["toolchain", "mlibc/linux-headers"]:
         shutil.copytree(os.path.join(REPO, "usr", "ports", d), os.path.join(repo, "usr", "ports", d))
     os.makedirs(os.path.join(repo, "tools"))
-    shutil.copy2(os.path.join(REPO, "tools", "prism.py"), os.path.join(repo, "tools"))
+    for f in "prism.py", "native.env":
+        shutil.copy2(os.path.join(REPO, "tools", f), os.path.join(repo, "tools"))
     for a in archives:
         os.makedirs(os.path.dirname(os.path.join(repo, "build", a)), exist_ok=True)
         a, to = os.path.join(build, a), os.path.join(repo, "build", a)
-        if os.path.isdir(a):  # a git checkout
+        if a.endswith("xorg-src"):  # the archives, and the config.sub that make xcore taught
+            shutil.copytree(a, to, ignore=lambda d, names: [n for n in names if os.path.isdir(os.path.join(d, n))])
+            if part != "xbase":
+                os.mkdir(os.path.join(to, "libX11-1.8.10"))
+                shutil.copy2(os.path.join(a, "libX11-1.8.10", "config.sub"), os.path.join(to, "libX11-1.8.10"))
+        elif os.path.isdir(a):  # a git checkout, or what another port made
             shutil.copytree(a, to, symlinks=True)
         else:
             shutil.copy2(a, to)
+    needs = GRAPHICS[part][1] if part in GRAPHICS else ()
+    made = [os.path.join(build, "selfbase", n, SYSROOT) for n in needs]
+    for sysroot in [d if os.path.isdir(d) else os.path.join(build, SYSROOT) for d in made]:
+        os.makedirs(os.path.join(repo, "build", SYSROOT), exist_ok=True)
+        sh("cp", "-a", sysroot + "/.", os.path.join(repo, "build", SYSROOT))
     with open(os.path.join(tree, "build.sh"), "w") as f:
         # /tmp holds 16 MiB: less than the assembly of one file of Python
-        f.write("set -ex\nexport TMPDIR=/mnt/tmp\nmkdir -p $TMPDIR\nsh usr/ports/toolchain/native.sh\n" + "".join("time %s\n" % c for c in commands))
+        f.write("set -ex\nexport TMPDIR=/mnt/tmp\nmkdir -p $TMPDIR\nsh usr/ports/toolchain/native.sh\n"
+                # as mk/config.mk does
+                "set -a; . tools/native.env; set +a\nexport PATH=$PATH:$PWD/build/%s/usr/bin\n" % SYSROOT
+                + "".join("time %s\n" % c for c in commands))
     disk = os.path.join(tmp, "disk.img")
     sh("mke2fs", "-q", "-t", "ext4", "-E", "root_owner=0:0", "-d", tree, disk,
        (PARTS[part][4:] or ("2048M",))[0])
@@ -131,7 +175,9 @@ def build_part(argv, part, image):
     if missing or "build: ok" not in text:
         sys.exit("\nFAIL: %s (the disk is left in %s)" % (part, out))
     for d in OUTS:
-        sh("debugfs", "-R", "rdump /PrismOS/build/%s %s" % (d, out), disk, stderr=subprocess.DEVNULL)
+        os.makedirs(os.path.dirname(os.path.join(out, d)), exist_ok=True)
+        sh("debugfs", "-R", "rdump /PrismOS/build/%s %s" % (d, os.path.dirname(os.path.join(out, d))), disk,
+           stderr=subprocess.DEVNULL)
     os.remove(disk)
 
 
@@ -145,6 +191,8 @@ def place(out, rel):
     """Where the image has the file `rel` of build/`out`, None if it has it not."""
     if out == "pkg-root":
         return rel
+    if out in GRAPHICS_OUTS:
+        return rel if os.path.lexists(os.path.join(REPO, "build", "root", rel)) else None
     if out in ("nano-out", "ncurses-out") and rel.startswith("libncursesw.so"):
         return "usr/lib/" + rel
     if out == "gcc-runtime-out":  # the headers and libtool's files stay Linux's
@@ -218,6 +266,8 @@ def compare(build, parts):
                         print("%-24s only on PrismOS" % f)
                         continue
                     a, b = text_size(tools, linux), text_size(tools, here)
+                    if b is None and d in GRAPHICS_OUTS:
+                        continue  # data, made by our GLib here and by the host's there
                     if b is None:  # a list, a script: the same text, but for the paths
                         with open(linux, "rb") as x, open(here, "rb") as y:
                             ok = (x.read().replace(REPO.encode(), b"/mnt/PrismOS") == y.read())
@@ -235,7 +285,7 @@ def compare(build, parts):
                     bad += not ok
         # and every file Linux makes
         for d in OUTS:
-            if d in ("userland-out", "gcc-runtime-out") or not os.path.isdir(os.path.join(top, d)) or d == "pkg-root":
+            if d in ("userland-out", "gcc-runtime-out") or d == SYSROOT and part != "desktop" or not os.path.isdir(os.path.join(top, d)) or d == "pkg-root":
                 continue
             for path, _, files in os.walk(os.path.join(build, d)):
                 for f in files:
@@ -262,8 +312,16 @@ def main():
         image = prepare(sys.argv, "ninja", SCRIPT, {})
         waiting, running = list(parts), {}
         while waiting or running:
-            while waiting and len(running) < int(os.environ.get("JOBS", "4")):
-                part = waiting.pop(0)
+            for part in list(waiting):
+                needs = GRAPHICS[part][1] if part in GRAPHICS else ()
+                if any(n in failed for n in needs):
+                    waiting.remove(part)
+                    failed.append(part)
+                    print("%-10s not tried" % part, flush=True)
+                if part not in waiting or any(n in waiting or n in running for n in needs) \
+                        or len(running) >= int(os.environ.get("JOBS", "4")):
+                    continue
+                waiting.remove(part)
                 with open(os.path.join(base, part + ".log"), "w") as log:
                     running[part] = (time.time(), subprocess.Popen(
                         [sys.executable, "-u", os.path.abspath(__file__), *sys.argv[1:]],

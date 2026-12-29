@@ -25,8 +25,8 @@
 #   sh usr/ports/xfce-apps/build.sh stage <name>  # one stage
 #   sh usr/ports/xfce-apps/build.sh list
 #
-# Host tools: those of usr/ports/xfce, meson, ninja, xsltproc, msgfmt,
-# update-mime-database, update-desktop-database, rsvg-convert.
+# Host tools: those of usr/ports/xfce, meson, ninja, msgfmt, xmllint,
+# update-mime-database (PrismOS builds it).
 set -e
 
 REPO=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -138,7 +138,7 @@ tree() { # source-dir: a fresh copy in $WORK/$n, with our patch
 		(cd "$WORK/$n" && patch -s -p1 < "$PORT/$1.patch") || die "$1: the patch does not apply"
 	fi
 	# no DocBook here, so no manual page
-	[ ! -f "$WORK/$n/doc/xfce4-terminal.xml" ] || sed -i "/^subdir('doc')/d" "$WORK/$n/meson.build"
+	[ ! -f "$WORK/$n/doc/xfce4-terminal.xml" ] || sed -i -e "/^subdir('doc')/d" -e "/^xsltproc = /d" "$WORK/$n/meson.build"
 	[ -z "$FIX" ] || sed -i "$FIX" "$WORK/$n/meson.build"
 	say "$n" "$1"
 }
@@ -163,8 +163,10 @@ auto_pkg() { # source-dir configure-option...
 	run "$n" configure env CC=cc CXX=c++ AR="$TARGET-ar" RANLIB="$TARGET-ranlib" \
 		NM="$TARGET-nm" STRIP="$TARGET-strip" LD="$TARGET-ld" CFLAGS=-O2 CXXFLAGS=-O2 \
 		CPPFLAGS=-Dg_variant_builder_init_static=g_variant_builder_init \
-		GDBUS_CODEGEN="$WORK/hostbin/gdbus-codegen" \
-		./configure --build="$(sh "$(find . -name config.guess | head -n 1)")" --host=$TARGET --prefix=/usr \
+		GDBUS_CODEGEN="$WORK/hostbin/gdbus-codegen" GLIB_GENMARSHAL="$WORK/hostbin/glib-genmarshal" \
+		GLIB_MKENUMS="$WORK/hostbin/glib-mkenums" \
+		GLIB_COMPILE_RESOURCES="$(command -v glib-compile-resources)" \
+		./configure --build="$(sh "$REPO/usr/ports/toolchain/guess.sh" "$(find . -name config.guess | head -n 1)")" --host=$TARGET --prefix=/usr \
 		--sysconfdir=/etc --localstatedir=/var --libexecdir=/usr/libexec \
 		--enable-shared --disable-static --disable-dependency-tracking --disable-nls "$@"
 	# glib-2.0.pc names the tool of the sysroot, a PrismOS program
@@ -227,7 +229,16 @@ do_mime() {
 	rm -rf "$OUT/usr/share/mime"
 	mkdir -p "$OUT/usr/share/mime/packages"
 	cp "$SRC/$MIME/data/freedesktop.org.xml.in" "$OUT/usr/share/mime/packages/freedesktop.org.xml"
-	run mime update update-mime-database "$OUT/usr/share/mime"
+	update=update-mime-database
+	if ! command -v $update > /dev/null && [ "$(uname -s)" = PrismOS ]; then
+		update=$WORK/mime/$update
+		mkdir -p "$WORK/mime"
+		printf '#define PACKAGE "%s"\n#define VERSION "%s"\n' "${MIME%-*}" "${MIME##*-}" > "$WORK/mime/config.h"
+		# shellcheck disable=SC2046
+		run mime build c++ -std=c++17 -O2 -I"$WORK/mime" "$SRC/$MIME/src/update-mime-database.cpp" -o "$update" \
+			$(pkg-config --cflags --libs glib-2.0 libxml-2.0)
+	fi
+	run mime update "$update" "$OUT/usr/share/mime"
 	say mime "$MIME: $(wc -l < "$OUT/usr/share/mime/types") types"
 }
 
@@ -292,7 +303,16 @@ do_image() {
 	sed -i '/^SystemdService/d' "$OUT"/usr/share/dbus-1/services/*.service
 	cp -a "$SYSROOT/etc/xdg/Thunar" "$SYSROOT/etc/xdg/tumbler" "$OUT/etc/xdg/"
 	cp -a "$PORT/root/." "$OUT/"
-	update-desktop-database "$OUT/usr/share/applications"
+	# mimeinfo.cache, as update-desktop-database writes it
+	(cd "$OUT/usr/share/applications" && awk -F= 'FNR == 1 { main = 0 }
+			/^\[/ { main = $0 == "[Desktop Entry]" }
+			main && $1 == "MimeType" {
+				n = split($2, t, ";")
+				for (i = 1; i <= n; i++) if (t[i] != "") print t[i], FILENAME
+			}' *.desktop | LC_ALL=C sort -u | awk 'BEGIN { printf "[MIME Cache]" }
+			$1 != last { printf "\n%s=", $1; last = $1 }
+			{ printf "%s;", $2 }
+			END { print "" }' > mimeinfo.cache)
 	say image "$(du -sh "$OUT" | cut -f1) in build/xfce-apps-out/root"
 }
 

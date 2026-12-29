@@ -19,4 +19,5 @@ done
 mkdir -p "$T/x86_64-prismos"
 ln -sfn /usr/bin "$T/bin"
 ln -sfn /usr "$T/x86_64-prismos/usr"
+ln -sfn /usr/lib "$T/x86_64-prismos/lib"	# where Mesa looks for libstdc++.so.6
 echo "native.sh: $T uses this system's gcc and mlibc"

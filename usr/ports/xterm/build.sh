@@ -290,7 +290,7 @@ do_build() {
 
     say xterm "configure --host=$TARGET"
 
-    BUILD=$(sh "$sd/config.guess")
+    BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$sd/config.guess")
 
     if [ -d "$TOOLCHAIN_BIN" ]; then
         export PATH="$TOOLCHAIN_BIN:$PATH"

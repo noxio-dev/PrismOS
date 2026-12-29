@@ -869,6 +869,18 @@ $B/meson.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/cxx.stamp usr/ports
 	sh usr/ports/meson/build.sh
 	@touch $@
 
+# ---- devtools: small tools to build the graphical ports on PrismOS -----------
+# In the dev image only.
+#
+#   make devtools                 build/devtools-out
+
+.PHONY: devtools
+devtools: $B/devtools.stamp
+$B/devtools.stamp: $(wildcard usr/ports/devtools/*)
+	@mkdir -p $(@D)
+	sh usr/ports/devtools/build.sh
+	@touch $@
+
 # ---- rustc: a cross Rust compiler targeting x86_64-unknown-prismos ----------
 # usr/ports/rustc patches Rust 1.100.1 with a new tier-3 target and builds
 # std for it on mlibc.  Not part of the image -- see usr/ports/rustc/README.md.

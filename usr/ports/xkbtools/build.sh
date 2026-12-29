@@ -58,7 +58,7 @@ build() { # name program "pkg-config modules"
 	say "$2" "configure, make"
 	( cd "$WORK/$2" \
 		&& env CC="$CC" "${v}_CFLAGS=$cflags" "${v}_LIBS=$libs" \
-			"$sd/configure" --host=$TARGET --build="$(sh "$sd/config.guess")" \
+			"$sd/configure" --host=$TARGET --build="$(sh "$REPO/usr/ports/toolchain/guess.sh" "$sd/config.guess")" \
 			--prefix=/usr --disable-selective-werror --disable-dependency-tracking \
 		&& make -j"$JOBS" ) > "$WORK/$2.log" 2>&1 \
 		|| { tail -n 40 "$WORK/$2.log" >&2; die "$2: build failed (log: $WORK/$2.log)"; }

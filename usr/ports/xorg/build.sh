@@ -160,6 +160,8 @@ autotools_install() {
 	need_src "$name"
 	rm -rf "$WORK/$name"
 	mkdir -p "$WORK/$name" "$SYSROOT"
+	# their config.guess does not know PrismOS, and the system does not matter
+	[ "$(uname -s)" != PrismOS ] || set -- --build=x86_64-pc-linux-gnu "$@"
 	( cd "$WORK/$name" \
 		&& "$SRC/$name/configure" --prefix=/usr \
 			--disable-docs --disable-specs \

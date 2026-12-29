@@ -175,6 +175,7 @@ write_cross() { # file
 	nm=$PREFIX/bin/x86_64-prismos-nm
 	{
 		echo "[binaries]"
+		echo "glib-mkenums = '$SYSROOT/usr/bin/glib-mkenums'"
 		echo "c = '$DYNCC'"
 		if [ "$2" = cpp ]; then
 			echo "cpp = '$CC'"
@@ -299,7 +300,7 @@ do_expat() {
 	sd=$WORK/expat
 	teach_libtool "$sd/configure"
 	touch "$sd/configure" "$sd/aclocal.m4" "$sd/Makefile.in" "$sd/config.h.in" 2>/dev/null || true
-	build=$(sh "$sd/conftools/config.guess")
+	build=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$sd/conftools/config.guess")
 	cd "$sd"
 	cross_pkgconfig
 	say expat "configure --host=x86_64-prismos"
@@ -377,7 +378,7 @@ do_libxml2() {
 	sd=$WORK/libxml2
 	teach_libtool "$sd/configure"
 	touch "$sd/configure" "$sd/aclocal.m4" "$sd/Makefile.in" "$sd/config.h.in" 2>/dev/null || true
-	build=$(sh "$sd/config.guess")
+	build=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$sd/config.guess")
 	cd "$sd"
 	cross_pkgconfig
 	say libxml2 "configure --host=x86_64-prismos (zlib, no iconv/python/lzma/icu)"

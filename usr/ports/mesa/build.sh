@@ -100,7 +100,7 @@ need_toolchain() {
 		|| die "no toolchain in $PREFIX -- run \`make mlibc\` first"
 	[ -f "$SYSROOT_T/usr/lib/libc.so" ] \
 		|| die "no libc.so in $SYSROOT_T -- run \`make mlibc\` first"
-	[ -f "$REPO/build/cxx-out/libstdc++.so.6" ] \
+	[ -f "$REPO/build/cxx-out/libstdc++.so.6" ] || [ -f "$PREFIX/$TARGET/lib/libstdc++.so.6" ] \
 		|| die "no libstdc++.so.6 -- run \`make cxx\` first"
 	[ -x "$CC" ] || die "no $CC"
 	[ -x "$DYNCC" ] || die "no $DYNCC"
@@ -190,7 +190,7 @@ build_autotools_lib() {
 	rm -rf "$WORK/$name"
 	mkdir -p "$WORK/$name"
 	cd "$WORK/$name"
-	BUILD=$(sh "$sd/config.guess")
+	BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$sd/config.guess")
 	say "$name" "configure --host=$TARGET"
 	env \
 		CC="$DYNCC" \
@@ -241,14 +241,14 @@ do_setup() {
 	[ -f "$SRC/$D/meson.build" ] || die "no $SRC/$D -- run stage fetch first"
 	mkdir -p "$WORK"
 
-	# Mesa's build scripts need Python Mako.
-	if ! "$WORK/venv/bin/python" -c 'import mako' >/dev/null 2>&1; then
+	# Mesa's build scripts need Python Mako (the dev image of PrismOS has it).
+	if ! python3 -c 'import mako' >/dev/null 2>&1 && ! "$WORK/venv/bin/python" -c 'import mako' >/dev/null 2>&1; then
 		[ -x "$WORK/venv/bin/python" ] || python3 -m venv --system-site-packages "$WORK/venv" \
 			|| die "cannot create Python venv in $WORK/venv"
 		"$WORK/venv/bin/pip" install --quiet mako \
 			|| die "cannot install Mako into $WORK/venv"
 	fi
-	export PATH="$WORK/venv/bin:$PATH"
+	[ ! -d "$WORK/venv" ] || export PATH="$WORK/venv/bin:$PATH"
 	export PKG_CONFIG_SYSROOT_DIR=$SYSROOT
 	export PKG_CONFIG_LIBDIR=$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/share/pkgconfig
 
@@ -299,7 +299,7 @@ do_setup() {
 do_build() {
 	need_toolchain
 	[ -f "$WORK/build/build.ninja" ] || die "not configured -- run stage setup first"
-	export PATH="$WORK/venv/bin:$PATH"
+	[ ! -d "$WORK/venv" ] || export PATH="$WORK/venv/bin:$PATH"
 	say build "ninja -j$JOBS"
 	ninja -C "$WORK/build" -j"$JOBS" > "$WORK/build.log" 2>&1 \
 		|| { tail -n 40 "$WORK/build.log" >&2; die "build failed (log: $WORK/build.log)"; }

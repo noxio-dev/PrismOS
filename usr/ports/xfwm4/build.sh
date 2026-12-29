@@ -120,7 +120,7 @@ auto_pkg() { # source-dir configure-option...
 		NM="$TARGET-nm" STRIP="$TARGET-strip" CFLAGS="-O2 -fPIC" \
 		CPPFLAGS="-I$SYSROOT/usr/include" LDFLAGS="-L$SYSROOT/usr/lib" \
 		GDBUS_CODEGEN="$WORK/hostbin/gdbus-codegen" \
-		./configure --build="$(sh ./config.guess)" --host=$TARGET --prefix=/usr \
+		./configure --build="$(sh "$REPO/usr/ports/toolchain/guess.sh" ./config.guess)" --host=$TARGET --prefix=/usr \
 		--sysconfdir=/etc --localstatedir=/var --libexecdir=/usr/libexec \
 		--enable-shared --disable-static --disable-dependency-tracking \
 		--disable-nls --disable-linker-opts --enable-introspection=no --enable-vala=no "$@"

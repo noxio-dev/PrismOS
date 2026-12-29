@@ -58,7 +58,7 @@ build() {
 	mkdir -p "$WORK" "$OUT"
 	cd "$WORK"
 
-	BUILD=$(sh "$sd/config.guess")
+	BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$sd/config.guess")
 	say xinit "configure --host=$TARGET"
 	env \
 		CC="$DYNCC" \

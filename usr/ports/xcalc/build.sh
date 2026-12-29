@@ -100,12 +100,14 @@ do_fetch() {
 cross_lib() {
 	p=$1
 	sd=$2
+	# one processor there: once is enough (xeyes and libxaw make the same)
+	if [ "$(uname -s)" = PrismOS ] && [ -f "$SYSROOT/usr/lib/$p.so" ]; then return 0; fi
 	shift 2
 	mkdir -p "$WORK/$p" "$SYSROOT"
 	cd "$WORK/$p"
 	sed -i 's/lt_prog_compiler_can_build_shared=no/lt_prog_compiler_can_build_shared=yes/g; /prismos/!s/linux\*)/linux*|prismos*)/g; /prismos/!s/linux\* |/linux* | prismos* |/g' "$sd/configure"
 	find "$sd" -maxdepth 3 \( -name aclocal.m4 -o -name configure -o -name Makefile.in \) -exec touch {} + 2>/dev/null || true
-	BUILD=$(sh "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
+	BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
 	if [ -f "$SYSROOT/usr/lib/libSM.a" ] || [ -f "$SYSROOT/usr/lib/libSM.so" ]; then
 		XLIBS="-lSM -lICE -lxcb -lXau"
 	else
@@ -148,7 +150,7 @@ do_app() {
 	mkdir -p "$WORK/$p" "$OUT"
 	cd "$WORK/$p"
 	sed -i '/prismos/!s/linux\*)/linux*|prismos*)/g; /prismos/!s/linux\* |/linux* | prismos* |/g' "$sd/configure"
-	BUILD=$(sh "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
+	BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$(for g in "$sd/config.guess" "$sd/build-aux/config.guess"; do [ -f "$g" ] && { echo "$g"; break; }; done)")
 	X11_STACK="-lXaw -lXpm -lXmu -lXt -lSM -lICE -lXrender -lXfixes -lXi -lXext -lxkbfile -lX11 -lxkbfile -lX11 -lXt -lSM -lICE -lxcb -lXau -lm"
 	say "$p" "configure --host=$TARGET (CC=prism-dyncc)"
 	env CC="$DYNCC" \

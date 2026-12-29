@@ -110,7 +110,7 @@ do_build() {
 
 	[ -n "$guess" ] || die "config.guess not found"
 
-	BUILD=$(sh "$guess")
+	BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$guess")
 
 	say "$p" "configure --host=$TARGET"
 
