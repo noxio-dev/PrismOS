@@ -12,6 +12,7 @@ read/write scenarios and checks the result with `e2fsck -fn`, so that the
 driver is judged by the reference implementation.  -k keeps the temp dir.
 """
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -277,6 +278,27 @@ def run_fragmented(tmp, bs):
     ok, out = fsck(img)
     if not ok or rc != 0:
         probs.append("e2fsck after delete:\n" + out[-2500:] + log[-500:])
+    return (not probs), "\n".join(probs)
+
+def run_convert_dir(tmp):
+    """A directory mke2fs -d filled to the brim, without an index: the first
+    new name makes the driver build one."""
+    probs = []
+    for seed, bs in ((0, 4096), (1, 4096), (2, 4096), (3, 1024), (4, 1024)):
+        r = random.Random(seed)
+        tree, img = os.path.join(tmp, "conv%d" % seed), os.path.join(tmp, "conv%d.img" % seed)
+        os.makedirs(tree + "/d")
+        names = ["%x%s" % (i, "n" * r.randrange(1, 40)) for i in range(400 + seed * 300)]
+        for n in names:
+            open(os.path.join(tree, "d", n), "w").close()
+        sh(["mke2fs", "-q", "-F", "-t", "ext4", "-b", str(bs), "-d", tree, img, "40M"])
+        new = ["new_%d" % i for i in range(20)]
+        log, rc = run_script(img, ["write /d/%s hello" % n for n in new] + ["ls /d"], tmp, "conv")
+        ok, out = fsck(img)
+        if rc != 0 or not ok:
+            probs.append("seed %d:\n%s%s" % (seed, log[-400:], out[-800:]))
+        elif " ".join(sorted(names + new)) not in log:
+            probs.append("seed %d: names are missing" % seed)
     return (not probs), "\n".join(probs)
 
 def run_persistence(tmp):
@@ -652,6 +674,7 @@ def main():
                      ("files in several inode groups", run_inode_groups),
                      ("fragmented 4k (extent tree depth 1)", lambda t: run_fragmented(t, 4096)),
                      ("fragmented 1k (extent tree depth 1)", lambda t: run_fragmented(t, 1024)),
+                     ("full linear directory gets its index", run_convert_dir),
                      ("persistence across mounts", run_persistence),
                      ("journal crash + replay (phase 1.5)", run_journal_crash),
                      ("journal replay by e2fsck (phase 1.5)", run_journal_crash_e2fsck_replay),

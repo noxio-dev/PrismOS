@@ -772,49 +772,57 @@ impl Ext4 {
         }
         ents.sort_by(|a, b| a.0.cmp(&b.0).then(a.3.cmp(&b.3)));
 
-        // 2. Distribute over the leaves.  Every existing block (1..nblocks)
-        //    stays reachable; append more when the data does not fit.
-        let usable = self.usable_dirent_bytes();
-        let total: usize = ents.iter().map(|(_, _, _, n)| 8 + align4(n.len())).sum();
-        let want = ((total + usable - 1) / usable).max(1); // leaves needed by size
-        let mut nleaves = want.max((nblocks - 1) as usize); // keep old blocks reachable
-        let root_limit = self.dx_root_limit();
-        if nleaves > root_limit - 1 {
-            // Would need another tree level; stay linear.
+        // 2. Distribute over the leaves in hash order.  Every existing block
+        //    (1..nblocks) gets entries, for none may stay without an index
+        //    entry; what does not fit takes more leaves.  Nothing is written
+        //    yet: whoever gets Unsupported goes on with the linear directory.
+        let old_leaves = nblocks as usize - 1;
+        if ents.len() < old_leaves {
             return Err(FsError::Unsupported);
         }
-        let mut leaf_lblks: Vec<u32> = (1..nblocks).collect();
-        while leaf_lblks.len() < nleaves {
-            self.dir_append_block(dir)?;
-            leaf_lblks.push(((dir.size() / self.bs as u64) - 1) as u32);
-        }
-        if nleaves > leaf_lblks.len() {
-            nleaves = leaf_lblks.len();
-        }
-
-        // 3. Fill the leaves in hash order, roughly half full each so an
-        //    insert does not immediately split.
-        let target = (total / nleaves).max(usable / 2);
+        let usable = self.usable_dirent_bytes();
+        let total: usize = ents.iter().map(|(_, _, _, n)| 8 + align4(n.len())).sum();
+        let nleaves = total.div_ceil(usable).max(old_leaves);
+        let target = total / nleaves;
         let mut blocks: Vec<Vec<u8>> = Vec::new();
         let mut cursors: Vec<usize> = Vec::new();
         let mut cur_blk = self.empty_leaf_block();
         let mut cur_used = 0usize;
-        for (_, ino, ft, nm) in &ents {
+        for (i, (_, ino, ft, nm)) in ents.iter().enumerate() {
             let need = 8 + align4(nm.len());
-            if cur_used + need > target && cur_used > 0 && blocks.len() + 1 < nleaves {
+            let after = nleaves.saturating_sub(blocks.len() + 1); // leaves still to fill
+            if cur_used > 0
+                && (cur_used + need > usable || after > 0 && (cur_used + need > target || ents.len() - i <= after))
+            {
                 blocks.push(cur_blk);
                 cursors.push(cur_used);
                 cur_blk = self.empty_leaf_block();
                 cur_used = 0;
-            }
-            if cur_used + need > usable {
-                return Err(FsError::Unsupported); // one giant entry: no leaf fits
             }
             Self::write_dirent(&mut cur_blk, cur_used, *ino, need, nm, *ft);
             cur_used += need;
         }
         blocks.push(cur_blk);
         cursors.push(cur_used);
+        let root_limit = self.dx_root_limit();
+        if blocks.len() > root_limit - 1 {
+            // Would need another tree level; stay linear.
+            return Err(FsError::Unsupported);
+        }
+
+        // 3. The blocks that are missing, valid from the start: if the disk is
+        //    full, the directory stays linear with those it got.
+        let mut leaf_lblks: Vec<u32> = (1..nblocks).collect();
+        while leaf_lblks.len() < blocks.len() {
+            let p = match self.dir_append_block(dir) {
+                Err(FsError::NoSpace) => return Err(FsError::Unsupported),
+                r => r?,
+            };
+            let mut b = self.empty_leaf_block();
+            self.set_dir_csum(dir, &mut b);
+            self.bwrite(p, b)?;
+            leaf_lblks.push(((dir.size() / self.bs as u64) - 1) as u32);
+        }
 
         // 4. Write the leaves and build the root index.
         let mut root = vec![0u8; self.bs];
