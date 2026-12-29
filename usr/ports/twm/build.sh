@@ -123,7 +123,7 @@ do_build() {
 		CFLAGS="-O2" \
 		CPPFLAGS="-I$SYSROOT/usr/include" \
 		LDFLAGS="-L$SYSROOT/usr/lib" \
-		LIBS="-lXmu -lXt -lXext -lX11 -lxcb -lXau -lSM -lICE" \
+		LIBS="-lXrender -lXmu -lXt -lXext -lX11 -lxcb -lXau -lSM -lICE" \
 		PKG_CONFIG=pkg-config \
 		PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/share/pkgconfig" \
 		PKG_CONFIG_SYSROOT_DIR="$SYSROOT" \

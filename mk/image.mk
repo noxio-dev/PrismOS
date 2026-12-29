@@ -511,9 +511,10 @@ selflibctest: $B/$(NAME)-dev.img $B/kernel
 selfbasetest: $B/$(NAME)-dev.img $B/kernel
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/base_on_prismos_test.py $< "$(QEMU)"
 
-# The same for nano, htop, btop, Python, binutils, Perl, OpenSSL, OpenSSH, curl and git.
+# The same for nano, htop, btop, Python, binutils, Perl, OpenSSL, OpenSSH, curl, git
+# and the tools of usr/ports/devtools.
 selftoolstest: $B/$(NAME)-dev.img $B/kernel
-	PARTS="terminal btop python binutils perl network" DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/base_on_prismos_test.py $< "$(QEMU)"
+	PARTS="terminal btop python binutils perl network devtools" DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/base_on_prismos_test.py $< "$(QEMU)"
 
 # GCC, then libgcc and libstdc++ with the compiler just built.  An hour or
 # more on one processor.

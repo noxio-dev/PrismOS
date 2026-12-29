@@ -53,6 +53,11 @@ PARTS = {
     "python": (["sh usr/ports/cpython/build.sh --jobs 1"], [T + "Python-3.14.10.tar.xz"], ["cpython"], "1024M"),
     "binutils": (["sh usr/ports/binutils/build.sh --jobs 1"], [T + "binutils-2.44.tar.xz"], ["binutils"], "768M"),
     "perl": (["sh usr/ports/perl/build.sh --jobs 1"], [T + "perl-5.44.0.tar.xz"], ["perl", "git"], "768M"),
+    "devtools": (["sh usr/ports/devtools/build.sh --jobs 1"],
+                 ["devtools-src/" + a for a in ("m4-1.4.20.tar.xz", "bison-3.8.2.tar.xz", "flex-2.6.4.tar.gz",
+                                                "mako-1.4.3.tar.gz", "markupsafe-3.0.4.tar.gz", "pyyaml-6.0.3.tar.gz",
+                                                "packaging-26.0.tar.gz", "lunasvg-3.5.0.tar.gz")],
+                 ["devtools", "git"], "768M"),
     # one after the other: curl and OpenSSH need OpenSSL, git needs curl
     # (git refuses the checkout of OpenSSH, whose files belong to another user)
     "network": (["git config --global --add safe.directory '*'"] + ["sh usr/ports/%s/build.sh --jobs 1" % p for p in ("openssl", "curl", "openssh")]
@@ -94,7 +99,7 @@ GRAPHICS_OUTS = (SYSROOT, *(p + "-out/root" for p in ("xserver", "xkbcomp", "gtk
 BASE = ("pkgs", "shell", "coreutils", "busybox")
 OUTS = ("pkg-out", "pkg-root", "bash-out", "busybox-out", "userland-out",
         "ncurses-out", "nano-out", "htop-out", "btop-out", "cpython-out", "binutils-out",
-        "perl-out", "openssl-out", "curl-out", "openssh-out", "git-out", "gcc-native-out", "gcc-runtime-out", *GRAPHICS_OUTS)
+        "perl-out", "openssl-out", "curl-out", "openssh-out", "git-out", "devtools-out", "gcc-native-out", "gcc-runtime-out", *GRAPHICS_OUTS)
 SCRIPT = """#!/bin/sh
 export HOME=/root
 mkdir -p /mnt; mount -t ext4 disk1 /mnt && cd /mnt/PrismOS || { echo "base: the end"; exit 1; }
@@ -202,7 +207,7 @@ def place(out, rel):
         if name in ("libstdc++.a", "libsupc++.a"):
             return "usr/lib/" + name
         return rel if "/gcc/x86_64-prismos/" in rel and name.endswith((".a", ".o")) else None
-    if out == "gcc-native-out" or out == "cpython-out" and rel.startswith("usr/"):
+    if out in ("gcc-native-out", "devtools-out") or out == "cpython-out" and rel.startswith("usr/"):
         return rel
     if out in ("curl-out", "git-out", "perl-out"):
         return rel[len("root/"):]

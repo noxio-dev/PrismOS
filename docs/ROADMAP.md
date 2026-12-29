@@ -133,6 +133,7 @@ Phase 5 — self-hosting
   - [x] the disk image: `tools/mkimage.py` runs there with mke2fs, debugfs, mkfs.fat and mtools (`usr/ports/imgtools`), `tools/mkiso.py` with xorriso as well, and the image and the live ISO they make boot, BIOS and UEFI (`make selfimagetest`)
   - [x] the three in one go: kernel, modules and loader built there from the working tree, the image made with them, booted, BIOS and UEFI (`make selfbuildtest`); the rest of the root tree still comes from Linux
   - [ ] extended attributes and `fallocate` in mlibc (it says yes and does nothing); `renameat2` is missing too, `mv` prints a warning and falls back
+  - [ ] mlibc's `freopen` does not keep the descriptor (stdout is no longer 1 for a child), and a failed `fseek` leaves an error on the stream; `usr/ports/devtools` works around both in flex
   - [ ] the native binutils are 2.44, the cross ones 2.47: PrismOS's `as` still takes `/` for a comment
   - [x] the kernel modules, C and Rust: `make modules` runs there, `make moduletest FROM=build/selfbuild` checks each driver on its card with that kernel
   - [x] mlibc: Meson and Ninja are in the dev image (`usr/ports/meson`), `libc.so` and `ld.so` built there have the code size and the exports of the cross-built ones and run the dev image (`make selflibctest`, 14 minutes; then `OVERLAY=build/selflibc/overlay make devtest`)
@@ -141,7 +142,7 @@ Phase 5 — self-hosting
   - [x] GCC: the recipe builds the compiler, then libgcc and libstdc++ with it (`make selfgcctest`, about an hour and a quarter); the same files and nearly the same code size as Linux's.  Built there in several steps from one saved disk, not yet in a single run.  It found three bugs: the native `ld` turned `push foo@GOTPCREL(%rip)` into a call (`posix_spawn` in a static program), and BusyBox's awk lost the backslash of `gsub("\\+", "\\+")` (both fixed); the third is the next line
   - [x] `gcc -static` on PrismOS makes a static PIE, the kernel loads nothing at gcc's fixed address: the image's `specs` and `rcrt1.o` (`tools/gcc-specs.sh`, `tools/rcrt1.S`).  `rcrt1.o` also calls `_init`, without which no static C++ program caught an exception
   - [ ] mlibc's static start should call `_init` and `_fini` itself: a static C++ program the ports link by hand with `Scrt1.o` still catches nothing
-  - [ ] the rest of the image there: the graphical ports.  Every one of them but Mesa and twm was built there, on its own (`tools/native.env`, `usr/ports/devtools`, `make selfgfxtest`).  Still missing: `bison`, `flex`, `m4` and Mako (Mesa, twm), and a program that draws SVG (the icons and the background of XFCE); then a whole run
+  - [ ] the rest of the image there: the graphical ports.  Every one of them was built there, on its own (`tools/native.env`, `make selfgfxtest`), with the tools they need: `m4`, `bison`, `flex`, Mako and an SVG converter on LunaSVG (`usr/ports/devtools`, which PrismOS builds too: `make selftoolstest`).  Still missing: a whole run
   - [ ] procedural macros (rustc is static and cannot load them), `rustdoc`
 - [ ] Phase 5.6 — full bootstrap: PrismOS builds PrismOS, with a test comparing the produced binaries
 
