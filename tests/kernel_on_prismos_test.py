@@ -6,13 +6,14 @@ PrismOS builds its own kernel: the working tree goes into the dev image, `make
 kernel` runs there under QEMU, the machine reboots on the result, and the new
 kernel must be the one that answers.  Takes minutes.  With PART=loader, the
 boot loader instead: built there, brought back on a second disk, and
-tests/loader_test.py boots it here, BIOS and UEFI.
+tests/loader_test.py boots it here, BIOS and UEFI; it stays in build/selfbuild.
 (sh usr/ports/rustc/build.sh stages rustc and cargo, make dev.)
 
     tests/kernel_on_prismos_test.py build/prismos-dev.img [qemu [ovmf_code ovmf_vars]]
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -87,9 +88,14 @@ def loader(files):
                            check=True, stderr=subprocess.DEVNULL)
         print("\nloader built on PrismOS, booting it", flush=True)
         qemu = sys.argv[2] if len(sys.argv) > 2 else "qemu-system-x86_64"
-        sys.exit(subprocess.run([sys.executable, os.path.join(HERE, "loader_test.py"), out,
-                                 os.path.join(REPO, "build", "kernel"), qemu,
-                                 *sys.argv[3:5]]).returncode)
+        r = subprocess.run([sys.executable, os.path.join(HERE, "loader_test.py"), out,
+                            os.path.join(REPO, "build", "kernel"), qemu, *sys.argv[3:5]]).returncode
+        if r == 0:                              # for its package (tools/mkprkgs.py)
+            keep = os.path.join(REPO, "build", "selfbuild")
+            os.makedirs(keep, exist_ok=True)
+            for f in LOADER:
+                shutil.copy(os.path.join(out, f), keep)
+        sys.exit(r)
 
 
 def main():

@@ -121,6 +121,18 @@ class Test(unittest.TestCase):
         self.run_prkg("remove", "a")
         self.assertEqual(sorted(os.listdir(self.root + "/etc")), ["a.conf"])
 
+    def test_the_system(self):
+        """What starts it is not removed; the loader's settings stay."""
+        self.make("kernel", "1", {"boot/kernel/kernel": "1", "boot/loader.conf": "a"})
+        self.run_prkg("install", self.repo + "/kernel-1-x86_64.prkg")
+        self.assertIn("does not start", self.run_prkg("remove", "kernel", ok=False))
+        self.write(self.root + "/boot/loader.conf", "mine")
+        self.run_prkg("install", self.make("kernel", "2", {"boot/kernel/kernel": "2", "boot/loader.conf": "b"}))
+        self.assertEqual((self.read("boot/kernel/kernel"), self.read("boot/loader.conf")), ("2", "mine"))
+        self.assertEqual(self.read("boot/loader.conf.prkg-dist"), "b")
+        self.assertFalse(self.has("boot/kernel.old"))       # not the system that runs
+        self.run_prkg("check")
+
     def test_shared_directory(self):
         self.run_prkg("install", self.make("a", "1", {"usr/share/d/a": "a"}))
         self.run_prkg("install", self.make("b", "1", {"usr/share/d/b": "b"}))

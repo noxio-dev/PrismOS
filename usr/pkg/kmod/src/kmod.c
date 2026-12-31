@@ -7,6 +7,7 @@
  *   rmmod NAME...          unload modules
  *   lsmod                  what is loaded
  *   modprobe NAME...       load by name from /lib/modules/<release>; -r unloads
+ *                          (or the kernel option modules=/DIRECTORY)
  *   modinfo NAME|FILE...   what a module says about itself
  *   kmod auto [-n]         load the module of every PCI device present, then
  *                          those of /etc/modules; -n only prints them
@@ -163,6 +164,20 @@ static const char *directory(void)
 	struct utsname u;
 
 	if (!dir[0]) {
+		/* the loader names another directory for the previous kernel */
+		char line[1024] = "";
+		FILE *f = fopen("/proc/cmdline", "r");
+
+		if (f) {
+			if (!fgets(line, sizeof(line), f))
+				line[0] = 0;
+			fclose(f);
+		}
+		for (char *w = strtok(line, " \n"); w; w = strtok(NULL, " \n"))
+			if (!strncmp(w, "modules=/", 9)) {
+				snprintf(dir, sizeof(dir), "%s", w + 8);
+				return dir;
+			}
 		if (uname(&u))
 			return "/lib/modules";
 		snprintf(dir, sizeof(dir), "/lib/modules/%s", u.release);

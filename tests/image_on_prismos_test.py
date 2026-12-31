@@ -11,7 +11,7 @@ tests/iso_test.py boots.  Without the Alpine tree (/usr/linux) unless FULL=1.
 With SOURCE=1 the disk brings no kernel, no module and no loader: the working
 tree is in the guest, which builds them first (make), the kernel that boots here
 must be that one and its modules must bring the network up.  The rest of the
-root tree still comes from Linux.  The kernel and the modules are left in
+root tree still comes from Linux.  The kernel, the modules and the loader are left in
 build/selfbuild, for tests/module_test.py (FROM=build/selfbuild).  With OVERLAY
 the programs of the new image come from there too (tests/bootstrap_test.py).
 
@@ -127,6 +127,8 @@ def main():
         iso = os.path.join(tmp, "new.iso")
         for f in image, iso:
             sh("debugfs", "-R", "dump /%s %s" % (os.path.basename(f), f), disk, stderr=subprocess.DEVNULL)
+        for f in LOADER if SOURCE else ():
+            sh("debugfs", "-R", "dump /%s %s" % (f, os.path.join(tmp, f)), disk, stderr=subprocess.DEVNULL)
         os.remove(disk)
         lba = int(re.search(r"root @ LBA (\d+)", text[text.rindex("ESP @ LBA"):])[1])
         sh("e2fsck", "-fn", "%s?offset=%d" % (image, lba * 512))
@@ -141,6 +143,8 @@ def main():
             out = os.path.join(build, "selfbuild")
             shutil.rmtree(out, ignore_errors=True)
             os.mkdir(out)
+            for f in LOADER:
+                shutil.move(os.path.join(tmp, f), out)
             new = os.path.join(out, "kernel")
             version = os.listdir(os.path.join(build, "root/usr/lib/modules"))[0]
             for path, to in (("/boot/kernel/kernel", new),

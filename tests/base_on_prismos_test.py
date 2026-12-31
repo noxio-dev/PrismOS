@@ -202,6 +202,10 @@ def make_disk(build, part, tmp):
     for a in archives:
         os.makedirs(os.path.dirname(os.path.join(repo, "build", a)), exist_ok=True)
         a, to = os.path.join(build, a), os.path.join(repo, "build", a)
+        if a.endswith("openssl-out"):           # what PrismOS made, not Linux: cargo and Xorg link it in
+            ours = os.path.join(build, "selfbase", "network", "openssl-out")
+            a = ours if os.path.isdir(ours) else a
+            print("OpenSSL: " + a, flush=True)
         if a.endswith("xorg-src"):  # the archives, and the config.sub that make xcore taught
             shutil.copytree(a, to, ignore=lambda d, names: [n for n in names if os.path.isdir(os.path.join(d, n))])
             if part != "xbase":

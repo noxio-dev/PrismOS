@@ -547,7 +547,30 @@ prkgs:
 selfprkgtest: $B/$(NAME)-dev.img $B/kernel
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) ALL=$(ALL) $(PYTHON) -u tests/prkg_on_prismos_test.py $< "$(QEMU)"
 
-.PHONY: bootstraptest selfprkgtest prkgs run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest selfbuildtest selflibctest selfbasetest selftoolstest selfgcctest selfrusttest selfgfxtest roottest
+# prkg installs a kernel, a forged one, a broken one: the machine always starts.
+kernelupdatetest: $B/$(NAME)-dev.img $B/kernel
+	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/kernel_update_test.py $< "$(QEMU)"
+
+# A disk made of packages only, as an installer does: REPO=build/prkgs or https://..., the one of
+# usr/rootfs/etc/prkg.conf without it.  Nothing is compiled.
+PRKG_REPO := $(shell sed -n 's/^repo //p' usr/rootfs/etc/prkg.conf | head -1)
+fromprkgstest:
+	$(PYTHON) -u tests/image_from_prkgs_test.py $(or $(REPO),$(word 1,$(PRKG_REPO))) $(word 2,$(PRKG_REPO)) \
+		"$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
+
+# PrismOS from the packages of the server, nothing compiled: run-prkgs starts it, and makes its
+# image the first time only, so what is changed inside stays; prkgimage makes it again, up to date.
+comma := ,
+PRKGS_IMG := $B/$(NAME)-prkgs.img
+prkgimage:
+	$(PYTHON) -u tools/prkgimage.py -o $(PRKGS_IMG)
+$(PRKGS_IMG):
+	$(PYTHON) -u tools/prkgimage.py -o $@
+run-prkgs: $(PRKGS_IMG) $(DATA_IMG)
+	$(QEMU) $(QEMUFLAGS) $(QEMU_DISPLAY_FLAGS) $(if $(wildcard /dev/kvm),-enable-kvm -cpu qemu64$(comma)+rdrand) \
+		$(call qemu_boot_drive,$<) -serial stdio
+
+.PHONY: prkgimage run-prkgs kernelupdatetest fromprkgstest bootstraptest selfprkgtest prkgs run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest selfbuildtest selflibctest selfbasetest selftoolstest selfgcctest selfrusttest selfgfxtest roottest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);

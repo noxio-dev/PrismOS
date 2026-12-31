@@ -115,10 +115,28 @@ function config.load_kernel()
     return true
 end
 
+-- The kernel that prkg kept when it installed a newer one, with its modules.
+config.old = "/boot/kernel.old"
+
+function config.has_previous()
+    return loader.exists(config.old .. "/kernel")
+end
+
+function config.boot_previous(extra_options)
+    loader.setenv("kernel", config.old .. "/kernel")
+    return config.boot((extra_options or "") .. " modules=" .. config.old)
+end
+
 -- Load everything and jump to the kernel. Only returns on failure.
 function config.boot(extra_options)
     local ok, err = config.load_kernel()
-    if not ok then return nil, err end
+    if not ok then
+        if config.get("kernel", "/boot/kernel/kernel") == "/boot/kernel/kernel" and config.has_previous() then
+            loader.write("The kernel does not load (" .. tostring(err) .. "), trying the previous one.\n")
+            return config.boot_previous(extra_options)
+        end
+        return nil, err
+    end
     local options = config.get("kernel_options", "")
     if extra_options and extra_options ~= "" then
         options = (options .. " " .. extra_options):gsub("^%s+", "")

@@ -18,12 +18,13 @@ make prkgs FROM=build/selfbase      # all that PrismOS compiled (after make boot
 make prkgs PRKGS="meson perl" RELEASE=2
 ```
 
-The second gives 53 packages, all that the image has and more: the kernel, the C
-library, the compilers, X, GTK and XFCE, with the headers and static libraries.
+The second gives 56 packages, all that the image has and more: the boot loader,
+the kernel, the C library, the compilers, X, GTK and XFCE, with the headers and static libraries.
 They save compiling: `llvm-rust` is the LLVM that rustc is built on (copy
 `/usr/lib/llvm-rust` to `build/llvm-prismos`). `tools/mkprkgs.py` has the list.
-A package depends on what the normal image lacks only; Alpine's programs
-(`/usr/linux`), the boot loader and the files of `usr/rootfs` are in none.
+A package depends on what the normal image lacks only, but for `base`: with what
+it needs, a system that starts and installs the rest. Alpine's programs
+(`/usr/linux`) are in none.
 
 `<tree>` is laid out like `/`. `/bin`, `/sbin` and `/lib` are links: use `usr/`.
 
@@ -62,6 +63,34 @@ the last one it took; `prkg install` refuses a file that is not the list's. The
 secret key stays off the server and out of git: without it no new list can be
 signed, and whoever has it can sign any. To change it, change the line on every
 machine. `curl` downloads and checks HTTPS; `openssl` is needed to sign only.
+
+## The kernel
+
+`prkg upgrade` replaces it like the rest: signed list, checksum, one rename.
+Before, the kernel that runs, which is known to work, and its modules are copied
+to `/boot/kernel.old`:
+
+- "Previous kernel" in the boot menu starts it, with its modules;
+- when the new kernel does not load, the loader takes the previous one by itself.
+  A kernel that loads and then stops needs the menu;
+- a kernel that never ran takes nobody's place there: two bad updates in a row do
+  not lose the good one.
+
+`kernel`, `loader`, `libc` and `base` cannot be removed. `/boot/loader.conf` and
+the files of `/root` and `/home` are kept like those of `/etc`. `loader` updates
+the menu; its code on the disk (`/usr/lib/prismos/boot`) is written by an
+installer only. `make kernelupdatetest` tests all this.
+
+## A system from packages
+
+`make run-prkgs` downloads the packages, makes a disk image and starts it: nothing
+is compiled. The image stays, with what is changed inside; `make prkgimage` makes
+it again, up to date, and downloads only what is new. `tools/prkgimage.py base`
+makes a small one, and `--repo build/prkgs` takes the packages from here.
+
+By hand: the links `/bin`, `/sbin`, `/lib` and `/lib64` to `usr/` in an empty
+directory, `etc/prkg.conf`, `prkg --root <dir> update` and `install`, then
+`/usr/lib/prismos/mkimage.py`. `make fromprkgstest` boots such disks.
 
 ## The format
 

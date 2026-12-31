@@ -29,6 +29,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORTS = "usr/ports/%s/build.sh"
 KERNEL = "sys/kern/Cargo.toml", r'^version = "(\S+)"'
 SYSROOT = "xorg-native/sysroot"
+REST = ()
 
 
 def var(port, name):                    # NAME_VER=${NAME_VER:-1.2}, or NAME_VER="1.2"
@@ -99,6 +100,14 @@ PACKAGES = {
                KERNEL, "Small programs that check the C and C++ libraries"),
     "libc": ("../selflibc", [("overlay", "")], ("usr/ports/mlibc/README.md", r"mlibc (\d+\.\d+\.\d+)"),
              "The C library (mlibc) and ld.so, shared and static"),
+    # what an installer writes on the disk (tools/mkimage.py), and the menu
+    "loader": ("../selfbuild", [(f, "usr/lib/prismos/boot/" + f) for f in (
+        "boot0.bin", "boot0vbr.bin", "boot1.bin", "loader.bin", "loader.efi")]
+        + [(os.path.join(REPO, f), "usr/lib/prismos/" + os.path.basename(f)) for f in (
+            "tools/mkimage.py", "tools/mkiso.py", "sys/include/prism.inc")]
+        + [(os.path.join(REPO, "sys/boot/lua"), "boot/lua"),
+           (os.path.join(REPO, "sys/boot/conf/defaults-loader.conf"), "boot/defaults/loader.conf")], KERNEL,
+               "The boot loader, its menu, and what makes a disk image"),
     "kernel": ("../selfbuild", [("kernel", "boot/kernel/kernel"), ("*.kmod", "usr/lib/modules/%s")], KERNEL,
                "The kernel and its modules"),
     "xkbcomp": ("xbase", [("xkbcomp-out/root", "")], var("xkbcomp", "XKBCOMP_VER"), "The keyboard layouts and their compiler"),
@@ -133,9 +142,18 @@ PACKAGES = {
         (os.path.join(REPO, "usr/ports/xterm/dejavu", f), to + f) for f, to in (    # for xterm, with these fonts
             ("fonts.dir", "usr/share/fonts/dejavu/"), ("20-fonts.conf", "usr/share/X11/xorg.conf.d/"))], (PORTS % "gtk3", r"^GTK=gtk\+-(\S+)"),
              "GTK 3, and the libraries of XFCE (GTK's version)"),
+    # what the image has and no package above: text only, checked by rest()
+    "libc-headers": ("..", REST, ("usr/ports/mlibc/README.md", r"mlibc (\d+\.\d+\.\d+)"),
+                     "The headers of the C library, for the compilers"),
+    "base": ("..", REST, KERNEL, "The settings, services and start-up files of PrismOS, and prkg"),
 }
+# With `base`, a system that starts and can install the rest.
+BASE = ("bash binutils busybox coreutils curl diffutils findutils gcc-libs kernel libc loader ncurses "
+        "prismos-programs python").split()
 # directories that stay empty, which the programs write in
-DIRS = {"glib": ("var/lib/dbus", "var/cache/fontconfig", "usr/share/fonts"), "xserver": ("var/lib/xkb", "var/log")}
+DIRS = {"glib": ("var/lib/dbus", "var/cache/fontconfig", "usr/share/fonts"), "xserver": ("var/lib/xkb", "var/log"),
+        "base": ("dev", "proc", "sys", "tmp", "root", "var/empty", "var/run", "var/log", "home/live")}
+MODES = {"tmp": 0o1777}
 # next to the programs in build/, not for the image; libstdc++ goes under its short name
 SKIP = re.compile(r".*\.(list|la|pyc)|.*-gdb\.py|libstdc\+\+\.so(\.6\.0\.\d+)?").fullmatch
 
@@ -152,6 +170,8 @@ def version_of(name):
 def files_of(name, source, native):
     """{path in the image: file here} of a package; None: not built."""
     part, pairs = PACKAGES[name][:2]
+    if pairs == REST:                           # see rest()
+        return {} if native else None
     shared = SYSROOT in [p[0] for p in pairs]
     if not native and (shared or part.startswith("..")):
         return None
@@ -180,8 +200,8 @@ def files_of(name, source, native):
 
 
 def image_links(build):
-    """{path: target} of the links of the images, but Alpine's."""
-    links = {}
+    """(path, target) of the links of the images, but Alpine's."""
+    links = []
     for tree in "root", "root-dev":
         root = os.path.join(build, tree)
         for top, dirs, names in os.walk(os.path.join(root, "usr")):
@@ -189,7 +209,7 @@ def image_links(build):
                 dirs.remove("linux")
             for f in names + dirs:
                 if os.path.islink(os.path.join(top, f)):
-                    links.setdefault(os.path.relpath(os.path.join(top, f), root), os.readlink(os.path.join(top, f)))
+                    links.append((os.path.relpath(os.path.join(top, f), root), os.readlink(os.path.join(top, f))))
     return links
 
 
@@ -208,14 +228,47 @@ def share_out(source, native, build):
     links, more = image_links(build), True
     while more:                                 # a link may name a link
         more = False
-        for rel, target in links.items():
+        for rel, target in links:
             to = os.path.normpath(os.path.join(os.path.dirname(rel), target)).lstrip("/")
             to = re.sub(r"^(s?bin|lib)/", r"usr/\1/", to).replace("usr/sbin/", "usr/bin/")
             if rel not in owner and to in owner:
                 owner[rel] = owner[to]
                 packages[owner[to]][rel] = ("link", target)
                 more = True
+    if native and all(name in packages for name in PACKAGES):   # else what lacks looks like a leftover
+        rest(owner, packages, build)
     return owner, packages
+
+
+def rest(owner, packages, build):
+    """The files of the image that no package has: its settings and scripts,
+    from the sources where they are there, for the image may be older."""
+    root = os.path.join(build, "root")
+    fresh = {"usr/bin/prkg": "tools/prkg.py", "boot/loader.conf": "sys/boot/conf/loader.conf"}
+    made = ("etc/passwd", "etc/group", "etc/termcap")       # mk/image.mk adds to these
+    files = {}
+    for tree in root, os.path.join(REPO, "usr", "rootfs"):
+        for top, dirs, names in os.walk(tree):
+            if top == os.path.join(root, "usr"):
+                dirs.remove("linux")
+            for f in names + [d for d in dirs if os.path.islink(os.path.join(top, d))]:
+                rel = os.path.relpath(os.path.join(top, f), tree)
+                if rel not in made or tree == root:
+                    files[rel] = os.path.join(top, f)
+    for rel in ("README.md", "root/test.txt", "home/live/test.txt", "usr/linux/README.md"):
+        files.pop(rel, None)
+    files.update({rel: os.path.join(REPO, here) for rel, here in fresh.items()})
+    for rel, here in sorted(files.items()):
+        # /bin and the others are links, which an installer makes; selfhost/ is for a test
+        if rel in owner or "/" not in rel or "/selfhost/" in rel:
+            continue
+        name = "libc-headers" if rel.startswith(("usr/include/", "usr/lib/gcc/", "usr/share/prismos/")) else "base"
+        if not os.path.islink(here):
+            with open(here, "rb") as f:
+                if f.read(4) in (b"\x7fELF", b"!<ar"):
+                    sys.exit("mkprkgs: %s is compiled, and in no package" % rel)
+        owner[rel] = name
+        packages[name][rel] = here
 
 
 def depends(name, files, owner, build):
@@ -227,7 +280,7 @@ def depends(name, files, owner, build):
             with open(here, "rb") as f:
                 if f.read(4) == b"\x7fELF" and not here.endswith((".o", ".kmod")):
                     elf.append(here)
-    needs = set()
+    needs = set(BASE if name == "base" else ())
     if elf:
         text = subprocess.run([readelf, "-dW", *elf], capture_output=True, text=True, check=True).stdout
         for lib in set(re.findall(r"\(NEEDED\).*\[(.+)\]", text)):
@@ -285,7 +338,7 @@ def main():
             for top, dirs, _ in os.walk(root):  # whatever the umask
                 for d in dirs:
                     if not os.path.islink(os.path.join(top, d)):
-                        os.chmod(os.path.join(top, d), 0o755)
+                        os.chmod(os.path.join(top, d), MODES.get(os.path.relpath(os.path.join(top, d), root), 0o755))
             subprocess.run(prkg + ["build", root, "--name", name, "--version", "%s-%s" % (version_of(name), o.release),
                                    "--description", PACKAGES[name][3], "-o", o.out,
                                    "--depends", depends(name, packages[name], owner, build)], check=True)

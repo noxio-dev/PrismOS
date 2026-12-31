@@ -23,6 +23,11 @@ local entries = {
     end },
 }
 
+if config.has_previous() then
+    table.insert(entries, 4, { label = "Previous kernel", icon = "disk",
+                               run = function() return config.boot_previous("") end })
+end
+
 function picker.run(prompt)
     local first = true
     while true do

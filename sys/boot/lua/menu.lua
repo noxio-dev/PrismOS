@@ -29,12 +29,12 @@ local logo = {
 
 menu.options = { verbose = false, single = false }
 
-local function boot()
+local function boot(previous)
     local extra = {}
     if menu.options.verbose then extra[#extra + 1] = "-v" end
     if menu.options.single then extra[#extra + 1] = "-s" end
     out(sgr("0") .. ESC .. "2J" .. ESC .. "H")
-    local ok, err = config.boot(table.concat(extra, " "))
+    local ok, err = (previous == true and config.boot_previous or config.boot)(table.concat(extra, " "))
     out(sgr("1;31") .. "\nBoot failed: " .. tostring(err) .. sgr("0") .. "\n")
     out("Press any key to return to the menu.\n")
     loader.getkey()
@@ -121,6 +121,10 @@ local items = {
         end
     },
 }
+
+if config.has_previous() then
+    items[#items + 1] = { label = "Boot previous kernel", key = "9", run = function() return boot(true) end }
+end
 
 local function label(item)
     return type(item.label) == "function" and item.label() or item.label

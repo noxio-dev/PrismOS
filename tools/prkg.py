@@ -52,11 +52,19 @@ DEPENDS = re.compile(r"([a-z0-9][a-z0-9+._-]*)(?:>=([0-9][A-Za-z0-9.+_~-]*))?")
 # links to /usr/... in the image: a file has one name only
 MERGED = ("bin", "sbin", "lib", "lib64")
 NEW = ".prkg-new"
+KERNEL, OLD = "boot/kernel/kernel", "boot/kernel.old"
+# without these nothing starts
+ESSENTIAL = ("base", "kernel", "libc", "loader")
 MOST = 16 << 20                         # bytes of a list
 
 
 class Error(Exception):
     pass
+
+
+def settings(rel):
+    """Files that the user may have changed: an upgrade leaves them."""
+    return rel.startswith(("etc/", "root/", "home/")) or rel == "boot/loader.conf"
 
 
 def match(pattern, text, what):
@@ -391,7 +399,7 @@ class System:
                     raise Error("/%s belongs to %s" % (rel, owner))
                 if not there or self.same(f):
                     continue
-                if rel.startswith("etc/"):      # the user's settings stay
+                if settings(rel):               # the user's stay
                     if rel not in before or before[rel]["type"] == "dir" or not self.same(before[rel]):
                         keep.add(rel)
                 elif rel not in before and not overwrite:
@@ -426,6 +434,9 @@ class System:
                         os.rmdir(self.path(rel))
                 raise
         entries = {f["path"]: f for f in m["files"]}
+        kernel = KERNEL in entries and not self.same(entries[KERNEL])
+        if kernel:
+            self.keep_kernel()
         for rel in staged:
             if rel in keep and before.get(rel) == entries[rel]:     # only the user changed it
                 os.unlink(self.path(rel) + NEW)
@@ -443,7 +454,34 @@ class System:
         if old:
             now = {f["path"] for f in m["files"]}
             self.delete([f for f in old["files"] if f["path"] not in now], name)
+        if kernel and self.root == "/":
+            print("  reboot to start the new kernel")
         print("%s %s %s" % (name, m["version"], "installed" if not old else "installed (was %s)" % old["version"]))
+
+    def keep_kernel(self):
+        """The kernel that runs, which is known to work, and its modules go to
+        /boot/kernel.old: the boot menu offers it, and the loader takes it by
+        itself when the new one does not load.  A kernel that never ran, or
+        that failed, takes nobody's place."""
+        full, old = self.path(KERNEL), self.path(OLD)
+        if self.root != "/" or not os.path.exists(full):
+            return
+        u = os.uname()
+        with open(full, "rb") as f:
+            if u.version.encode() not in f.read():
+                print("  the kernel in place is not the one that runs: %s" % (
+                    "/%s stays" % OLD if os.path.exists(old + "/kernel") else "it is not kept"))
+                return
+        shutil.rmtree(old + NEW, ignore_errors=True)
+        os.mkdir(old + NEW, 0o755)
+        modules = self.path("usr/lib/modules/" + u.release)
+        for path in [full] + [os.path.join(modules, n) for n in (os.listdir(modules) if os.path.isdir(modules) else ())
+                              if n.endswith(".kmod")]:
+            shutil.copyfile(path, os.path.join(old + NEW, os.path.basename(path)))
+        os.sync()                               # whole on the disk before the new kernel is
+        shutil.rmtree(old, ignore_errors=True)
+        os.rename(old + NEW, old)
+        print("  the kernel before this one stays in /%s (Previous kernel in the boot menu)" % OLD)
 
     def stage(self, f, staged):
         new = self.path(f["path"]) + NEW
@@ -476,9 +514,9 @@ class System:
             if f["type"] == "dir" or f["path"] in others or not os.path.lexists(full):
                 continue
             self.check_parents(f["path"])
-            if f["path"].startswith("etc/") and os.path.lexists(full + ".prkg-dist"):
+            if settings(f["path"]) and os.path.lexists(full + ".prkg-dist"):
                 os.unlink(full + ".prkg-dist")
-            if f["path"].startswith("etc/") and not self.same(f):
+            if settings(f["path"]) and not self.same(f):
                 print("  /%s was changed and stays" % f["path"])
             elif os.path.isdir(full) and not os.path.islink(full):
                 print("  /%s is now a directory and stays" % f["path"])
@@ -769,6 +807,8 @@ def cmd_remove(o, s):
         for n in o.packages:
             if n not in s.installed:
                 raise Error("%s is not installed" % n)
+            if n in ESSENTIAL:
+                raise Error("%s: PrismOS does not start without it" % n)
         for n, m in s.installed.items():
             for d in m["depends"]:
                 dep = DEPENDS.fullmatch(d)[1]
@@ -842,7 +882,7 @@ def cmd_check(o, s):
                 what = None if s.same(f) else "changed" if os.path.lexists(p) else "missing"
             if what:
                 print("%s: /%s: %s" % (n, f["path"], what))
-                bad += not f["path"].startswith("etc/") or what == "missing"
+                bad += not settings(f["path"]) or what == "missing"
     if bad:
         raise Error("%d files are not those of their package" % bad)
 
