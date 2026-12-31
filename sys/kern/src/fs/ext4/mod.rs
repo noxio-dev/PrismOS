@@ -169,6 +169,10 @@ pub struct Ext4 {
     /// The extent tree of the inode touched last (reads are sequential).
     ext_cache: Option<(u32, ExtTree)>,
     gen_counter: u32,
+    /// Descriptors on each inode, and the inodes that lost their last name
+    /// meanwhile: the last descriptor frees those (`orphan_add`).
+    opens: BTreeMap<u32, u32>,
+    orphans: BTreeSet<u32>,
     /// Metadata checksums verified / failed since mount (phase 1.5).
     csum_checked: Cell<u32>,
     csum_errors: Cell<u32>,
@@ -318,6 +322,8 @@ impl Ext4 {
             cache: Cache { map: BTreeMap::new(), dirty: BTreeSet::new(), hot: BTreeSet::new(), hand: 0, dir_ok: BTreeSet::new(), cap, _share: share },
             ext_cache: None,
             gen_counter: 0x9E37_79B9,
+            opens: BTreeMap::new(),
+            orphans: BTreeSet::new(),
             csum_checked: Cell::new(0),
             csum_errors: Cell::new(0),
             jrn: None,
@@ -414,6 +420,7 @@ impl Ext4 {
                 fs.ro = base_ro || dirty;
             }
         }
+        fs.reap_orphans();
         Ok(fs)
     }
 
@@ -1195,6 +1202,24 @@ impl FileSystem for Ext4 {
         self.begin_op();
         let r = self.op_unlink(ino32(dir)?, name);
         self.finish(r)
+    }
+
+    fn open_ref(&mut self, ino: u64) {
+        *self.opens.entry(ino as u32).or_insert(0) += 1;
+    }
+
+    fn close_ref(&mut self, ino: u64) {
+        let ino = ino as u32;
+        match self.opens.get_mut(&ino) {
+            Some(n) if *n > 1 => *n -= 1,
+            _ => {
+                self.opens.remove(&ino);
+                if self.orphans.remove(&ino) {
+                    // On failure it stays in the list, for the next mount.
+                    let _ = self.free_orphan(ino);
+                }
+            }
+        }
     }
 
     fn rmdir(&mut self, dir: u64, name: &str) -> FsResult<()> {

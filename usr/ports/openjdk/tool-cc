@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 noxio-dev
+# tool-cc -- PrismOS's gcc, programs linked as PIE; for tools.sh.
+if [ "$(uname -s)" = PrismOS ]; then cc=gcc; else cc=$(dirname "$(readlink -f "$0")")/../../../build/toolchain/usr/bin/x86_64-prismos-gcc; fi
+case " $* " in
+*" -c "*|*" -E "*|*" -shared "*) exec "$cc" -fPIC "$@" ;;
+*) exec "$cc" -fPIE -pie "$@" ;;
+esac

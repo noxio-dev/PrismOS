@@ -84,6 +84,9 @@ PACKAGES = {
                  "m4, bison, flex, msgfmt, Mako and an SVG converter (bison's version)"),
     "imgtools": ("imgtools", [("imgtools-out", "")], tar("imgtools", "e2fsprogs"),
                  "e2fsprogs, dosfstools, mtools and xorriso (e2fsprogs' version)"),
+    "jdktools": ("openjdk", [("jdktools-out", "")], ("usr/ports/openjdk/tools.sh", r"autoconf-(\d[\d.]*)\.tar"),
+                 "autoconf, zip and file, to build OpenJDK (autoconf's version)"),
+    "openjdk17": ("openjdk", [("openjdk-out", "")], var("openjdk", "VERSION"), "Java 17: the whole JDK, with AWT and Swing"),
     "perl": ("perl", [("perl-out/root", "")], tar("perl", "perl"), "The Perl language"),
     "gcc": ("gcc", [("gcc-native-out", "")], var("gcc-native", "GCC_VER"), "The GNU C and C++ compilers"),
     "gcc-libs": ("gcc", [("gcc-runtime-out/usr/lib/libstdc++.so.6.0.33", "usr/lib/libstdc++.so.6"),
@@ -150,6 +153,8 @@ PACKAGES = {
 # With `base`, a system that starts and can install the rest.
 BASE = ("bash binutils busybox coreutils curl diffutils findutils gcc-libs kernel libc loader ncurses "
         "prismos-programs python").split()
+# what a program opens by itself, without naming it: fontconfig, for Java's text
+OPENS = {"openjdk17": ("glib",)}
 # directories that stay empty, which the programs write in
 DIRS = {"glib": ("var/lib/dbus", "var/cache/fontconfig", "usr/share/fonts"), "xserver": ("var/lib/xkb", "var/log"),
         "base": ("dev", "proc", "sys", "tmp", "root", "var/empty", "var/run", "var/log", "home/live")}
@@ -280,12 +285,13 @@ def depends(name, files, owner, build):
             with open(here, "rb") as f:
                 if f.read(4) == b"\x7fELF" and not here.endswith((".o", ".kmod")):
                     elf.append(here)
-    needs = set(BASE if name == "base" else ())
+    needs = set(BASE if name == "base" else OPENS.get(name, ()))
+    own = {os.path.basename(rel) for rel in files}
     if elf:
         text = subprocess.run([readelf, "-dW", *elf], capture_output=True, text=True, check=True).stdout
         for lib in set(re.findall(r"\(NEEDED\).*\[(.+)\]", text)):
             rel = "usr/lib/" + lib
-            if os.path.lexists(os.path.join(build, "root", rel)):
+            if lib in own or os.path.lexists(os.path.join(build, "root", rel)):
                 continue
             if rel not in owner:
                 sys.exit("mkprkgs: %s needs %s, which is in no package" % (name, lib))

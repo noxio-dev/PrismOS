@@ -357,6 +357,49 @@ def run_journal_crash(tmp):
     return (not probs), "\n".join(probs) + "\n" + log[-500:]
 
 
+def run_orphans(tmp):
+    """A file that is removed, or replaced, while it is open keeps its data until
+    it is closed; what a power cut leaves goes at the next mount, or by e2fsck."""
+    probs = []
+    for opts in [], ["-O", "^has_journal"], ["-O", "^metadata_csum"]:
+        img = os.path.join(tmp, "orphan.img")
+        def fresh():
+            if os.path.exists(img):
+                os.remove(img)
+            with open(img, "wb") as f:
+                f.truncate(64 * 1024 * 1024)
+            sh(["mke2fs", "-q", "-F", "-t", "ext4", "-b", "4096", *opts, img])
+        make = ["df", *("gen /f%d %d:300000" % (i, i + 1) for i in range(4)), "gen /new 9:5000",
+                *("open /f%d" % i for i in range(4)), "open /f1", "rm /f0", "rm /f1", "mv /new /f2", "rm /f3",
+                "gen /after 20:3000000",                # would take the freed blocks
+                "!cat /f0", *("heldcheck %d %d:300000" % (i, i + 1) for i in range(4))]
+        fresh()
+        # closed in another order than the list's; /f1 is open twice
+        log, rc = run_script(img, make + ["close 1", "heldcheck 4 2:300000", "close 2", "close 0", "close 4", "close 3",
+                                          "check /after 20:3000000", "check /f2 9:5000", "rm /after", "rm /f2",
+                                          "df", "sync"], tmp, "orphan1")
+        df = [l for l in log.splitlines() if l.startswith("df")]
+        ok, out = fsck(img)
+        if rc or not ok or len(df) != 2 or df[0] != df[1]:
+            probs.append("%s closed: %s\n%s\n%s" % (opts, df, log[-900:], out[-900:]))
+        if opts == ["-O", "^has_journal"]:
+            continue                                    # a cut leaves such a volume to e2fsck
+        for ours in True, False:
+            fresh()
+            log, rc = run_script(img, make + ["crash"], tmp, "orphan2")
+            if rc or "crash: exiting" not in log:
+                probs.append("%s: %s" % (opts, log[-900:]))
+            if ours:
+                log, rc = run_script(img, ["check /after 20:3000000", "rm /after", "rm /f2", "df", "sync"], tmp, "orphan3")
+                if rc or [l for l in log.splitlines() if l.startswith("df")] != df[:1]:
+                    probs.append("%s, next mount: %s" % (opts, log[-900:]))
+            else:
+                sh(["e2fsck", "-fy", img])
+            ok, out = fsck(img)
+            if not ok:
+                probs.append("%s, after a crash (ours: %s):\n%s" % (opts, ours, out[-900:]))
+    return not probs, "\n".join(probs)
+
 def run_power_cut(tmp):
     """Cut the power at many points of a workload that recycles directory
     and extent blocks as file data: after each cut both our replay and
@@ -678,6 +721,7 @@ def main():
                      ("persistence across mounts", run_persistence),
                      ("journal crash + replay (phase 1.5)", run_journal_crash),
                      ("journal replay by e2fsck (phase 1.5)", run_journal_crash_e2fsck_replay),
+                     ("removed while open", run_orphans),
                      ("power cut at any write", run_power_cut),
                      ("fallocate preallocation (phase 1.5)", run_fallocate),
                      ("checksum detection (phase 1.5)", run_csum_detect),

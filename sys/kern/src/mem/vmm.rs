@@ -34,6 +34,8 @@ use crate::arch::TrapFrame;
 
 pub const PAGE: u64 = 4096;
 pub const PAGE_2M: u64 = 2 * 1024 * 1024;
+/// What one page table covers.
+const PT_SPAN: u64 = PAGE * 512;
 pub const PAGE_1G: u64 = 1024 * 1024 * 1024;
 pub const KERNBASE: u64 = 0xFFFF_FFFF_8000_0000;
 #[cfg(target_arch = "x86_64")]
@@ -1716,6 +1718,10 @@ impl AddressSpace {
         while v < end {
             // pte_raw sees absent leaves too -- a swapped-out page must
             // release its slot here, or exit would leak swap space.
+            if self.pt_absent(v) {
+                v = (v | (PT_SPAN - 1)) + 1; // no page table: 2 MiB of nothing
+                continue;
+            }
             if let Some((slot, pte)) = self.pte_raw(v) {
                 // SAFETY: pte_raw only reports leaves of this space.
                 unsafe {
@@ -1775,7 +1781,6 @@ impl AddressSpace {
 
     /// The last page of `[start, end)` that has a present entry.
     fn last_mapped(&self, start: u64, end: u64) -> Option<u64> {
-        const PT_SPAN: u64 = PAGE * 512;
         let mut v = end;
         while v > start {
             let page = v - PAGE;
@@ -1858,6 +1863,10 @@ impl AddressSpace {
         // Pass 2: rewrite, page by page.
         let mut v = start;
         while v < end {
+            if skip_absent && self.pt_absent(v) {
+                v = (v | (PT_SPAN - 1)) + 1; // no page table: 2 MiB of nothing
+                continue;
+            }
             if skip_absent && (self.pte_slot(v).is_none() || self.pte_raw(v).map_or(true, |(_, e)| e & P == 0)) {
                 // Not resident (a lazy reservation, or a page in swap): the
                 // VMA's permissions already carry the new protection.

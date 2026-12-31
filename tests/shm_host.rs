@@ -20,6 +20,13 @@
 #![allow(dead_code, unused_imports)]
 extern crate alloc;
 
+mod mem {
+    pub mod filemap {
+        // no file is mapped here
+        pub fn invalidate_mount(_: u32) {}
+        pub fn invalidate(_: u32, _: u64) {}
+    }
+}
 mod hw {
     pub mod blk {
         #[derive(Debug)]

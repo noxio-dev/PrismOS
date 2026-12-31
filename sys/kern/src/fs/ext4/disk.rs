@@ -223,6 +223,9 @@ impl Inode {
     pub fn set_mtime(&mut self, t: u32) {
         put32(&mut self.raw, 0x10, t)
     }
+    pub fn dtime(&self) -> u32 {
+        le32(&self.raw, 0x14)
+    }
     pub fn set_dtime(&mut self, t: u32) {
         put32(&mut self.raw, 0x14, t)
     }

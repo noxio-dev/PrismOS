@@ -11,6 +11,8 @@ use crate::fs::vfs::{now, FsError, FsResult, NAME_MAX};
 use alloc::string::String;
 use alloc::vec;
 
+/// s_last_orphan, in the superblock.
+const SB_LAST_ORPHAN: usize = 0xE8;
 const MAX_LINKS: u16 = 65000;
 
 fn validate_name(name: &str) -> FsResult<()> {
@@ -75,6 +77,78 @@ impl Ext4 {
         inode.block_area_mut().fill(0);
         self.write_inode(inode)?;
         self.free_inode_bit(inode.ino, was_dir)
+    }
+
+    /// The last name of a file is gone: free it, now or once it is closed.
+    fn drop_inode(&mut self, inode: &mut Inode) -> FsResult<()> {
+        if self.opens.contains_key(&inode.ino) && !inode.is_dir() {
+            self.orphan_add(inode)
+        } else {
+            self.kill_inode(inode)
+        }
+    }
+
+    /// Put an inode without a name in the volume's list of those (the
+    /// superblock has the first, `dtime` the next): after a power cut the next
+    /// mount, Linux's or e2fsck free it.
+    fn orphan_add(&mut self, inode: &mut Inode) -> FsResult<()> {
+        inode.set_links(0);
+        inode.set_ctime(now());
+        inode.set_dtime(le32(&self.sb_raw, SB_LAST_ORPHAN));
+        self.write_inode(inode)?;
+        self.set_last_orphan(inode.ino);
+        self.orphans.insert(inode.ino);
+        Ok(())
+    }
+
+    fn set_last_orphan(&mut self, ino: u32) {
+        put32(&mut self.sb_raw, SB_LAST_ORPHAN, ino);
+        self.sb_dirty = true;
+        self.txn.sb = true;
+    }
+
+    /// Take an inode out of the list and free it.
+    pub(super) fn free_orphan(&mut self, ino: u32) -> FsResult<()> {
+        self.begin_op();
+        let r = self.op_free_orphan(ino);
+        self.finish(r)
+    }
+
+    fn op_free_orphan(&mut self, ino: u32) -> FsResult<()> {
+        self.check_rw()?;
+        let mut t = self.read_inode(ino)?;
+        if t.links() != 0 {
+            return Ok(()); // the unlink failed, and was undone
+        }
+        let mut at = le32(&self.sb_raw, SB_LAST_ORPHAN);
+        if at == ino {
+            self.set_last_orphan(t.dtime());
+        } else {
+            for _ in 0..self.g.inodes {
+                let mut i = self.read_inode(at)?; // 0, the end: Corrupt
+                at = i.dtime();
+                if at == ino {
+                    i.set_dtime(t.dtime());
+                    self.write_inode(&mut i)?;
+                    break;
+                }
+            }
+        }
+        self.kill_inode(&mut t)
+    }
+
+    /// At mount: what was still open when the machine stopped.  An inode with
+    /// links there is one that Linux was truncating: left to e2fsck.
+    pub(super) fn reap_orphans(&mut self) {
+        while !self.ro {
+            let ino = le32(&self.sb_raw, SB_LAST_ORPHAN);
+            if ino < self.g.first_ino || !self.read_inode(ino).is_ok_and(|i| i.links() == 0) {
+                break;
+            }
+            if self.free_orphan(ino).is_err() {
+                break;
+            }
+        }
     }
 
     fn touch_dir(&self, d: &mut Inode) {
@@ -272,7 +346,7 @@ impl Ext4 {
         self.touch_dir(&mut d);
         self.write_inode(&mut d)?;
         if t.links() <= 1 {
-            self.kill_inode(&mut t)
+            self.drop_inode(&mut t)
         } else {
             t.set_links(t.links() - 1);
             t.set_ctime(now());
@@ -393,7 +467,7 @@ impl Ext4 {
         // 4. The replaced file goes away.
         if let Some(mut t) = target {
             if t.is_dir() || t.links() <= 1 {
-                self.kill_inode(&mut t)?;
+                self.drop_inode(&mut t)?;
             } else {
                 t.set_links(t.links() - 1);
                 t.set_ctime(now());

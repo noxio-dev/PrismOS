@@ -180,6 +180,8 @@ Beyond (nice to have)
 - [ ] other file systems: FAT32 R/W in the kernel
 - [x] graphics: DRM/KMS for userspace (`docs/XORG.md`), with Xorg as the window system instead of one of our own
 - [x] desktop, first step: Xorg (`docs/XORG.md`) on DRM/KMS with evdev input, Mesa software GLX, `startx` / `xinit`, started at multi-user boot with twm, xterm and xclock; also xcalc, xeyes, feh, glxgears; keyboard layouts through `setxkbmap` and `xmodmap`, dead keys, copy and paste (`xterm`, `xclip`)
+- [x] Java: OpenJDK 17 (`usr/ports/openjdk`), compiled on Linux once, then by itself on PrismOS (`make selfjdktest`), package `openjdk17`; without sound and ZGC (`make javatest`)
+  - [x] found on the way: a file of the disk lost its data when its name was removed while it was open, and bash's `<(command)` did not work
 - [x] desktop, second step: XFCE 4.20 on GTK3: xfwm4, the panel, the menu, the settings and an icon theme (`make xfwm4`, `make xfce`)
 - [x] desktop, third step: the programs (`make xfce-apps`, `usr/ports/xfce-apps/README.md`): xfce4-terminal, Thunar with thumbnails, the desktop icons, Geany, Mousepad, Ristretto and the task manager
 - [ ] desktop, next:
@@ -193,7 +195,7 @@ Beyond (nice to have)
 - [x] inotify (syscalls 167-169, `make inotifytest`): the VFS announces every change, GLib, Thunar and the panel see new files at once
 - [x] pseudoterminal packet mode (`TIOCPKT`), which VTE needs; a master reports no hangup before its slave was first opened
 - [ ] known gaps:
-  - [ ] futex timed waits stop at 10 s; a message on a Unix socket wakes every parked process
+  - [ ] a message on a Unix socket wakes every parked process
   - [ ] no message queues, extended attributes, `splice`, `iconv` or `gettext` in the libc
   - [ ] creating `name/` (trailing slash, no such directory) makes a file instead of failing: `cp x missing/`
   - [ ] `make keytest` no longer compiles (`tests/keymap_host.rs`)

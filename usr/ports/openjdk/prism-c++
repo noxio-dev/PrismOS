@@ -1,0 +1,32 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 noxio-dev
+#
+# prism-c++ / prism-cc (a link to it) -- PrismOS's gcc for the OpenJDK build,
+# on Linux and on PrismOS.  Programs are PIE: the kernel loads nothing at gcc's
+# fixed address.  The JDK's code takes the Linux ways (__linux__), which PrismOS
+# follows; `include` has the headers that are missing for that.  The X headers and
+# libraries come after the rest.
+HERE=$(dirname "$(readlink -f "$0")")
+case $0 in *prism-cc) cc=gcc ;; *) cc=g++ ;; esac
+# Programs also look for the JDK's libraries where the JDK is: the loader takes
+# $ORIGIN from the name used, and /usr/bin/java is a link.
+JDK=-Wl,-rpath,/usr/lib/jvm/openjdk-17/lib
+set -- -D__linux__=1 -Dsendfile64=sendfile -isystem "$HERE/include/first" -idirafter "$HERE/include" "$@"
+if [ "$(uname -s)" = PrismOS ]; then
+	case " $* " in
+	*" -shared "*|*" -r "*|*" -c "*|*" -E "*) exec $cc "$@" ;;
+	*) exec $cc -pie "$@" $JDK ;;
+	esac
+fi
+REPO=$HERE/../../..
+cc=$REPO/build/toolchain/usr/bin/x86_64-prismos-$cc
+X=$REPO/build/openjdk/x
+L=$REPO/build/toolchain/usr/x86_64-prismos
+for a in "$@"; do
+	case $a in
+	-shared|-r|-print-*) exec "$cc" "$@" -idirafter "$X/include" -Wl,-rpath-link,"$L/lib:$L/usr/lib:$X/lib" ;;
+	-c|-E|-S|-M|-MM|--version|-v|-V|-dump*) exec "$cc" "$@" -idirafter "$X/include" ;;
+	esac
+done
+exec "$cc" -pie "$@" "$JDK" -idirafter "$X/include" -Wl,-rpath-link,"$L/lib:$L/usr/lib:$X/lib"

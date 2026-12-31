@@ -18,10 +18,10 @@
 //
 //   * FUTEX_WAIT parks the caller when the word still equals the value it
 //     quoted (-EAGAIN otherwise, the classic lost-wakeup check).  Parking
-//     lasts until a wake, a signal (-EINTR) or the deadline, at most
-//     MAX_WAIT_MS, then -ETIMEDOUT -- nothing may wait forever, because the
-//     shell is blocked while its children run.  mlibc treats a spurious
-//     -ETIMEDOUT like a spurious wakeup: re-check the word, retry.
+//     lasts until a wake, a signal (-EINTR) or the deadline, then
+//     -ETIMEDOUT.  Without a timeout, or with an absolute one, it is at most
+//     MAX_WAIT_MS: mlibc treats a spurious -ETIMEDOUT like a spurious
+//     wakeup: re-check the word, retry.
 //     A `struct timespec` timeout (NULL = forever) bounds the park -- relative
 //     for FUTEX_WAIT, absolute for FUTEX_WAIT_BITSET (against the uptime
 //     clock, the only one we have; a CLOCK_REALTIME absolute value is
@@ -181,7 +181,7 @@ fn read_timespec_ms(p: u64) -> Result<Option<u64>, i64> {
     }
     // Negative / zero values park nothing: the deadline check below fires
     // on the first pass (-ETIMEDOUT, the caller's notion of "already past").
-    let ms = sec.saturating_mul(1000).saturating_add(nsec / 1_000_000);
+    let ms = sec.saturating_mul(1000).saturating_add((nsec + 999_999) / 1_000_000); // never early
     Ok(Some(ms.max(0) as u64))
 }
 
@@ -249,7 +249,8 @@ fn futex_wait(space: u64, me: u64, uaddr: u64, op: u64, val: u64, timeout_p: u64
     let now = crate::hw::tick::uptime_ms();
     let deadline = match ts {
         None => now + MAX_WAIT_MS, // "forever", house-capped
-        Some(ms) if op == FUTEX_WAIT => now + ms.min(MAX_WAIT_MS),
+        // A time the caller chose: it expects to sleep that long.
+        Some(ms) if op == FUTEX_WAIT => now.saturating_add(ms),
         Some(abs) => now + abs.saturating_sub(now).min(MAX_WAIT_MS),
     };
 

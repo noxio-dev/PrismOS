@@ -26,7 +26,7 @@
 use alloc::string::String;
 
 use super::{
-    desc_of_or_errno, dev_rdev, fs_errno, put_stat, sys_fstat, user_path, user_string, Kind,
+    desc_of_or_errno, dev_rdev, fs_errno, own_fd, put_stat, sys_fstat, user_path, user_string, Kind,
 };
 use super::{copy_out, ENOENT, ENOTDIR};
 use crate::user::process;
@@ -95,6 +95,9 @@ pub fn sys_fstatat(dirfd: u64, path_p: u64, buf: u64, flags: u64) -> i64 {
         Ok(p) => p,
         Err(e) => return e,
     };
+    if let (Some(n), 0) = (own_fd(&abs), flags & AT_SYMLINK_NOFOLLOW) {
+        return sys_fstat(n as u64, buf);
+    }
     let r = if flags & AT_SYMLINK_NOFOLLOW != 0 {
         crate::fs::fsys::vfs().lstat(&abs)
     } else {

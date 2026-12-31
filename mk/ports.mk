@@ -871,6 +871,19 @@ $B/meson.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/cxx.stamp usr/ports
 	sh usr/ports/meson/build.sh
 	@touch $@
 
+# ---- openjdk: OpenJDK 17 for PrismOS -----------------------------------------
+# On Linux, the JDK that then builds itself on PrismOS (make selfjdktest); it
+# takes the X libraries of the packages (make prkgimage).  In no image: a package.
+#
+#   make openjdk                  build/openjdk/out
+#   make jdktools                 build/jdktools-out: autoconf, zip and file
+.PHONY: openjdk jdktools
+openjdk: $B/toolchain/usr/.stamp
+	sh usr/ports/openjdk/build.sh
+
+jdktools: $B/toolchain/usr/.stamp
+	sh usr/ports/openjdk/tools.sh
+
 # ---- cmake: CMake for PrismOS, to build LLVM there ---------------------------
 # In the dev image only.
 #

@@ -43,8 +43,8 @@
 //   loader's reservation idiom (now with kind None: no PTEs at all, any
 //   access SIGSEGVs; mprotect turns the reservation anonymous) and is
 //   refused for files: a page nobody may touch has nothing to be filled with.
-//   Without MAP_FIXED the address is a hint we ignore: the first fit
-//   above USER_MMAP_BASE wins.  MAP_SHARED file mappings (phase 2.2 for
+//   Without MAP_FIXED the address is a hint: taken when it is free (and
+//   above USER_MMAP_BASE), else the first fit above USER_MMAP_BASE wins.  MAP_SHARED file mappings (phase 2.2 for
 //   Xorg) map the file's own RAM frames, so they work on tmpfs only
 //   (/dev/shm, /tmp, memfd); a *read-only* MAP_SHARED of a file on another
 //   file system (ext4 ...) has no write coherence to share and falls back
@@ -90,7 +90,11 @@ const MAP_SHARED: u64 = 1;
 const MAP_PRIVATE: u64 = 2;
 const MAP_FIXED: u64 = 0x10;
 const MAP_ANONYMOUS: u64 = 0x20;
-const MAP_KNOWN: u64 = MAP_SHARED | MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS;
+/// Hints that change nothing here: anonymous memory is never reserved in
+/// advance, and a stack is memory like any other.
+const MAP_NORESERVE: u64 = 0x4000;
+const MAP_STACK: u64 = 0x20000;
+const MAP_KNOWN: u64 = MAP_SHARED | MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK;
 
 /// Largest shared mapping, whose frames all exist from the start (16 MiB: the
 /// 256 MiB machine must survive a program asking for the world; -ENOMEM
@@ -190,7 +194,8 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
     // old flat cap its very first 16 MiB chunk panicked
     // ("__ensure(!sysdep<AnonAllocate>(length, &ptr)) failed") with
     // gigabytes of free RAM and nothing resident.
-    const MAX_LAZY_MAP: u64 = 1 << 30; // 1 GiB of *virtual* per reservation
+    // A Java heap is reserved whole, at its largest size, before it is used.
+    const MAX_LAZY_MAP: u64 = 64 << 30; // 64 GiB of *virtual* per reservation
     let eager = flags & MAP_SHARED != 0 && (flags & MAP_ANONYMOUS != 0 || prot & PROT_WRITE != 0);
     let cap = if eager { MAX_MAP } else { MAX_LAZY_MAP };
     if len > cap && drm_file.is_none() {
@@ -271,7 +276,7 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
         backed = page_up(st.size.saturating_sub(off)).min(len);
     }
 
-    // ---- where: MAP_FIXED pins, otherwise first-fit above the base.
+    // ---- where: MAP_FIXED pins, otherwise the hint or first-fit above the base.
     let Some(cur) = process::current() else { return -EFAULT };
     let Some(aspace) = cur.aspace.as_mut() else { return -EFAULT };
     let start = if flags & MAP_FIXED != 0 {
@@ -287,7 +292,7 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
         aspace.vm_remove_range(addr, addr + len);
         addr
     } else {
-        match aspace.find_gap(vmm::USER_MMAP_BASE, len, MMAP_LIMIT) {
+        match find_place(aspace, addr, len) {
             Some(v) => v,
             None => return -ENOMEM, // no gap big enough
         }
@@ -372,6 +377,21 @@ pub fn sys_mmap(a: [u64; 6]) -> i64 {
     start as i64
 }
 
+/// A free place for `len` bytes: at `hint` when that is one, else first-fit
+/// above the mmap base.  The JVM asks for its heap, classes and archive at
+/// given addresses, and does without only at a cost.
+fn find_place(aspace: &AddressSpace, hint: u64, len: u64) -> Option<u64> {
+    let hint = hint & !(PAGE - 1);
+    if hint >= vmm::USER_MMAP_BASE {
+        if let Some(end) = hint.checked_add(len).filter(|e| *e <= MMAP_LIMIT) {
+            if aspace.find_gap(hint, len, end).is_some() {
+                return Some(hint);
+            }
+        }
+    }
+    aspace.find_gap(vmm::USER_MMAP_BASE, len, MMAP_LIMIT)
+}
+
 /// Where a mapping of `len` bytes goes: `MAP_FIXED` pins (replacing whatever
 /// was there), otherwise first-fit above the mmap base.  The same placement
 /// rules as `sys_mmap`'s anonymous path.
@@ -385,7 +405,7 @@ fn place_mapping(aspace: &mut AddressSpace, addr: u64, len: u64, flags: u64) -> 
         aspace.vm_remove_range(addr, addr + len);
         addr
     } else {
-        aspace.find_gap(vmm::USER_MMAP_BASE, len, MMAP_LIMIT).ok_or(-ENOMEM)?
+        find_place(aspace, addr, len).ok_or(-ENOMEM)?
     };
     if start & (PAGE - 1) != 0 || start < vmm::USER_BASE || start + len > MMAP_LIMIT {
         return Err(-ENOMEM);
@@ -813,10 +833,11 @@ pub fn sys_mprotect(addr: u64, len: u64, prot: u64) -> i64 {
         if vma.is_none() && !aspace.pte_raw(v).map_or(false, |(_, e)| e != 0) {
             return -ENOMEM; // a hole in the range
         }
-        if w && x && (vma.map_or(true, |m| m.kind == crate::mem::vma::VmaKind::Bus) || v >= stack_lo) {
+        if w && x && (vma.map_or(true, |m| m.kind == crate::mem::vma::VmaKind::Bus) || end > stack_lo) {
             return -EACCES;
         }
-        v += PAGE;
+        // A reservation answers for all of its pages at once.
+        v = vma.map_or(v + PAGE, |m| m.end);
     }
     aspace.vm_set_prot(addr, end, w, x, prot == 0);
     // SAFETY: syscall context, our CR3 is live (the walk needs it for the

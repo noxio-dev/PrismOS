@@ -1,0 +1,242 @@
+diff -ruN orig/make/autoconf/flags-cflags.m4 src/make/autoconf/flags-cflags.m4
+--- orig/make/autoconf/flags-cflags.m4	2026-11-17 22:56:49.000000000 +0100
++++ src/make/autoconf/flags-cflags.m4	2026-12-31 15:28:30.695804091 +0100
+@@ -41,7 +41,7 @@
+     # This protects internal library dependencies within the JDK from being
+     # overridden using LD_LIBRARY_PATH. See JDK-8326891 for more information.
+     SET_EXECUTABLE_ORIGIN='-Wl,-rpath,\$$ORIGIN[$]1 -Wl,--disable-new-dtags'
+-    SET_SHARED_LIBRARY_ORIGIN="-Wl,-z,origin $SET_EXECUTABLE_ORIGIN"
++    SET_SHARED_LIBRARY_ORIGIN="$SET_EXECUTABLE_ORIGIN"  # not -z origin: ld.so says it ignores it
+     SET_SHARED_LIBRARY_NAME='-Wl,-soname=[$]1'
+     SET_SHARED_LIBRARY_MAPFILE='-Wl,-version-script=[$]1'
+ 
+@@ -69,7 +69,7 @@
+         # '-Wl,-z,origin' isn't used on arm.
+         SET_SHARED_LIBRARY_ORIGIN='-Wl,-rpath,\$$$$ORIGIN[$]1'
+       else
+-        SET_SHARED_LIBRARY_ORIGIN="-Wl,-z,origin $SET_EXECUTABLE_ORIGIN"
++        SET_SHARED_LIBRARY_ORIGIN="$SET_EXECUTABLE_ORIGIN"  # not -z origin: ld.so says it ignores it
+       fi
+     fi
+ 
+diff -ruN orig/make/autoconf/libraries.m4 src/make/autoconf/libraries.m4
+--- orig/make/autoconf/libraries.m4	2026-11-17 22:56:49.000000000 +0100
++++ src/make/autoconf/libraries.m4	2026-12-31 15:12:31.238709641 +0100
+@@ -76,7 +76,7 @@
+ 
+   # Check if alsa is needed
+   if test "x$OPENJDK_TARGET_OS" = xlinux; then
+-    NEEDS_LIB_ALSA=true
++    NEEDS_LIB_ALSA=false  # PrismOS has no sound yet
+   else
+     NEEDS_LIB_ALSA=false
+   fi
+diff -ruN orig/make/modules/java.desktop/Lib.gmk src/make/modules/java.desktop/Lib.gmk
+--- orig/make/modules/java.desktop/Lib.gmk	2026-11-17 22:56:49.000000000 +0100
++++ src/make/modules/java.desktop/Lib.gmk	2026-12-31 15:12:31.247140157 +0100
+@@ -40,7 +40,8 @@
+ ################################################################################
+ # Create the libjsound library
+ 
+-ifeq ($(call isTargetOs, aix), false)
++# PrismOS has no sound yet: it needs ALSA
++ifeq ($(call isTargetOs, aix linux), false)
+ 
+   LIBJSOUND_CFLAGS := \
+       $(ALSA_CFLAGS) \
+diff -ruN orig/src/hotspot/os/linux/os_linux.cpp src/src/hotspot/os/linux/os_linux.cpp
+--- orig/src/hotspot/os/linux/os_linux.cpp	2026-11-17 22:56:50.000000000 +0100
++++ src/src/hotspot/os/linux/os_linux.cpp	2026-12-31 15:20:26.012535012 +0100
+@@ -135,7 +135,7 @@
+ // for timer info max values which include all bits
+ #define ALL_64_BITS CONST64(0xFFFFFFFFFFFFFFFF)
+ 
+-#ifdef MUSL_LIBC
++#if defined(MUSL_LIBC) && !defined(__prismos__)
+ // dlvsym is not a part of POSIX
+ // and musl libc doesn't implement it.
+ static void *dlvsym(void *handle,
+@@ -1370,7 +1370,11 @@
+   clockid_t clockid;
+   struct timespec tp;
+   int (*pthread_getcpuclockid_func)(pthread_t, clockid_t *) =
++#ifdef __prismos__
++      NULL;     // there, but always fails
++#else
+       (int(*)(pthread_t, clockid_t *)) dlsym(RTLD_DEFAULT, "pthread_getcpuclockid");
++#endif
+ 
+   // Switch to using fast clocks for thread cpu time if
+   // the clock_getres() returns 0 error code.
+@@ -3012,7 +3016,10 @@
+   unsigned int cpu = 0;
+   int retval = -1;
+ 
+-#if defined(IA32)
++#if defined(__prismos__)
++  retval = ::sched_getcpu();    // no vsyscall page
++  cpu = retval;
++#elif defined(IA32)
+   #ifndef SYS_getcpu
+     #define SYS_getcpu 318
+   #endif
+diff -ruN orig/src/hotspot/os/linux/waitBarrier_linux.cpp src/src/hotspot/os/linux/waitBarrier_linux.cpp
+--- orig/src/hotspot/os/linux/waitBarrier_linux.cpp	2026-11-17 22:56:50.000000000 +0100
++++ src/src/hotspot/os/linux/waitBarrier_linux.cpp	2026-12-31 15:16:24.131477351 +0100
+@@ -71,7 +71,8 @@
+                   barrier_tag /* should be this tag */);
+     guarantee_with_errno((s == 0) ||
+                          (s == -1 && errno == EAGAIN) ||
+-                         (s == -1 && errno == EINTR),
++                         (s == -1 && errno == EINTR) ||
++                         (s == -1 && errno == ETIMEDOUT),   // PrismOS: a wait has an end
+                          "futex FUTEX_WAIT failed");
+     // Return value 0: woken up, but re-check in case of spurious wakeup.
+     // Error EINTR: woken by signal, so re-check and re-wait if necessary.
+diff -ruN orig/src/hotspot/share/classfile/classLoader.cpp src/src/hotspot/share/classfile/classLoader.cpp
+--- orig/src/hotspot/share/classfile/classLoader.cpp	2026-11-17 22:56:50.000000000 +0100
++++ src/src/hotspot/share/classfile/classLoader.cpp	2026-12-31 15:29:26.304010969 +0100
+@@ -249,7 +249,7 @@
+   struct stat st;
+   if (os::stat(path, &st) == 0) {
+     // found file, open it
+-    int file_handle = os::open(path, 0, 0);
++    int file_handle = os::open(path, O_RDONLY, 0);
+     if (file_handle != -1) {
+       // read contents into resource array
+       u1* buffer = NEW_RESOURCE_ARRAY(u1, st.st_size);
+diff -ruN orig/src/hotspot/share/compiler/directivesParser.cpp src/src/hotspot/share/compiler/directivesParser.cpp
+--- orig/src/hotspot/share/compiler/directivesParser.cpp	2026-11-17 22:56:50.000000000 +0100
++++ src/src/hotspot/share/compiler/directivesParser.cpp	2026-12-31 15:29:26.305460200 +0100
+@@ -90,7 +90,7 @@
+   ResourceMark rm;
+   if (os::stat(filename, &st) == 0) {
+     // found file, open it
+-    int file_handle = os::open(filename, 0, 0);
++    int file_handle = os::open(filename, O_RDONLY, 0);
+     if (file_handle != -1) {
+       // read contents into resource array
+       char* buffer = NEW_RESOURCE_ARRAY(char, st.st_size+1);
+diff -ruN orig/src/java.base/linux/native/libnet/linux_close.c src/src/java.base/linux/native/libnet/linux_close.c
+--- orig/src/java.base/linux/native/libnet/linux_close.c	2026-11-17 22:56:50.000000000 +0100
++++ src/src/java.base/linux/native/libnet/linux_close.c	2026-12-31 15:31:33.951115107 +0100
+@@ -60,7 +60,11 @@
+ /*
+  * Signal to unblock thread
+  */
++#ifdef __prismos__
++#define WAKEUP_SIGNAL SIGSTKFLT     /* the kernel has no real-time signals; nobody sends this one */
++#else
+ #define WAKEUP_SIGNAL (SIGRTMAX - 2)
++#endif
+ 
+ /*
+  * fdTable holds one entry per file descriptor, up to a certain
+diff -ruN orig/src/java.base/unix/native/jspawnhelper/jspawnhelper.c src/src/java.base/unix/native/jspawnhelper/jspawnhelper.c
+--- orig/src/java.base/unix/native/jspawnhelper/jspawnhelper.c	2026-11-17 22:56:51.000000000 +0100
++++ src/src/java.base/unix/native/jspawnhelper/jspawnhelper.c	2026-12-31 15:25:04.659932005 +0100
+@@ -35,7 +35,7 @@
+ 
+ #include "childproc.h"
+ 
+-extern int errno;
++#include <errno.h>
+ 
+ #define ALLOC(X,Y) { \
+     void *mptr; \
+diff -ruN orig/src/java.base/unix/native/libjava/java_props_md.c src/src/java.base/unix/native/libjava/java_props_md.c
+--- orig/src/java.base/unix/native/libjava/java_props_md.c	2026-11-17 22:56:51.000000000 +0100
++++ src/src/java.base/unix/native/libjava/java_props_md.c	2026-12-31 15:16:24.132202375 +0100
+@@ -400,7 +400,12 @@
+ #else
+         struct utsname name;
+         uname(&name);
++#ifdef __prismos__
++        /* the JDK and the programs know this name, and act right on it */
++        sprops.os_name = strdup("Linux");
++#else
+         sprops.os_name = strdup(name.sysname);
++#endif
+ #ifdef _AIX
+         {
+             char *os_version = malloc(strlen(name.version) +
+diff -ruN orig/src/java.base/unix/native/libjava/jni_util_md.c src/src/java.base/unix/native/libjava/jni_util_md.c
+--- orig/src/java.base/unix/native/libjava/jni_util_md.c	2026-11-17 22:56:51.000000000 +0100
++++ src/src/java.base/unix/native/libjava/jni_util_md.c	2026-12-31 15:24:00.730849193 +0100
+@@ -34,7 +34,11 @@
+ #if defined(LINUX) && (defined(_GNU_SOURCE) || \
+          (defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE < 200112L \
+              && defined(_XOPEN_SOURCE) && _XOPEN_SOURCE < 600))
++#ifdef __prismos__
++extern int __xpg_strerror_r(int, char *, size_t) __asm__("strerror_r");
++#else
+ extern int __xpg_strerror_r(int, char *, size_t);
++#endif
+ #define strerror_r(a, b, c) __xpg_strerror_r((a), (b), (c))
+ #endif
+ 
+diff -ruN orig/src/java.base/unix/native/libjimage/osSupport_unix.cpp src/src/java.base/unix/native/libjimage/osSupport_unix.cpp
+--- orig/src/java.base/unix/native/libjimage/osSupport_unix.cpp	2026-11-17 22:56:51.000000000 +0100
++++ src/src/java.base/unix/native/libjimage/osSupport_unix.cpp	2026-12-31 15:29:20.358254271 +0100
+@@ -38,7 +38,7 @@
+  * Return the file descriptor.
+  */
+ jint osSupport::openReadOnly(const char *path) {
+-    return ::open(path, 0);
++    return ::open(path, O_RDONLY);
+ }
+ 
+ /**
+diff -ruN orig/src/java.base/unix/native/libnet/net_util_md.h src/src/java.base/unix/native/libnet/net_util_md.h
+--- orig/src/java.base/unix/native/libnet/net_util_md.h	2026-11-17 22:56:51.000000000 +0100
++++ src/src/java.base/unix/native/libnet/net_util_md.h	2026-12-31 15:23:46.617040966 +0100
+@@ -29,6 +29,9 @@
+ #include <netdb.h>
+ #include <poll.h>
+ #include <sys/socket.h>
++#ifdef __prismos__
++#include <prismos_net.h>
++#endif
+ 
+ /************************************************************************
+  * Macros and constants
+diff -ruN orig/src/java.base/unix/native/libnio/ch/NativeThread.c src/src/java.base/unix/native/libnio/ch/NativeThread.c
+--- orig/src/java.base/unix/native/libnio/ch/NativeThread.c	2026-11-17 22:56:51.000000000 +0100
++++ src/src/java.base/unix/native/libnio/ch/NativeThread.c	2026-12-31 15:31:33.950940740 +0100
+@@ -36,7 +36,11 @@
+ 
+ #ifdef __linux__
+   /* Also defined in net/linux_close.c */
++#ifdef __prismos__
++#define INTERRUPT_SIGNAL SIGSTKFLT     /* the kernel has no real-time signals; nobody sends this one */
++#else
+   #define INTERRUPT_SIGNAL (SIGRTMAX - 2)
++#endif
+ #elif defined(_AIX)
+   /* Also defined in net/aix_close.c */
+   #define INTERRUPT_SIGNAL (SIGRTMAX - 1)
+diff -ruN orig/src/java.base/unix/native/libnio/fs/UnixNativeDispatcher.c src/src/java.base/unix/native/libnio/fs/UnixNativeDispatcher.c
+--- orig/src/java.base/unix/native/libnio/fs/UnixNativeDispatcher.c	2026-11-17 22:57:01.000000000 +0100
++++ src/src/java.base/unix/native/libnio/fs/UnixNativeDispatcher.c	2026-12-31 15:31:33.968964041 +0100
+@@ -438,7 +438,9 @@
+     capabilities |= sun_nio_fs_UnixNativeDispatcher_SUPPORTS_BIRTHTIME;
+ #endif
+ #if defined(__linux__)
++    #ifndef __prismos__     /* there, but it always fails */
+     my_statx_func = (statx_func*) dlsym(RTLD_DEFAULT, "statx");
++#endif
+     if (my_statx_func != NULL) {
+         capabilities |= sun_nio_fs_UnixNativeDispatcher_SUPPORTS_BIRTHTIME;
+     }
+diff -ruN orig/src/jdk.hotspot.agent/linux/native/libsaproc/ps_proc.c src/src/jdk.hotspot.agent/linux/native/libsaproc/ps_proc.c
+--- orig/src/jdk.hotspot.agent/linux/native/libsaproc/ps_proc.c	2026-11-17 22:56:52.000000000 +0100
++++ src/src/jdk.hotspot.agent/linux/native/libsaproc/ps_proc.c	2026-12-31 15:25:04.660949714 +0100
+@@ -280,7 +280,7 @@
+     // GNU-specific:  char *strerror_r(int errnum, char *buf, size_t buflen);
+     // XSI-compliant: int   strerror_r(int errnum, char *buf, size_t buflen);
+     char buf[200];
+-#if defined(__GLIBC__) && defined(_GNU_SOURCE)
++#if (defined(__GLIBC__) || defined(__prismos__)) && defined(_GNU_SOURCE)
+     char* msg = strerror_r(errno, buf, sizeof(buf));
+ #else
+     int rc = strerror_r(errno, buf, sizeof(buf));

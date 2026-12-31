@@ -480,7 +480,7 @@ pub trait FileSystem {
         Ok(())
     }
     /// The VFS opened a descriptor on `ino` (phase 2.2 for Xorg): a file
-    /// system that can keep an unlinked inode alive (tmpfs) counts them.
+    /// system that can keep an unlinked inode alive (tmpfs, ext4) counts them.
     fn open_ref(&mut self, _ino: u64) {}
     /// That descriptor is gone: the last one lets an unlinked inode die.
     fn close_ref(&mut self, _ino: u64) {}

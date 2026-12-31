@@ -468,6 +468,19 @@ rusttest: $B/$(NAME)-dev.img
 bigmaptest: $B/$(NAME)-dev.img $B/kernel
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/bigmap_test.py $< "$(QEMU)"
 
+# What a JVM asks of the kernel: large reservations, guard pages, signals, waits.
+jvmneedstest: $B/$(NAME)-dev.img $B/kernel
+	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/jvm_needs_test.py $< "$(QEMU)"
+
+# OpenJDK 17 (after `make openjdk`), on the packages of `make prkgimage`: javac
+# there compiles a program that checks the rest.
+javatest: $B/kernel
+	$(PYTHON) -u tests/java_test.py "$(QEMU)"
+
+# PrismOS builds OpenJDK with that one (hours); TEST_MEM is its memory.
+selfjdktest: $B/kernel
+	$(PYTHON) -u tests/jdk_on_prismos_test.py "$(QEMU)"
+
 # LLVM on PrismOS (after the port's llvm and llvmtest stages): it compiles a
 # program there, the native ld links it, it runs.
 llvmtest: $B/$(NAME)-dev.img $B/kernel
@@ -570,7 +583,7 @@ run-prkgs: $(PRKGS_IMG) $(DATA_IMG)
 	$(QEMU) $(QEMUFLAGS) $(QEMU_DISPLAY_FLAGS) $(if $(wildcard /dev/kvm),-enable-kvm -cpu qemu64$(comma)+rdrand) \
 		$(call qemu_boot_drive,$<) -serial stdio
 
-.PHONY: prkgimage run-prkgs kernelupdatetest fromprkgstest bootstraptest selfprkgtest prkgs run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest selfbuildtest selflibctest selfbasetest selftoolstest selfgcctest selfrusttest selfgfxtest roottest
+.PHONY: prkgimage run-prkgs kernelupdatetest fromprkgstest bootstraptest selfprkgtest prkgs run-dev devtest gittest rusttest bigmaptest jvmneedstest javatest selfjdktest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest selfbuildtest selflibctest selfbasetest selftoolstest selfgcctest selfrusttest selfgfxtest roottest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);

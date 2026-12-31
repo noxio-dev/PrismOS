@@ -101,6 +101,10 @@ CHECKS = [
     # the times of a file named from an open directory, as cp -a sets them
     ("(mkdir -p /tmp/at/d && python3 -c 'import os; f = os.open(\"/tmp/at\", os.O_RDONLY); os.utime(\"d\", (7, 7), dir_fd=f); "
      "print(\"times at\", int(os.stat(\"/tmp/at/d\").st_mtime))')", "times at 7"),
+    # a file of the disk keeps its data while it is open, its name gone: bash's long here-documents
+    ("(exec 3<> /root/gone; seq 9000 >&3; exec 4< /root/gone; rm /root/gone; echo \"gone: $(wc -l <&4) lines\")", "gone: 9000 lines"),
+    # a program opens its own pipes by name
+    ("bash -c 'diff <(seq 3) <(seq 4); echo done > >(tr a-z A-Z); wait $!'", "> 4"),
     ("(cd /tmp && gcc -O2 -o sig /root/signals.c && ./sig)", "signals while computing: ok"),
     ("(cd /tmp && gcc -o lim /root/limits.c && ./lim)", "limits: 4096 9223372036854775807"),
     ("(cd /tmp && gcc -O2 -o qs /root/sorted.c && ./qs)", "sorted input: ok"),

@@ -164,6 +164,7 @@ const EXDEV: i64 = 18;
 const ENODEV: i64 = 19;
 const ENXIO: i64 = 6; // no controlling terminal (/dev/tty without a claim)
 const EPERM: i64 = 1;
+const EACCES: i64 = 13;
 const ENOTDIR: i64 = 20;
 const EISDIR: i64 = 21;
 const EMFILE: i64 = 24;
@@ -366,11 +367,15 @@ pub(crate) struct Pipe {
     w_opens: u32,
     /// The FIFO node (mount, inode) behind it, None for pipe().
     node: Option<(u32, u64)>,
+    /// The inode number: the node's, or one of its own.
+    id: u64,
 }
 
 impl Pipe {
     fn new(node: Option<(u32, u64)>) -> Pipe {
-        Pipe { buf: VecDeque::new(), readers: 0, writers: 0, r_opens: 0, w_opens: 0, node }
+        static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+        let id = node.map_or_else(|| NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed), |n| n.1);
+        Pipe { buf: VecDeque::new(), readers: 0, writers: 0, r_opens: 0, w_opens: 0, node, id }
     }
 }
 
@@ -1390,6 +1395,9 @@ pub fn sys_openat(dirfd: u64, path_p: u64, flags: u64, mode: u64) -> i64 {
         Ok(p) => p,
         Err(e) => return e,
     };
+    if let Some(r) = open_own_fd(&abs, flagbits, cloexec) {
+        return r;
+    }
     let mask = process::current().map_or(0o022, |p| p.umask);
     let want = if mode >> 32 == OPEN_MODE_TAG { mode as u16 & 0o7777 } else { 0o666 };
     crate::fs::fsys::vfs().create_mode = want & !mask;
@@ -1486,6 +1494,49 @@ pub fn sys_openat(dirfd: u64, path_p: u64, flags: u64, mode: u64) -> i64 {
         Some(fd) => fd as i64,
         None => -EMFILE,
     }
+}
+
+/// Opening /proc/self/fd/N where N is a pipe, a terminal or a socket: what the
+/// link says there is no path.  A second number for the same description, as the
+/// BSDs do (bash's `>(command)` opens its pipe so).  None: a file, or another path.
+fn open_own_fd(path: &str, flags: u32, cloexec: bool) -> Option<i64> {
+    let n = own_fd(path)?;
+    if flags & (O_PATH | O_NOFOLLOW) != 0 {
+        return None;
+    }
+    if flags & O_DIRECTORY != 0 {
+        return Some(-ENOTDIR);
+    }
+    let cur = process::current()?;
+    let desc = cur.fds.get(n)?;
+    if flags & (O_READ | O_WRITE) & !desc.flags() != 0 {
+        return Some(-EACCES);
+    }
+    Some(cur.fds.install(desc, cloexec).map_or(-EMFILE, |fd| fd as i64))
+}
+
+/// The N of such a path, when it is open here and not a file (which has a path:
+/// the link does).  /dev/fd/N and /dev/stdin are no nodes: any N of those.
+fn own_fd(path: &str) -> Option<usize> {
+    let dev = match path {
+        "/dev/stdin" => Some("0"),
+        "/dev/stdout" => Some("1"),
+        "/dev/stderr" => Some("2"),
+        _ => path.strip_prefix("/dev/fd/"),
+    };
+    let n = match dev {
+        Some(n) => n,
+        None => {
+            let (who, n) = path.strip_prefix("/proc/")?.split_once("/fd/")?;
+            if who != "self" && who.parse() != Ok(process::tgid()) {
+                return None;
+            }
+            n
+        }
+    };
+    let n = n.parse().ok()?;
+    let desc = process::current()?.fds.get(n)?;
+    (dev.is_some() || !matches!(desc.kind, Kind::Vfs(_))).then_some(n)
 }
 
 /// `close(fd)` (syscall 15): free the number; when that was the last
@@ -1665,6 +1716,9 @@ pub fn sys_stat(path_p: u64, buf: u64) -> i64 {
         Ok(p) => p,
         Err(e) => return e,
     };
+    if let Some(n) = own_fd(&abs) {
+        return sys_fstat(n as u64, buf);
+    }
     match crate::fs::fsys::vfs().stat(&abs) {
         Ok(st) => {
             let times = (st.atime, st.mtime, st.ctime);
@@ -1767,7 +1821,7 @@ pub fn sys_fstat(fd: u64, buf: u64) -> i64 {
         Kind::Drm(_) => put_dev_stat(buf, DEV_DRI_CARD0, 0o660),
         Kind::Vt(h) => put_dev_stat(buf, DEV_TTY1 + h.num() as u32 - 1, 0o620),
         Kind::Evdev(e) => put_dev_stat(buf, DEV_EVENT0 + e.dev() as u32, 0o660),
-        // A pipe end fstats as a fifo: no inode, no size (the buffered
+        // A pipe end fstats as a fifo: no size (the buffered
         // byte count is a snapshot nobody promises).
         Kind::Unix(_) | Kind::Inet(_) => {
             if put_stat_ifmt(buf, 0, 0, unix::S_IFSOCK, 0o777, (0, 0), 0, 1, 0, 0, (0, 0, 0)) {
@@ -1776,10 +1830,15 @@ pub fn sys_fstat(fd: u64, buf: u64) -> i64 {
                 -EFAULT
             }
         }
-        Kind::PipeRead(_)
-        | Kind::PipeWrite(_)
-        | Kind::Fifo(_)
-        | Kind::Epoll(_)
+        // (a number each: diff takes two files with the same one for one file)
+        Kind::PipeRead(p) | Kind::PipeWrite(p) | Kind::Fifo(p) => {
+            if put_stat(buf, 0, p.borrow().id, 0o600, (0, 0), &FileType::Other, 0, 1, 0, 0, (0, 0, 0)) {
+                0
+            } else {
+                -EFAULT
+            }
+        }
+        Kind::Epoll(_)
         | Kind::EventFd(_)
         | Kind::TimerFd(_)
         | Kind::SignalFd(_)
@@ -2036,6 +2095,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> i64 {
     const TIOCPKT: u64 = 0x5420;
     const TIOCGPKT: u64 = 0x80045438;
     const FIONBIO: u64 = 0x5421;
+    const FIONREAD: u64 = 0x541B;
     // FIONBIO is the ioctl spelling of O_NONBLOCK on the description:
     // xterm sets it on the pty master before its select loop, and every
     // descriptor type shares the flag fcntl(F_SETFL) edits.
@@ -2055,7 +2115,7 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> i64 {
         });
         return 0;
     }
-    // A socket answers FIONREAD (and FIONBIO, already handled above).
+    // A socket and a pipe answer FIONREAD (and FIONBIO, already handled above).
     if let Some(d) = process::current().and_then(|c| c.fds.get(fd as usize)) {
         if let Kind::Unix(s) = &d.kind {
             return unix::ioctl(s, &d, req, arg).unwrap_or(-ENOTTY);
@@ -2065,6 +2125,10 @@ pub fn sys_ioctl(fd: u64, req: u64, arg: u64) -> i64 {
         }
         if let Kind::Inotify(g) = &d.kind {
             return inotify::ioctl(g, req, arg);
+        }
+        if let (Kind::PipeRead(p) | Kind::Fifo(p), FIONREAD) = (&d.kind, req) {
+            let n = p.borrow().buf.len() as u32;
+            return if copy_out(arg, 0, &n.to_le_bytes()) { 0 } else { -EFAULT };
         }
     }
     // A DRM descriptor takes the whole ioctl space of magic 'd'.

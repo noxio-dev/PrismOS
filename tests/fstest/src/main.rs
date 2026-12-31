@@ -127,6 +127,7 @@ fn main() {
     vfs.mount("/", Box::new(fs)).unwrap();
 
     let mut fails = 0;
+    let mut held = Vec::new();
     for (ln, line) in script.lines().enumerate() {
         let line = line.trim_end();
         if line.is_empty() || line.starts_with('#') {
@@ -247,6 +248,23 @@ fn main() {
                     vfs.close(fd)?;
                     b.iter().map(|x| format!("{:02x}", x)).collect::<Vec<_>>().join("")
                 }
+                "open" => { held.push(vfs.open(a, vfs::O_READ | vfs::O_WRITE)?); String::new() }
+                "heldcheck" => {        // <nth opened> <seed>:<size>
+                    let (seed, n) = rest.split_once(':').unwrap();
+                    let want = pattern(seed.parse().unwrap(), n.parse().unwrap());
+                    let mut got = vec![0u8; want.len() + 1];
+                    let fd = held[a.parse::<usize>().unwrap()];
+                    vfs.seek(fd, vfs::Whence::Set(0))?;
+                    let mut done = 0;
+                    loop {
+                        let n = vfs.read(fd, &mut got[done..])?;
+                        if n == 0 { break; }
+                        done += n;
+                    }
+                    if got[..done] != want[..] { return Err(vfs::FsError::Corrupt); }
+                    String::from("same")
+                }
+                "close" => { vfs.close(held[a.parse::<usize>().unwrap()])?; String::new() }
                 "crash" => {
                     // Simulate power loss after the last commit: the journal
                     // holds un-checkpointed transactions, nothing is synced.
