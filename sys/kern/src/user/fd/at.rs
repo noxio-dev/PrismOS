@@ -21,7 +21,7 @@
 // absolute path ignores it.  The base is the path the directory was opened
 // by (what /proc/<pid>/fd/N reports), so a directory renamed after the open
 // keeps resolving through its old name -- the one deviation from Linux.
-// (utimensat, 68, already took a dirfd and keeps AT_FDCWD only.)
+// (utimensat, 68, is in fd.rs and resolves its path here too.)
 
 use alloc::string::String;
 

@@ -2670,9 +2670,8 @@ pub fn sys_fchown(fd: u64, uid: u64, gid: u64) -> i64 {
 ///     itself takes the pair (mlibc's utimes family lands here);
 ///   * `AT_SYMLINK_NOFOLLOW`: the link's own times, not the target's.
 /// The times are second-granular (the inode's precision); anything past
-/// u32 seconds saturates rather than wraps.  Only the AT_FDCWD walk
-/// exists -- the kernel has no *at calls (the sysdeps spell that
-/// honestly), so another dirfd is -EINVAL.
+/// u32 seconds saturates rather than wraps.  A relative path starts at
+/// `dirfd` (`cp -a` sets the times of what it copied that way).
 pub fn sys_utimensat(dirfd: u64, path_p: u64, times_p: u64, flags: u64) -> i64 {
     const AT_FDCWD: i64 = -100;
     const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
@@ -2750,11 +2749,11 @@ pub fn sys_utimensat(dirfd: u64, path_p: u64, times_p: u64, flags: u64) -> i64 {
             }
             by_fd()
         }
-        Some(p) => {
-            if dirfd as i64 != AT_FDCWD {
-                return -EINVAL; // no *at walks in this kernel (yet)
-            }
-            let abs = process::abs_current(&p);
+        Some(_) => {
+            let abs = match at::user_path_at(dirfd, path_p) {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
             crate::fs::fsys::vfs().utimens(&abs, follow, atime, mtime).map_or_else(|e| -fs_errno(e), |_| 0)
         }
     }
