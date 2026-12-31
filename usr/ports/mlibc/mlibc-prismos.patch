@@ -31,6 +31,172 @@ index 90c31608..9a4cb63b 100644
  		if (int e = io_seek(seek_offset, SEEK_CUR, &new_offset); e) {
  			__status_bits |= __MLIBC_ERROR_BIT;
  			if(!mlibc::processIsExiting.load(std::memory_order_relaxed))
+diff --git a/options/ansi/generic/stdio.cpp b/options/ansi/generic/stdio.cpp
+index 219158e7..fda1ff8d 100644
+--- a/options/ansi/generic/stdio.cpp
++++ b/options/ansi/generic/stdio.cpp
+@@ -1526,28 +1526,36 @@ int do_scanf(H &handler, const Char *fmt, __builtin_va_list args) {
+ 				int base = 10;
+ 				int count = 0;
+ 				bool dot = false; // set to true once a decimal point has been hit
+-				char c = handler.look_ahead();
++				int consumed = 0;
++				auto peek = [&]() -> char {
++					return width && consumed >= width ? '\0' : handler.look_ahead();
++				};
++				auto eat = [&] {
++					handler.consume();
++					consumed++;
++				};
++				char c = peek();
+ 				EOF_CHECK(c == '\0');
+ 
+ 				if (c == '-' || c == '+') {
+-					handler.consume();
++					eat();
+ 					is_negative = c == '-';
+-					c = handler.look_ahead();
++					c = peek();
+ 				}
+ 
+ 				// nan?
+ 				if (tolower(c) == 'n') {
+-					handler.consume();
+-					c = handler.look_ahead();
++					eat();
++					c = peek();
+ 					if (tolower(c) != 'a')
+ 						return match_count;
+ 
+-					handler.consume();
+-					c = handler.look_ahead();
++					eat();
++					c = peek();
+ 					if (tolower(c) != 'n')
+ 						return match_count;
+ 
+-					handler.consume();
++					eat();
+ 					if (dest)
+ 						store_float(dest, type, NAN);
+ 
+@@ -1556,14 +1564,14 @@ int do_scanf(H &handler, const Char *fmt, __builtin_va_list args) {
+ 
+ 				// inf?
+ 				if (tolower(c) == 'i') {
+-					handler.consume();
+-					c = handler.look_ahead();
++					eat();
++					c = peek();
+ 					size_t i = 0;
+ 					for (; i < strlen("nfinity"); i++) {
+ 						if (tolower(c) != "nfinity"[i])
+ 							break;
+-						handler.consume();
+-						c = handler.look_ahead();
++						eat();
++						c = peek();
+ 					}
+ 
+ 					NOMATCH_CHECK(i != 2 && i != 7);
+@@ -1575,22 +1583,24 @@ int do_scanf(H &handler, const Char *fmt, __builtin_va_list args) {
+ 				}
+ 
+ 				if (c == '0') {
+-					handler.consume();
+-					c = handler.look_ahead();
++					eat();
++					c = peek();
+ 
+ 					if (c == 'x' || c == 'X') {
+ 						divisor = 16;
+ 						base = 16;
+-						handler.consume();
+-						c = handler.look_ahead();
++						eat();
++						c = peek();
++					} else {
++						count++; // the zero is a digit
+ 					}
+ 				}
+ 
+ 				while ((base == 16 ? isxdigit(c) : isdigit(c)) || (dot == false && c == '.')) {
+-					handler.consume();
++					eat();
+ 					if (c == '.') {
+ 						dot = true;
+-						c = handler.look_ahead();
++						c = peek();
+ 						continue;
+ 					}
+ 
+@@ -1610,29 +1620,29 @@ int do_scanf(H &handler, const Char *fmt, __builtin_va_list args) {
+ 					}
+ 
+ 					++count;
+-					c = handler.look_ahead();
++					c = peek();
+ 				}
+ 
+ 				NOMATCH_CHECK(count == 0);
+ 
+ 				if (c == 'e' || c == 'E') {
+-					handler.consume();
+-					c = handler.look_ahead();
++					eat();
++					c = peek();
+ 
+ 					bool exp_negative = false;
+ 
+ 					if (c == '-' || c == '+') {
+-						handler.consume();
++						eat();
+ 						exp_negative = c == '-';
+-						c = handler.look_ahead();
++						c = peek();
+ 					}
+ 
+ 					int exp = 0;
+ 
+ 					while (isdigit(c)) {
+-						handler.consume();
++						eat();
+ 						exp = exp * 10 + (c - '0');
+-						c = handler.look_ahead();
++						c = peek();
+ 					}
+ 
+ 					if (exp_negative)
+@@ -1640,23 +1650,23 @@ int do_scanf(H &handler, const Char *fmt, __builtin_va_list args) {
+ 
+ 					result *= pow(10.0, exp);
+ 				} else if (c == 'p' || c == 'P') {
+-					handler.consume();
+-					c = handler.look_ahead();
++					eat();
++					c = peek();
+ 
+ 					bool exp_negative = false;
+ 
+ 					if (c == '-' || c == '+') {
+-						handler.consume();
++						eat();
+ 						exp_negative = c == '-';
+-						c = handler.look_ahead();
++						c = peek();
+ 					}
+ 
+ 					int exp = 0;
+ 
+ 					while (isdigit(c)) {
+-						handler.consume();
++						eat();
+ 						exp = exp * 10 + (c - '0');
+-						c = handler.look_ahead();
++						c = peek();
+ 					}
+ 
+ 					if (exp_negative)
 diff --git a/options/ansi/generic/stdlib.cpp b/options/ansi/generic/stdlib.cpp
 index d9fa1697..df2b7a2c 100644
 --- a/options/ansi/generic/stdlib.cpp

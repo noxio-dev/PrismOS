@@ -114,6 +114,25 @@ It takes about 17 minutes and 1.8 GB of memory with one job; `cargo` is 33 MB.
 build script, runs it, finds nothing to do the second time, runs `cargo test`,
 and with `ONLINE=1` fetches a crate from crates.io.
 
+## Procedural macros
+
+rustc for PrismOS is a program on `libc.so`, because it loads the procedural
+macros it compiles: `serde_derive` and its dependencies build there and a
+program that uses them runs. A macro that panics is reported as an error of the
+crate, not of rustc. `make rustctest` compiles three macros and checks this.
+
+## rustc and cargo, built on PrismOS
+
+`build.sh`'s `llvm`, `std`, `rustc` and `cargo` stages also run on PrismOS, with
+the image's own rustc, `rust-ld` and CMake (`make selfrusttest`: the parts `llvm`
+and `rust` of `tests/base_on_prismos_test.py`, 6 GB of memory). With one processor
+that is two minutes for std, 42 for rustc and 16 for cargo; LLVM is the longest.
+LLVM's 66 archives and programs all have exactly the code size of Linux's.
+The rustc and cargo made there on that LLVM have 0.001 % and 0.005 % less code
+than Linux's and pass `rustctest` and `cargotest`, macros included.
+
+There is no `x.py` on PrismOS: `std` is built by cargo alone, with x.py's flags.
+
 ## The kernel, on PrismOS
 
 `make selfkerneltest` passes: the working tree is copied into the dev image,
@@ -144,10 +163,10 @@ offset, and rustc for the same ones.
 
 - No `rustdoc` on PrismOS: `cargo test` ends with an error at the doc tests of a
   library (`cargo test --lib` does not run them).
-- rustc on PrismOS cannot load procedural macros (`#[derive(Serialize)]`): it is
-  a static program, they are shared libraries.
-- Programs are static; `dylib` and `proc-macro` crates for the target are not
-  supported by `prism-rustc-ld`.
+- Programs are static unless they are linked with `-C link-arg=-dynamic`, which
+  puts them on `libc.so` and lets them `dlopen` a `cdylib`. `dylib` crates (a
+  shared std) are not supported: each shared library has its own std, so a
+  panic must not cross from one to the other.
 - crates.io's `libc` does not know PrismOS: a crate that depends on it needs
   `[patch.crates-io] libc = { path = "build/rustc-src/libc-0.2.189" }`, and
   crates with per-system lists of their own (mio, rustix, nix…) need a port.

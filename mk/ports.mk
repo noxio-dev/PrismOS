@@ -280,7 +280,8 @@ LIBDRM_PORT_FILES := $(shell find usr/ports/libdrm -type f | sort)
 libdrm: $B/libdrm.stamp
 $B/libdrm.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $(LIBDRM_PORT_FILES)
 	@mkdir -p $(@D)
-	sh usr/ports/libdrm/build.sh
+	# both: Xorg's modesetting driver links libdrm.so.2
+	LIBDRM_LIBRARY=$(or $(LIBDRM_LIBRARY),both) sh usr/ports/libdrm/build.sh
 	@touch $@
 
 # ---- Xorg, step 3: pixman ----------------------------------------------------
@@ -527,7 +528,7 @@ $B/xf86-input-evdev.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xserver.
 MESA_PORT_FILES := $(shell find usr/ports/mesa -type f | sort) usr/ports/xserver/prism-dyncc
 
 mesa: $B/mesa.stamp
-$B/mesa.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/cxx.stamp $B/xorg.stamp $B/libdrm.stamp $B/pixman.stamp $B/xcore.stamp $(MESA_PORT_FILES)
+$B/mesa.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/cxx.stamp $B/xorg.stamp $B/libdrm.stamp $B/pixman.stamp $B/xcore.stamp $B/xeyes.stamp $(MESA_PORT_FILES)
 	@mkdir -p $(@D)
 	sh usr/ports/mesa/build.sh
 	@touch $@
@@ -535,14 +536,15 @@ $B/mesa.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/cxx.stamp $B/xorg.st
 .PHONY: libxpm
 libxpm: $(B)/libxpm.stamp
 
-$(B)/libxpm.stamp:
+# libXext, libXt and libXmu are of the xeyes port
+$(B)/libxpm.stamp: $B/xcore.stamp $B/xeyes.stamp
 	sh usr/ports/libxpm/build.sh
 	touch $@
 	
 .PHONY: libxaw
 libxaw: $(B)/libxaw.stamp
 
-$(B)/libxaw.stamp:
+$(B)/libxaw.stamp: $B/xcore.stamp $B/xeyes.stamp $(B)/libxpm.stamp
 	sh usr/ports/libxaw/build.sh
 	touch $@
 
@@ -642,7 +644,7 @@ $B/libjpeg.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xco
 IMLIB2_PORT_FILES := $(shell find usr/ports/imlib2 -type f | sort) usr/ports/xserver/prism-dyncc
 
 imlib2: $B/imlib2.stamp
-$B/imlib2.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $B/libpng.stamp $B/libjpeg.stamp $(IMLIB2_PORT_FILES)
+$B/imlib2.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $B/xeyes.stamp $B/libpng.stamp $B/libjpeg.stamp $(IMLIB2_PORT_FILES)
 	@mkdir -p $(@D)
 	sh usr/ports/imlib2/build.sh
 	@touch $@
@@ -660,7 +662,7 @@ TWM_PORT_FILES := usr/ports/twm/build.sh
 
 twm: $B/twm.stamp
 
-$B/twm.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $(TWM_PORT_FILES)
+$B/twm.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/xorg.stamp $B/xcore.stamp $B/xeyes.stamp $(TWM_PORT_FILES)
 	@mkdir -p $(@D)
 	sh usr/ports/twm/build.sh
 	@touch $@
@@ -867,6 +869,18 @@ meson: $B/meson.stamp
 $B/meson.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/cxx.stamp usr/ports/meson/build.sh
 	@mkdir -p $(@D)
 	sh usr/ports/meson/build.sh
+	@touch $@
+
+# ---- cmake: CMake for PrismOS, to build LLVM there ---------------------------
+# In the dev image only.
+#
+#   make cmake                    build/cmake-out, verified
+
+.PHONY: cmake
+cmake: $B/cmake.stamp
+$B/cmake.stamp: $B/toolchain/usr/.stamp $B/mlibc-port.md5 $B/cxx.stamp usr/ports/cmake/build.sh usr/ports/cmake/Platform/PrismOS.cmake
+	@mkdir -p $(@D)
+	sh usr/ports/cmake/build.sh
 	@touch $@
 
 # ---- devtools: small tools to build the graphical ports on PrismOS -----------

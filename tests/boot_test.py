@@ -131,6 +131,8 @@ def run_vm(cmd, steps, expect, timeout, autologin=False):
                 time.sleep(0.2)
                 proc.stdin.write(KBD_ANSWER)
                 proc.stdin.flush()
+            if autologin and b"dropping to the rescue shell" in out:
+                break  # init gave up: no prompt will come
             if autologin:
                 # Every re-printed login prompt gets a fast root: the login
                 # process's blocking read dies with EAGAIN after 10 s (the

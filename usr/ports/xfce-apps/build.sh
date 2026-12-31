@@ -106,8 +106,8 @@ do_fetch() {
 		https://github.com/lz4/lz4/releases/download/v${LZ4#*-}/$LZ4.tar.gz
 	fetch 9ac739ad73b63e109269088a6d27029b6d45700b0993977c1e00ed1bcb1a3d39 $VTE.tar.xz $g/vte/0.76/$VTE.tar.xz
 	fetch 3c5b1d3a01a9a113852ac0f77d1c85bf3a356b43de33ec805b21ceca7d6f0a63 $TERMINAL.tar.xz $x/apps/xfce4-terminal/1.1/$TERMINAL.tar.xz
-	fetch 531291d0387eb94e16e775d7e73788d06d2b2fdd8cd2ac6b6b15287593b6a2de $MIME.tar.gz \
-		https://gitlab.freedesktop.org/xdg/shared-mime-info/-/archive/${MIME##*-}/$MIME.tar.gz
+	fetch 32dc32ae39ff1c1bf8434dd3b36770b48538a1772bc0298509d034f057005992 $MIME.tar.bz2 \
+		https://gitlab.freedesktop.org/xdg/shared-mime-info/-/archive/${MIME##*-}/$MIME.tar.bz2
 	fetch fcd1f843f2d7eb3b0cd78dbf08fde6ce7f3b637472ed48a091a865e44b799c89 $THUNAR.tar.bz2 $x/xfce/thunar/4.20/$THUNAR.tar.bz2
 	fetch 165a986bb2f6efa25a3829f01ab6e9e92fe1b82dad141844adc18eb05f8d5c38 $XFDESKTOP.tar.bz2 $x/xfce/xfdesktop/4.20/$XFDESKTOP.tar.bz2
 	fetch c642ae9b75fee120b2d96c712538bd2cf283228d2337df2cf2988e3c02678ef4 $YAML.tar.gz https://pyyaml.org/download/libyaml/$YAML.tar.gz

@@ -133,6 +133,8 @@ do_fetch() {
 	if grep -q __prismos__ "$D/hw/xfree86/os-support/xf86_OSlib.h"; then
 		if ! grep -q 'define ms_pci_probe NULL' \
 				"$D/hw/xfree86/drivers/modesetting/driver.c" \
+		   || ! grep -q 'it includes <pciaccess.h>' \
+				"$D/hw/xfree86/drivers/modesetting/driver.c" \
 		   || ! grep -q 'PrismOS: no PCI bus' "$D/hw/xfree86/common/xf86Bus.c" \
 		   || ! grep -q glx_gl_dep "$D/hw/xfree86/dixmods/meson.build"; then
 			# the patch touches several files: a partial reset would make

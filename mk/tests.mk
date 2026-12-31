@@ -19,6 +19,11 @@ fstest:
 bintest:
 	$(PYTHON) tests/binutils_test.py
 
+# The package manager, in throw-away roots (no QEMU needed).
+.PHONY: prkgtest
+prkgtest:
+	$(PYTHON) tests/prkg_test.py
+
 # Phase 5.1, native binutils: `as` and `ld` (cross-built for PrismOS) run
 # under prism_emu to assemble and link a program, judged by the host's own
 # as / ld; the linked program then runs under the emulator.  The libc half

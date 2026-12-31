@@ -67,6 +67,8 @@ do_fetch() {
                 b1455ecafbf0692ddafe1d71002a96f2ce2d77f4deae602678261ce033f97bc8 $XORRISO
 }
 
+# --build is not --host: configure then runs nothing of what it compiles, and
+# PrismOS gets the answers Linux gets.
 build() { # name srcdir "make targets" configure-args...
         b=$WORK/$1; src=$SRC/$2; targets=$3; name=$1; shift 3
         rm -rf "$b"; mkdir -p "$b"
@@ -74,7 +76,7 @@ build() { # name srcdir "make targets" configure-args...
         [ "$name" != mtools ] || { cp -a "$src/." "$b/"; src=.; }
         say "$name" "configure, make -j$JOBS"
         (cd "$b" && CC="$CC" CFLAGS="-O2" AR="$T-ar" RANLIB="$T-ranlib" STRIP="$T-strip" PKG_CONFIG=false \
-                sh "$src/configure" --host=$HOST --prefix=/usr --sbindir=/usr/bin --sysconfdir=/etc "$@" \
+                sh "$src/configure" --build=x86_64-pc-elf --host=$HOST --prefix=/usr --sbindir=/usr/bin --sysconfdir=/etc "$@" \
                 > configure.log 2>&1) || { tail -30 "$b/configure.log"; die "$name: configure"; }
         # shellcheck disable=SC2086
         make -C "$b" -j"$JOBS" $targets > "$b/make.log" 2>&1 \

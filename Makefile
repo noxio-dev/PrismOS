@@ -41,6 +41,7 @@ help:
 	@echo "  make pkgs                    Build userland packages (pkg/)"
 	@echo "  make esp / root / iso        Build ESP, ext4 root, or bootable ISO"
 	@echo "  make dev                     Build developer image with embedded sysroot"
+	@echo "  make prkgs [FROM=build/selfbase]  Build tools as .prkg packages"
 	@echo "  make clean                   Remove build artifacts"
 	@echo ""
 	@echo "Run Targets:"
@@ -51,4 +52,4 @@ help:
 	@echo ""
 	@echo "Tests:"
 	@echo "  make loadertest              The boot loader alone, BIOS and UEFI (seconds)"
-	@echo "  make test / fstest / bintest / selfhosttest / busyboxtest / bashtest"
+	@echo "  make test / fstest / bintest / selfhosttest / busyboxtest / bashtest / prkgtest"

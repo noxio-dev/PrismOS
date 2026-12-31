@@ -128,6 +128,7 @@ do_build() {
 		mv perl perl.prismos
 		cp "$host/miniperl" perl
 	fi
+	run depend make -j1 makefile # alone: with others, two makes link generate_uudmap at once
 	run build2 make -j"$JOBS"
 	native || mv perl.prismos perl
 }

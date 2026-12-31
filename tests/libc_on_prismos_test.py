@@ -5,8 +5,8 @@
 PrismOS builds its C library: a second disk brings mlibc's sources with the
 port applied, Meson, Ninja and the native g++ make libc.a, libc.so and ld.so,
 and what comes back is compared with the one made on Linux.  It takes about
-15 minutes.  build/selflibc keeps the result; its overlay/ is the shared library
-and the loader as an image has them, for the other tests of the dev image:
+15 minutes.  build/selflibc keeps the result; its overlay/ has the libraries,
+the loader and the start files as an image has them, for the other tests:
 
     tests/libc_on_prismos_test.py build/prismos-dev.img [qemu]
     OVERLAY=build/selflibc/overlay tests/dev_test.py build/prismos-dev.img
@@ -30,7 +30,8 @@ SCRIPT = """#!/bin/sh
 export HOME=/root
 mkdir -p /mnt; mount -t ext4 disk1 /mnt && cd /mnt/PrismOS || { echo "libc: the end"; exit 1; }
 (while sleep 60; do tail -n 1 /mnt/log | cut -c1-90; done) & p=$!
-time sh usr/ports/toolchain/build.sh --prefix /usr --sysroot /mnt/out --jobs 1 stage dynlib > /mnt/log 2>&1
+time sh usr/ports/toolchain/build.sh --prefix /usr --sysroot /mnt/out --jobs 1 stage dynlib > /mnt/log 2>&1 &&
+    gcc -c -o /mnt/out/usr/lib/rcrt1.o tools/rcrt1.S >> /mnt/log 2>&1
 r=$?
 kill $p
 [ $r = 0 ] && echo "build: ok" || tail -n 30 /mnt/log
@@ -70,6 +71,14 @@ def compare(tools, sysroot, out):
         bad += [f] * bool(diff)
         sh(tools + "strip", "--strip-all", "-o", os.path.join(over, f), there)
         os.chmod(os.path.join(over, f), 0o755)
+    # what programs link with, as tools/gcc-specs.sh and devroot.sh have it
+    for f in os.listdir(lib):
+        path = os.path.join(over, f)
+        if os.path.isfile(os.path.join(lib, f)) and not os.path.exists(path) and f.endswith((".o", ".a", ".so")) \
+                and "ssp" not in f:
+            shutil.copy2(os.path.join(lib, f), path)
+            if f.endswith((".a", ".so")):
+                sh(tools + "strip", "--strip-debug", path)
     sys.exit(bool(bad))
 
 
@@ -89,6 +98,8 @@ def main():
                             os.path.join(tree, "PrismOS", "usr", "ports", d))
         shutil.copytree(os.path.join(build, "mlibc"), os.path.join(tree, "PrismOS", "build", "mlibc"),
                         symlinks=True, ignore=shutil.ignore_patterns(".git", "tests", "benchmarks"))
+        os.mkdir(os.path.join(tree, "PrismOS", "tools"))
+        shutil.copy2(os.path.join(REPO, "tools", "rcrt1.S"), os.path.join(tree, "PrismOS", "tools"))
         sh("mke2fs", "-q", "-t", "ext4", "-E", "root_owner=0:0", "-d", tree, disk, "1536M")
         os.environ.setdefault("TEST_TIMEOUT", "4500")
         text, missing = run(sys.argv, "ninja", SCRIPT, {}, "libc: the end", more=[

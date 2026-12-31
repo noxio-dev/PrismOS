@@ -149,7 +149,7 @@ CROSS_GXX=$PREFIX/bin/x86_64-prismos-g++
 need_toolchain() {
         [ -x "$CROSS_GCC" ] && [ -x "$CROSS_GXX" ] \
                 || fail "no cross gcc / g++ in $PREFIX/bin -- run \`make cxx\` first"
-        head -1 "$CROSS_GCC" | grep -q 'bootstrap wrapper' \
+        head -2 "$CROSS_GCC" | grep -q 'bootstrap wrapper' \
                 && fail "$CROSS_GCC is a bootstrap wrapper: a C++ compiler needs the real cross gcc (\`sh ports/toolchain/build.sh stage gcc\`, \`make cxx\`)"
         [ -f "$SYSROOT/usr/lib/libc.a" ] || fail "no libc.a in the sysroot -- run \`make mlibc\` first"
         for t in as ld ar ranlib strip; do
@@ -210,8 +210,8 @@ do_prep() {
                         cmp -s "$GCCSRC/config.guess" "$g" || cp "$GCCSRC/config.guess" "$g"
                 done
         done
-        # the runtime stage: libstdc++'s configure
-        [ -z "$PRISMOS" ] || python3 -I "$REPO/usr/ports/libstdcxx/prep.py" "$GCCSRC"
+        # gcc's configure (the driver's -lgcc_s) and, for the runtime stage, libstdc++'s
+        python3 -I "$REPO/usr/ports/libstdcxx/prep.py" "$GCCSRC"
         say prep "config.sub taught x86_64-prismos in gmp / mpfr / mpc ($n files updated)"
 }
 
@@ -361,7 +361,7 @@ do_configure() {
         fi
         # shellcheck disable=SC2086
         env CC="$WORK/prism-cc" CXX="$WORK/prism-c++" \
-            CC_FOR_BUILD=${CC_FOR_BUILD:-gcc} CXX_FOR_BUILD=${CXX_FOR_BUILD:-g++} \
+            CC_FOR_BUILD="${CC_FOR_BUILD:-gcc -std=gnu17}" CXX_FOR_BUILD="${CXX_FOR_BUILD:-g++ -std=gnu++17}" \
             AR="$PREFIX/bin/x86_64-prismos-ar" \
             RANLIB="$PREFIX/bin/x86_64-prismos-ranlib" \
             STRIP="$PREFIX/bin/x86_64-prismos-strip" \
@@ -529,6 +529,9 @@ do_runtime() {
         for f in libgcc.a libgcc_eh.a crtbeginS.o crtendS.o libgcc_s.so.1 libstdc++.so.6 libstdc++.a; do
                 [ -n "$(find "$RUNTIME" -name $f)" ] || fail "the runtime has no $f"
         done
+        # a C++ library that brings no libgcc_s of its own would find no unwinder
+        LC_ALL=C "$PREFIX/bin/x86_64-prismos-readelf" -dW "$(find "$RUNTIME" -name libstdc++.so.6)" | grep -q 'NEEDED.*libgcc_s.so.1' \
+                || fail "libstdc++.so.6 does not name libgcc_s.so.1"
         say runtime "$RUNTIME: $(du -sk "$RUNTIME" | cut -f1) KiB"
 }
 

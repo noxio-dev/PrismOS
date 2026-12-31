@@ -22,7 +22,7 @@
 #   check            the libc module against mlibc's headers (seconds)
 #   configure
 #   compiler         LLVM + rustc + std (hours on a small machine)
-#   std              std for PrismOS only (minutes)
+#   std              std for PrismOS only (minutes); there, with its own cargo
 #   stage            assemble build/rustc-out
 #   test             compile rusttest/ into build/rustc-out/rusttest
 #   llvm             LLVM's libraries for PrismOS, the first half of rustc ON
@@ -74,6 +74,16 @@ done
 
 PORT=$REPO/usr/ports/rustc
 OVERLAY=$PORT/overlay
+HOST=x86_64-unknown-linux-gnu
+RUST_LD=$PORT/prism-rustc-ld
+CARGO=$WORK/build/$HOST/stage0/bin/cargo
+if [ "$(uname -s)" = PrismOS ]; then    # the llvm, rustc and cargo stages, with its own rustc
+        HOST=$TARGET
+        OUT=/usr
+        RUST_LD=$PORT/rust-ld
+        CARGO=/usr/bin/cargo
+        HOST_LLVM=$LLVM_OBJ
+fi
 say() { printf '[rustc/%s] %s\n' "$1" "$2"; }
 
 fetch_tar() { # file url
@@ -120,7 +130,7 @@ put() { cmp -s "$1" "$2" || { mkdir -p "$(dirname "$2")"; cp "$1" "$2"; }; }
 # A stamp guards the compiler and Cargo edits; the libc module and std's cfg
 # lists are brought up to date every time.
 do_patch() {
-        [ -f "$SRC/rustc-$RUST_VER-src.tar.xz" ] || do_fetch
+        [ -f "$SRC/rustc-$RUST_VER-src/.prismos-patched" ] || [ -f "$SRC/rustc-$RUST_VER-src.tar.xz" ] || do_fetch
         cd "$SRC"
         if [ ! -d "rustc-$RUST_VER-src" ]; then
                 say patch "unpacking rustc"
@@ -292,6 +302,47 @@ do_std() {
         xpy --keep-stage 0 library --target "$TARGET,$KTARGET"
 }
 
+# The same on PrismOS, where x.py has no stage0 to download: its cargo and rustc,
+# with the flags x.py gives them.  The rustc stage puts the result in dist.
+do_native_std() {
+        do_patch
+        R=$SRC/rustc-$RUST_VER-src
+        # the tree may come from another machine
+        sed -i "s|^libc = { path = .*|libc = { path = \"$SRC/libc-$LIBC_VER\" }|" "$R/library/Cargo.toml"
+        rm -rf "$NATIVE/std"
+        CROSS=$PREFIX/bin/x86_64-prismos    # for the C functions of compiler_builtins
+        for t in "$TARGET" "$KTARGET"; do
+                if [ "$t" = "$TARGET" ]; then
+                        what="--manifest-path sysroot/Cargo.toml --features panic-unwind,backtrace,compiler-builtins-c"
+                        flags=-Ctarget-feature=+crt-static
+                else
+                        what="-p alloc --manifest-path alloc/Cargo.toml --features compiler-builtins-mem,compiler-builtins-c"
+                        flags=
+                fi
+                say std "$t"
+                (cd "$R/library"
+                 # shellcheck disable=SC2086  # a list of flags
+                 env RUSTC="$OUT/bin/rustc" RUSTC_BOOTSTRAP=1 CARGO_HOME="$NATIVE/cargo-home" \
+                        CARGO_TARGET_DIR="$NATIVE/std-target" CARGO_INCREMENTAL=0 \
+                        CARGO_TARGET_X86_64_UNKNOWN_PRISMOS_LINKER="$RUST_LD" \
+                        RUST_COMPILER_RT_ROOT="$R/src/llvm-project/compiler-rt" \
+                        CC_x86_64_unknown_prismos="$CROSS-gcc" AR_x86_64_unknown_prismos="$CROSS-ar" \
+                        CC_x86_64_unknown_none="$CROSS-gcc" AR_x86_64_unknown_none="$CROSS-ar" \
+                        CARGO_PROFILE_DIST_DEBUG=0 CARGO_PROFILE_DIST_STRIP=false \
+                        CARGO_PROFILE_DIST_DEBUG_ASSERTIONS=false CARGO_PROFILE_DIST_OVERFLOW_CHECKS=false \
+                        __CARGO_DEFAULT_LIB_METADATA="stablestd$RUST_VER" CFG_RELEASE_CHANNEL=stable \
+                        RUSTFLAGS="-Zforce-unstable-if-unmarked -Zunstable-options -Zannotate-moves -Zmacro-backtrace -Csplit-debuginfo=off -Zinline-mir -Zinline-mir-preserve-debug -Zmir_strip_debuginfo=locals-in-tiny-functions $flags" \
+                        "$CARGO" build --offline --profile dist -Zembed-metadata=no \
+                        --target "$t" -j "$JOBS" $what)
+                mkdir -p "$NATIVE/std/$t/lib"
+                # with their hash, not the copies next to build/
+                find "$NATIVE/std-target/$t/dist/build" \( -name 'lib*-*.rlib' -o -name 'lib*-*.rmeta' \) \
+                        -exec cp {} "$NATIVE/std/$t/lib/" \;
+                ls "$NATIVE/std/$t/lib/"libcore-*.rlib >/dev/null
+        done
+        say std "$NATIVE/std"
+}
+
 # ---- stage: stage ----------------------------------------------------------
 # Assemble a relocatable toolchain: rustc/rustdoc-less sysroot containing
 # the host libs and the PrismOS std, ready for
@@ -346,23 +397,45 @@ do_test() {
 # endian.h, statfs) is right for PrismOS -- hence -D__managarm__.
 FLAGS="-D__managarm__ -fPIC -ffunction-sections -fdata-sections -w"
 
+# llvm-config names no library before all of them are built, but then says which
+# are missing, in the reverse of the link order: all of them, for a copy of it
+# that is alone in its directory
 llvm_libs() {
-        "$HOST_LLVM/bin/llvm-config" --link-static --libnames x86 ipo bitreader \
-                bitwriter linker asmparser lto coverage instrumentation \
-                | sed 's/lib\(LLVM[A-Za-z0-9]*\)\.a/\1/g'
+        lone=$LLVM_OBJ/lone-llvm-config
+        rm -rf "$lone"
+        mkdir -p "$lone/bin"
+        cp "$HOST_LLVM/bin/llvm-config" "$lone/bin/"
+        "$lone/bin/llvm-config" --link-static --libnames x86 ipo bitreader \
+                bitwriter linker asmparser lto coverage instrumentation 2>&1 \
+                | sed -n 's/.*lib\(LLVM[A-Za-z0-9]*\)\.a$/\1/p' | sed '1!G;h;$!d'  # last one first
+        rm -rf "$lone"
 }
 
 do_llvm() {
-        [ -x "$HOST_LLVM/bin/llvm-tblgen" ] || {
-                echo "ports/rustc: no host LLVM -- run the compiler stage first" >&2
-                exit 1
-        }
         mkdir -p "$LLVM_OBJ"
+        # PrismOS compiles its own tblgen and llvm-config; a cross build takes the host's
+        if [ "$HOST" = "$TARGET" ]; then
+                system= host_tools=
+                # cmake stops when config.guess knows no such system, whatever it is told
+                guess=$SRC/rustc-$RUST_VER-src/src/llvm-project/llvm/cmake/config.guess
+                grep -q PrismOS "$guess" || sed -i \
+                        '/^case "${UNAME_MACHINE}:${UNAME_SYSTEM}:/a\    *:PrismOS:*:*) echo '"$TARGET"'; exit ;;' "$guess"
+                grep -q PrismOS "$guess" || { echo "ports/rustc: LLVM's config.guess has changed" >&2; exit 1; }
+        else
+                [ -x "$HOST_LLVM/bin/llvm-tblgen" ] || {
+                        echo "ports/rustc: no host LLVM -- run the compiler stage first" >&2
+                        exit 1
+                }
+                system='set(CMAKE_SYSTEM_NAME PrismOS)
+set(CMAKE_SYSTEM_PROCESSOR x86_64)'
+                host_tools="-DLLVM_TABLEGEN=$HOST_LLVM/bin/llvm-tblgen
+                        -DLLVM_NATIVE_TOOL_DIR=$HOST_LLVM/build/bin
+                        -DLLVM_CONFIG_PATH=$HOST_LLVM/bin/llvm-config"
+        fi
         cat > "$LLVM_OBJ/toolchain.cmake.new" <<CMAKE
 # generated by usr/ports/rustc/build.sh -- do not edit
-set(CMAKE_SYSTEM_NAME PrismOS)
-set(CMAKE_SYSTEM_PROCESSOR x86_64)
-list(APPEND CMAKE_MODULE_PATH "$PORT/cmake")
+$system
+list(APPEND CMAKE_MODULE_PATH "$REPO/usr/ports/cmake")
 set(CMAKE_C_COMPILER $PREFIX/bin/x86_64-prismos-gcc)
 set(CMAKE_CXX_COMPILER $PREFIX/bin/x86_64-prismos-g++)
 set(CMAKE_AR $PREFIX/bin/x86_64-prismos-ar CACHE FILEPATH "")
@@ -379,6 +452,7 @@ CMAKE
         put "$LLVM_OBJ/toolchain.cmake.new" "$LLVM_OBJ/toolchain.cmake"
         if [ ! -f "$LLVM_OBJ/build.ninja" ]; then
                 say llvm "configure"
+                # shellcheck disable=SC2086  # a list of flags
                 cmake -G Ninja -S "$SRC/rustc-$RUST_VER-src/src/llvm-project/llvm" -B "$LLVM_OBJ" \
                         -DCMAKE_TOOLCHAIN_FILE="$LLVM_OBJ/toolchain.cmake" \
                         -DCMAKE_BUILD_TYPE=Release \
@@ -388,9 +462,8 @@ CMAKE
                         -DLLVM_TARGETS_TO_BUILD=X86 -DLLVM_TARGET_ARCH=x86_64 \
                         -DLLVM_HOST_TRIPLE="$TARGET" -DLLVM_DEFAULT_TARGET_TRIPLE="$TARGET" \
                         -DLLVM_VERSION_SUFFIX="-rust-$RUST_VER-stable" \
-                        -DLLVM_TABLEGEN="$HOST_LLVM/bin/llvm-tblgen" \
-                        -DLLVM_NATIVE_TOOL_DIR="$HOST_LLVM/build/bin" \
-                        -DLLVM_CONFIG_PATH="$HOST_LLVM/bin/llvm-config" \
+                        $host_tools \
+                        -DLLVM_APPEND_VC_REV=OFF \
                         -DLLVM_BUILD_TOOLS=OFF -DLLVM_BUILD_UTILS=OFF \
                         -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
                         -DLLVM_INCLUDE_DOCS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF \
@@ -401,10 +474,21 @@ CMAKE
                         -DLLVM_ENABLE_Z3_SOLVER=OFF -DLLVM_ENABLE_LIBPFM=OFF \
                         -DLLVM_ENABLE_ONDISK_CAS=OFF -DLLVM_ENABLE_WARNINGS=OFF
         fi
+        [ "$HOST" != "$TARGET" ] || ninja -C "$LLVM_OBJ" -j "$JOBS" llvm-config
         libs=$(llvm_libs)
+        # without a name, ninja would build all of LLVM
+        [ -n "$libs" ] || { echo "ports/rustc: llvm-config names no library" >&2; exit 1; }
         say llvm "$(echo $libs | wc -w) libraries, $JOBS at a time (long)"
         # shellcheck disable=SC2086  # a list of targets
         ninja -C "$LLVM_OBJ" -j "$JOBS" -k 20 ${LLVM_TARGETS:-$libs}
+        [ -z "$LLVM_TARGETS" ] || return 0
+        # rustc's build script runs it on PrismOS, whose gcc links it as is; the
+        # cross gcc's -static is not the static PIE that the kernel loads
+        ninja -C "$LLVM_OBJ" llvm-config
+        [ "$HOST" = "$TARGET" ] || PRISM_PREFIX=$PREFIX python3 "$PORT/prism-rustc-ld" -Wl,--strip-all \
+                -o "$LLVM_OBJ/bin/llvm-config" "$LLVM_OBJ/tools/llvm-config/CMakeFiles/llvm-config.dir/llvm-config.cpp.o" \
+                -L "$LLVM_OBJ/lib" -lLLVMTargetParser -lLLVMSupport -lLLVMDemangle \
+                -L "$(dirname "$("$PREFIX/bin/x86_64-prismos-g++" -print-file-name=libstdc++.a)")" -lstdc++ -lgcc_eh
 }
 
 do_llvmtest() {
@@ -426,11 +510,11 @@ native_cargo() {
         CROSS=$PREFIX/bin/x86_64-prismos
         # shellcheck disable=SC2086
         env RUSTC="$OUT/bin/rustc" RUSTC_BOOTSTRAP=1 CARGO_HOME="$NATIVE/cargo-home" \
-                CARGO_TARGET_X86_64_UNKNOWN_PRISMOS_LINKER="$PORT/prism-rustc-ld" \
+                CARGO_TARGET_X86_64_UNKNOWN_PRISMOS_LINKER="$RUST_LD" \
                 PRISM_PREFIX="$PREFIX" \
                 CC_x86_64_unknown_prismos="$CROSS-gcc" CXX_x86_64_unknown_prismos="$CROSS-g++" \
                 AR_x86_64_unknown_prismos="$CROSS-ar" \
-                "$WORK/build/x86_64-unknown-linux-gnu/stage0/bin/cargo" \
+                "$CARGO" \
                 "$([ -n "$CHECK" ] && echo check || echo build)" --offline --release \
                 --target "$TARGET" -j "$JOBS" $CARGO_ARGS "$@"
 }
@@ -440,7 +524,7 @@ native_cargo() {
 # is the openssl port's.
 do_cargo() {
         SSL=$REPO/build/openssl-out/sysroot/usr
-        ls "$OUT"/lib/rustlib/x86_64-unknown-linux-gnu/lib/libproc_macro-*.rlib >/dev/null 2>&1 || {
+        ls "$OUT/lib/rustlib/$HOST"/lib/libproc_macro-*.rlib >/dev/null 2>&1 || {
                 echo "ports/rustc: needs the rustc stage first" >&2
                 exit 1
         }
@@ -472,7 +556,7 @@ do_rustc() {
         }
         do_patch
         # rustc's procedural macros and build scripts run on the host
-        HSTD=lib/rustlib/x86_64-unknown-linux-gnu/lib
+        HSTD=lib/rustlib/$HOST/lib
         if ! ls "$OUT/$HSTD"/libproc_macro-*.rlib >/dev/null 2>&1; then
                 do_configure
                 say rustc "library/std for the host"
@@ -498,10 +582,12 @@ SH
         # std carries the version of the rustc that built it; this one has to
         # call itself the same to accept it
         VERSION=$("$OUT/bin/rustc" --version | cut -d' ' -f2-)
+        # rustc loads the procedural macros it compiles: a program on libc.so
+        LINK=-Clink-arg=-dynamic
         cd "$NATIVE/src"
         # shellcheck disable=SC2086
         CARGO_TARGET_DIR="$NATIVE/target" \
-        CARGO_TARGET_X86_64_UNKNOWN_PRISMOS_RUSTFLAGS="-Ctarget-feature=+crt-static -Zon-broken-pipe=kill" \
+        CARGO_TARGET_X86_64_UNKNOWN_PRISMOS_RUSTFLAGS="-Ctarget-feature=+crt-static -Zon-broken-pipe=kill $LINK" \
         LLVM_CONFIG="$NATIVE/llvm-config" LLVM_RUSTLLVM=1 LLVM_COMPILER_IS_GNU_LIKE=1 \
         LLVM_STATIC_STDCPP="$("$CROSS-g++" -print-file-name=libstdc++.a)" \
         CFG_RELEASE="$RUST_VER" CFG_RELEASE_CHANNEL=stable \
@@ -519,8 +605,10 @@ SH
         mkdir -p "$D/bin" "$L/lib"
         "$CROSS-strip" -o "$D/bin/rustc" "$NATIVE/target/$TARGET/release/rustc-main"
         cp "$PORT/rust-ld" "$D/bin/"
-        cp "$OUT/lib/rustlib/$TARGET/lib/"*.rlib "$OUT/lib/rustlib/$TARGET/lib/"*.rmeta "$L/lib/"
-        if [ -d "$OUT/lib/rustlib/$KTARGET/lib" ]; then     # to build the kernel
+        STD=$OUT/lib/rustlib
+        [ ! -d "$NATIVE/std" ] || STD=$NATIVE/std       # the one PrismOS made
+        cp "$STD/$TARGET/lib/"*.rlib "$STD/$TARGET/lib/"*.rmeta "$L/lib/"
+        if [ -d "$STD/$KTARGET/lib" ]; then     # to build the kernel
                 rm -rf "$D/lib/rustlib/$KTARGET"
                 mkdir -p "$D/lib/rustlib/$KTARGET" "$NATIVE/dist/root/.cargo"
                 # rustc would look for rust-lld
@@ -529,7 +617,7 @@ SH
 linker = "ld"
 rustflags = ["-C", "linker-flavor=ld"]
 TOML
-                cp -r "$OUT/lib/rustlib/$KTARGET/lib" "$D/lib/rustlib/$KTARGET/"
+                cp -r "$STD/$KTARGET/lib" "$D/lib/rustlib/$KTARGET/"
         fi
         printf '.section .init_array, "aw", @init_array\n.balign 8\n.quad _init\n.section .note.GNU-stack, "", @progbits\n' |
                 "$CROSS-gcc" -x assembler -c -o "$L/init.o" -
@@ -549,7 +637,7 @@ patch)     do_patch ;;
 check)     do_check ;;
 configure) do_configure ;;
 compiler)  do_compiler ;;
-std)       do_std ;;
+std)       if [ "$HOST" = "$TARGET" ]; then do_native_std; else do_std; fi ;;
 stage)     do_stage ;;
 test)      do_test ;;
 llvm)      do_llvm ;;

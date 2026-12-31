@@ -13,6 +13,7 @@ program on the target.
     tests/dev_test.py build/prismos-dev.img [qemu]
 """
 import lzma
+import glob
 import os
 import shutil
 import subprocess
@@ -97,6 +98,9 @@ CHECKS = [
     ("TZ=CET-1CEST,M3.5.0,M10.5.0/3 python3 -c 'import time; t = time.localtime(1782900000); "
      "print(\"python:\", t.tm_yday, t.tm_hour, t.tm_zone, int(time.mktime(t)))'", "python: 182 12 CEST 1782900000"),
     ("(cd /tmp && gcc -o tz /root/zones.c && ./tz)", "zones: bc21 0 wrong"),
+    # the times of a file named from an open directory, as cp -a sets them
+    ("(mkdir -p /tmp/at/d && python3 -c 'import os; f = os.open(\"/tmp/at\", os.O_RDONLY); os.utime(\"d\", (7, 7), dir_fd=f); "
+     "print(\"times at\", int(os.stat(\"/tmp/at/d\").st_mtime))')", "times at 7"),
     ("(cd /tmp && gcc -O2 -o sig /root/signals.c && ./sig)", "signals while computing: ok"),
     ("(cd /tmp && gcc -o lim /root/limits.c && ./lim)", "limits: 4096 9223372036854775807"),
     ("(cd /tmp && gcc -O2 -o qs /root/sorted.c && ./qs)", "sorted input: ok"),
@@ -341,6 +345,14 @@ def verbose_variant(build, root_size, scripts=None):
         os.chmod(os.path.join(vroot, path), 0o755)
     # a tree laid over the image (build/selflibc/overlay: the libc PrismOS built)
     if os.environ.get("OVERLAY"):
+        # a std with other hashes in its names takes the place of the image's: rustc wants one
+        for std in glob.glob(os.path.join(os.environ["OVERLAY"], "usr/lib/rustlib/*/lib")):
+            shutil.rmtree(os.path.join(vroot, os.path.relpath(std, os.environ["OVERLAY"])), ignore_errors=True)
+        for path, _, files in os.walk(os.environ["OVERLAY"]):  # never through a link, it would be BusyBox
+            for f in files:
+                there = os.path.join(vroot, os.path.relpath(os.path.join(path, f), os.environ["OVERLAY"]))
+                if os.path.islink(there):
+                    os.remove(there)
         shutil.copytree(os.environ["OVERLAY"], vroot, symlinks=True, dirs_exist_ok=True)
     mkimage = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "..", "tools", "mkimage.py")

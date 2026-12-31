@@ -214,8 +214,14 @@ do_binutils() {
 # todo; it replaces bootstrap.sh's wrappers under the same names.
 do_gcc() {
         [ -d "$SRC/gcc-$GCC_VER" ] || do_fetch
-        [ -x "$PREFIX/bin/x86_64-prismos-gcc" ] && ! head -1 "$PREFIX/bin/x86_64-prismos-gcc" | grep -q 'bootstrap wrapper' \
+        [ -x "$PREFIX/bin/x86_64-prismos-gcc" ] && ! head -2 "$PREFIX/bin/x86_64-prismos-gcc" | grep -q 'bootstrap wrapper' \
                 && { say gcc "already installed"; return 0; }
+        # headers first: libgcc's unwinder includes <pthread.h>
+        if [ ! -f "$SYSROOT/usr/include/pthread.h" ]; then
+                for stage in wrappers headers; do
+                        sh "$REPO/usr/ports/toolchain/bootstrap.sh" --prefix "$PREFIX" stage $stage
+                done
+        fi
         mkdir -p "$REPO/build/gcc-obj"
         cd "$REPO/build/gcc-obj"
         if [ ! -f Makefile ]; then
@@ -228,6 +234,8 @@ do_gcc() {
                 # gcc/include-fixed -- headers whose <abi-bits/...> includes would
                 # then dangle; mlibc's headers need no fixing anyway.  --with-sysroot
                 # stays: the installed driver finds the sysroot this build filled.
+                # The -std: GCC 16 defaults to C++20, whose u8"" libcody cannot take.
+                CC="${CC:-gcc -std=gnu17}" CXX="${CXX:-g++ -std=gnu++17}" \
                 "$SRC/gcc-$GCC_VER/configure" \
                         --target=x86_64-prismos --prefix="$PREFIX" --with-sysroot="$SYSROOT" \
                         --without-headers --with-newlib --disable-fixincludes \
@@ -237,9 +245,13 @@ do_gcc() {
                         > "$SRC/gcc-configure.log" 2>&1 || { tail -20 "$SRC/gcc-configure.log"; exit 1; }
         fi
         say gcc "make -j$JOBS all-gcc all-target-libgcc (the long one)"
-        make -j"$JOBS" all-gcc all-target-libgcc > "$SRC/gcc-build.log" 2>&1 \
-                || { tail -20 "$SRC/gcc-build.log"; exit 1; }
-        make install-gcc install-target-libgcc > "$SRC/gcc-install.log" 2>&1
+        # --sysroot: gcc looks for its own relative to where it runs, and here that
+        # is gcc-obj/x86_64-prismos, where libgcc is built, without a header.
+        set -- CFLAGS_FOR_TARGET="-g -O2 --sysroot=$SYSROOT"
+        make -j"$JOBS" "$@" all-gcc all-target-libgcc > "$SRC/gcc-build.log" 2>&1 \
+                || { grep -E 'error:|\*\*\*' "$SRC/gcc-build.log" | head -20; exit 1; }
+        make "$@" install-gcc install-target-libgcc > "$SRC/gcc-install.log" 2>&1 \
+                || { tail -20 "$SRC/gcc-install.log"; exit 1; }
         say gcc "$PREFIX/bin/x86_64-prismos-{gcc,g++} + libgcc + the crt stuff"
 }
 
@@ -475,7 +487,7 @@ do_dynverify() {
 }
 
 case "$STAGE" in
-        all)    do_fetch; do_binutils; do_gcc; do_mlibc; do_verify; do_dyn; do_dynverify ;;
+        all)    do_fetch; do_binutils; do_gcc; do_mlibc; do_hello; do_verify; do_dyn; do_dynverify ;;
         fetch)    do_fetch ;;
         binutils) do_binutils ;;
         gcc)      do_gcc ;;

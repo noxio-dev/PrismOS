@@ -272,9 +272,10 @@ check_deps() {
 
 touch_autotools_timestamps() {
     sd="$SRC/$DIR"
-    find "$sd" -name 'aclocal.m4' -o -name 'configure' -o -name 'Makefile.in' | while IFS= read -r f; do
-        touch "$f"
-    done
+    # one date for all: make would otherwise want automake for the older ones
+    touch "$sd/aclocal.m4"
+    find "$sd" \( -name configure -o -name Makefile.in -o -name config.h.in \) \
+        -exec touch -r "$sd/aclocal.m4" {} +
 }
 
 build() {
@@ -288,6 +289,9 @@ build() {
     cd "$WORK"
 
     BUILD=$(sh "$REPO/usr/ports/toolchain/guess.sh" "$sd/config.guess")
+
+    # before configure, whose results must be the newest
+    touch_autotools_timestamps
 
     log "configure --host=$TARGET"
 
@@ -316,8 +320,6 @@ build() {
             --disable-rpath \
             --enable-shared \
             --disable-static
-
-    touch_autotools_timestamps
 
     log "checking generated Libtool configuration"
     grep -Eq '^deplibs_check_method="?pass_all"?$' libtool ||

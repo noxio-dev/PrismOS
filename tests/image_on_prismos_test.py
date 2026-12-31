@@ -12,7 +12,8 @@ With SOURCE=1 the disk brings no kernel, no module and no loader: the working
 tree is in the guest, which builds them first (make), the kernel that boots here
 must be that one and its modules must bring the network up.  The rest of the
 root tree still comes from Linux.  The kernel and the modules are left in
-build/selfbuild, for tests/module_test.py (FROM=build/selfbuild).
+build/selfbuild, for tests/module_test.py (FROM=build/selfbuild).  With OVERLAY
+the programs of the new image come from there too (tests/bootstrap_test.py).
 
     tests/image_on_prismos_test.py build/prismos-dev.img [qemu [ovmf_code ovmf_vars]]
 """
@@ -84,6 +85,12 @@ def main():
         shutil.copytree(os.path.join(build, "root"), os.path.join(tree, "root"), symlinks=True,
                         ignore=lambda d, _: [] if FULL or d != os.path.join(build, "root", "usr")
                         else ["linux"])
+        if os.environ.get("OVERLAY"):  # the image's programs too, not only those that make it
+            for path, _, files in os.walk(os.environ["OVERLAY"]):
+                for f in files:
+                    there = os.path.join(tree, "root", os.path.relpath(os.path.join(path, f), os.environ["OVERLAY"]))
+                    if os.path.isfile(there) and not os.path.islink(there):
+                        shutil.copy2(os.path.join(path, f), there)
         with open(os.path.join(tree, "root", "boot", "loader.conf"), "a") as f:
             f.write('\nkernel_options="-v"\n')
         ks = os.path.join(tree, "root", "etc", "keyboard-setup")
@@ -169,9 +176,10 @@ def main():
                 "-drive", "if=pflash,format=raw,file=" + nvram]
 
         def boot(kind):
-            ask = 'echo "up as $(id -u) on $(uname -v)"; echo "has $(cut -d" " -f1 /proc/modules)"\r'
+            # the session of the desktop: seconds after the prompt, and it must stay
+            ask = 'sleep 20; pidof Xorg >/dev/null && echo "X is" up; echo "up as $(id -u) on $(uname -v)"; echo "has $(cut -d" " -f1 /proc/modules)"\r'
             return run_vm(kinds[kind], [(SHELL_PROMPT, ask, 1)],
-                          ["PrismOS loader (%s)" % kind, up, "has " + cards[kind],
+                          ["PrismOS loader (%s)" % kind, "X is up", up, "has " + cards[kind],
                            "10.0.2.15 from DHCP"], 120, autologin=True)
 
         with contextlib.redirect_stdout(io.StringIO()), \

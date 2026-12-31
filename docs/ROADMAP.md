@@ -122,9 +122,9 @@ Phase 5 — self-hosting
   - [x] a directory's entries are listed once and handed out from that list: deleting while reading skipped some of them (`rmdir` then failed)
   - [x] `execve` takes 512 KiB of arguments and environment, 128 KiB per string (was 64 arguments): long link lines and `sh -c` recipes
   - [ ] creating a file costs a journal commit (about 10 ms or more): group the metadata operations like the data, before building large trees
-- [ ] Phase 5.3 — native build tools: `make`, `sh`, `tar`, `gzip`, a source tree on the ext4 disk (ideally with real `MAP_SHARED` and a page cache)
-- [ ] Phase 5.4 — rebuild the userspace natively, then the kernel's C parts (loader)
-- [ ] Phase 5.5 — the Rust kernel: native `rustc` / `cargo` (the hardest; keep for last or defer)
+- [x] Phase 5.3 — native build tools: `make`, `sh`, `tar`, `gzip`, a source tree on the ext4 disk
+- [x] Phase 5.4 — rebuild the userspace natively, then the kernel's C parts (loader)
+- [ ] Phase 5.5 — the Rust kernel: native `rustc` / `cargo` (the hardest)
   - [x] LLVM 23.1 (x86, static libraries) compiles a program on PrismOS (`make llvmtest`)
   - [x] rustc 1.100.1 compiles, links and runs a Rust program on PrismOS, in the dev image (`make rustctest`)
   - [x] cargo 0.101 builds, runs and tests projects there, crates.io included (`make cargotest`); it needed fcntl's record locks in the kernel (`user/fd/reclock.rs`, for SQLite)
@@ -142,9 +142,17 @@ Phase 5 — self-hosting
   - [x] GCC: the recipe builds the compiler, then libgcc and libstdc++ with it (`make selfgcctest`, about an hour and a quarter); the same files and nearly the same code size as Linux's.  Built there in several steps from one saved disk, not yet in a single run.  It found three bugs: the native `ld` turned `push foo@GOTPCREL(%rip)` into a call (`posix_spawn` in a static program), and BusyBox's awk lost the backslash of `gsub("\\+", "\\+")` (both fixed); the third is the next line
   - [x] `gcc -static` on PrismOS makes a static PIE, the kernel loads nothing at gcc's fixed address: the image's `specs` and `rcrt1.o` (`tools/gcc-specs.sh`, `tools/rcrt1.S`).  `rcrt1.o` also calls `_init`, without which no static C++ program caught an exception
   - [ ] mlibc's static start should call `_init` and `_fini` itself: a static C++ program the ports link by hand with `Scrt1.o` still catches nothing
-  - [ ] the rest of the image there: the graphical ports.  Every one of them was built there, on its own (`tools/native.env`, `make selfgfxtest`), with the tools they need: `m4`, `bison`, `flex`, Mako and an SVG converter on LunaSVG (`usr/ports/devtools`, which PrismOS builds too: `make selftoolstest`).  Still missing: a whole run
-  - [ ] procedural macros (rustc is static and cannot load them), `rustdoc`
-- [ ] Phase 5.6 — full bootstrap: PrismOS builds PrismOS, with a test comparing the produced binaries
+  - [x] the graphical ports: X, Mesa, GLib, GTK, xfwm4, XFCE and its programs, from the same recipes, with the code size of Linux's or nearly (`make selfgfxtest`), and the tools they need: `m4`, `bison`, `flex`, Mako and an SVG converter on LunaSVG (`usr/ports/devtools`, which PrismOS builds too: `make selftoolstest`)
+  - [x] rustc and cargo: built by the rustc and cargo of the dev image, on LLVM's libraries from Linux (`PARTS=rust` of `tests/base_on_prismos_test.py`); the ones it makes work
+  - [x] CMake (`usr/ports/cmake`) configures and builds a project there; it showed that mlibc's `scanf` refused `0` for a floating-point number and ignored the width (fixed in our patch)
+  - [x] Rust's `std`, and `core` and `alloc` for the kernel: `cargo` alone builds them there with the flags of `x.py` (`usr/ports/rustc/build.sh stage std`, two minutes), and programs run on them
+  - [x] LLVM itself, with CMake (`usr/ports/cmake`), then std, rustc and cargo on it (`make selfrusttest`): the same code size as Linux's for LLVM, within 0.01 % for rustc and cargo, which pass `rustctest` and `cargotest`
+  - [x] procedural macros: rustc is a dynamic program there, and loads them
+  - [ ] `rustdoc`
+- [x] Phase 5.6 — full bootstrap: PrismOS builds PrismOS, with a test comparing the produced binaries (`make bootstraptest`)
+  - [x] what PrismOS built takes the place of all that Linux compiled in the dev image (291 files; the Alpine programs of `/usr/linux` are prebuilt and stay aside)
+  - [x] that system builds everything again: 1077 programs and libraries, 911 with exactly the code size of Linux's, the others within the test's 4 % (but xterm's `resize`, which finds ncurses there); then its kernel, modules, loader, disk image and ISO, which boot (BIOS and UEFI) with X up
+  - [x] it exposed two faults: `utimensat` refused a directory descriptor (`cp -a`), and the native GCC made a libstdc++ that did not name libgcc_s
 
 Phase 6 — virtual memory (demand paging, swap, OOM)
 - [x] Phase 6.1 — VMA lists and lazy allocation: every anonymous region (`brk` growth, private `mmap`, the stack, `PROT_NONE` reservations) is a reservation (`mem/vma.rs`, one list per address space on `AddressSpace`, shared by threads, snapshot-copied by `fork`) -- no PTEs, no frames; `mmap` placement consults both records (PTEs + VMAs), `mprotect` re-protects not-yet-resident reservations, `mlock` pins and populates

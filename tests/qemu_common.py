@@ -31,9 +31,10 @@ def kvm_usable():
 
 
 def kvm_flags():
-    """QEMU arguments that turn KVM on (no -cpu: the default qemu64 model,
-    like the Makefile's run-kvm, keeps the CPU brand the tests pin)."""
-    return ["-enable-kvm"] if kvm_usable() else []
+    """QEMU arguments that turn KVM on.  The default model, qemu64, keeps the CPU
+    brand the tests pin; RDRAND seeds the random numbers at boot, which otherwise
+    now and then takes a minute of interrupts, and Python waits for them."""
+    return ["-enable-kvm", "-cpu", "qemu64,+rdrand"] if kvm_usable() else []
 
 
 @contextlib.contextmanager

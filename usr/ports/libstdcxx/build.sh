@@ -101,7 +101,7 @@ RE=$PREFIX/bin/x86_64-prismos-readelf
 need_toolchain() {
         [ -x "$PREFIX/bin/x86_64-prismos-gcc" ] && [ -x "$LD" ] \
                 || fail "no cross toolchain in $PREFIX -- run \`sh ports/toolchain/build.sh\` first"
-        if head -1 "$PREFIX/bin/x86_64-prismos-gcc" | grep -q 'bootstrap wrapper'; then
+        if head -2 "$PREFIX/bin/x86_64-prismos-gcc" | grep -q 'bootstrap wrapper'; then
                 fail "$PREFIX holds the bootstrap WRAPPERS, not a compiler -- run \`sh ports/toolchain/build.sh\` (binutils + gcc stages)"
         fi
         [ -f "$SYSROOT/usr/lib/libc.a" ] \
@@ -308,7 +308,9 @@ find_lib() {
 # the directory holding the installed C++ runtime libraries
 libdir_of() {
         f=$(find_lib "$1")
-        [ -n "$f" ] || fail "$1 is not installed under $PREFIX -- run the gcc stage"
+        # on PrismOS $PREFIX is made of links, which find does not follow
+        [ -n "$f" ] || f=$("$CXX" -print-file-name="$1")
+        [ -f "$f" ] || fail "$1 is not installed under $PREFIX -- run the gcc stage"
         dirname "$f"
 }
 
@@ -352,7 +354,8 @@ do_stage() {
 # supplies what the DSO does not export.
 do_test() {
         need_toolchain
-        [ -f "$OUT/libstdc++.so.6" ] || do_stage
+        # on PrismOS the runtime is the system's own
+        [ -f "$OUT/libstdc++.so.6" ] || [ "$(uname -s)" = PrismOS ] || do_stage
         mkdir -p "$WORK" "$OUT"
         say test "compiling cxxtest.cpp (g++, -fPIE, unwind tables on)"
         "$CXX" -std=gnu++17 -O2 -Wall -Wextra -fPIE -c \

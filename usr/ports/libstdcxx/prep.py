@@ -32,6 +32,11 @@
 #      version_type=linux / soname spec, the GNU ld archive commands, the
 #      C++ tag's shared-library support).
 #
+#   4. gcc/configure              -- libtool again, for a compiler that runs on
+#      PrismOS (ports/gcc-native): with can_build_shared off the driver is
+#      built without ENABLE_SHARED_LIBGCC, links no -lgcc_s, and the
+#      libstdc++.so.6 it makes does not name libgcc_s.so.1.
+#
 # Idempotent (a label that already names prismos* is left alone) and
 # exit status 0 only when every anchor was found.
 #
@@ -157,6 +162,14 @@ def main_tree(src):
         write(path, text)
     print("[libstdcxx/prep] configure: host case %s (%d), libtool labels +%d"
           % (how, ncross, nlibtool))
+    path = os.path.join(src, "gcc", "configure")
+    if os.path.exists(path):
+        text, n = prep_libtool(read(path))
+        if n:
+            write(path, text)
+        elif not re.search(r"linux\* \| %s\*" % OS, text):
+            die("gcc/configure: no `case $host_os` label naming linux*")
+        print("[libstdcxx/prep] gcc/configure: libtool labels +%d" % n)
 
 
 # ---- self test: the anchors against fixtures shaped like the real text ---------

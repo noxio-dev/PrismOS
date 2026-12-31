@@ -11,6 +11,10 @@
 # expects).  This wrapper keeps only what the sandwich needs -- the output,
 # the objects and archives, the -l libraries -- and drops the rest.
 #
+# Two other links, on libc.so: `-shared` (a cdylib, a procedural macro) makes a
+# shared library, and `-C link-arg=-dynamic` a program that can dlopen() it.
+# The same std is in both: they only share what goes through C functions.
+#
 #   rustc --target x86_64-unknown-prismos \
 #         -C linker=build/rustc-out/bin/prism-rustc-ld hello.rs
 #
@@ -75,6 +79,9 @@ def main():
     libs = []     # -l names
     ldirs = []    # -L directories
     strip = []    # -C strip=debuginfo / symbols
+    shared = "-shared" in args
+    dynamic = shared or "-dynamic" in args
+    exports = []  # the version script of a shared library
     i = 0
     while i < len(args):
         a = args[i]
@@ -94,6 +101,8 @@ def main():
             continue
         elif a.startswith("-l"):
             libs.append(a[2:])
+        elif a.removeprefix("-Wl,").startswith("--version-script="):
+            exports = [a.removeprefix("-Wl,")]
         elif a.removeprefix("-Wl,") in ("--strip-debug", "--strip-all"):
             strip = [a.removeprefix("-Wl,")]
         elif not a.startswith("-") and a.endswith((".o", ".obj", ".a", ".rlib")):
@@ -108,7 +117,7 @@ def main():
 
     resolved = []
     for l in libs:
-        if l in SKIP_LIBS:
+        if l in SKIP_LIBS or dynamic and l in ("c", "m"):  # a second libc would crash
             continue
         found = None
         for d in ldirs + [LIBDIR]:
@@ -133,6 +142,23 @@ def main():
     crtend = cc_query("-print-file-name=crtendS.o")
     if not (libgcc and os.path.isfile(crtbegin) and os.path.isfile(crtend)):
         die("the toolchain's crtbeginS/crtendS/libgcc are not where %s says" % CC)
+
+    if dynamic:
+        # -Bsymbolic: the program has a std with the same names, whose unwinder
+        # does not know this library's frames
+        kind = ["-shared", "-Bsymbolic", *exports] if shared else [
+            "-pie", "--dynamic-linker", "/lib/ld.so", "-e", "_start",
+            os.path.join(LIBDIR, "Scrt1.o")]
+        sys.exit(subprocess.call([
+            LD, "-m", "elf_x86_64", *kind, "-z", "now",
+            "-z", "separate-code", "-z", "max-page-size=4096",
+            "-z", "noexecstack", "-z", "norelro",
+            "--gc-sections", "--eh-frame-hdr", *strip, "-o", out,
+            os.path.join(LIBDIR, "crti.o"), crtbegin,
+            *[x for x in inputs if x.endswith((".o", ".obj"))],
+            "--start-group", *[x for x in inputs if not x.endswith((".o", ".obj"))], *resolved, libgcc,
+            "--end-group", os.path.join(LIBDIR, "libc.so"),
+            crtend, os.path.join(LIBDIR, "crtn.o")]))
 
     tmp = tempfile.TemporaryDirectory()
     init = os.path.join(tmp.name, "init.o")

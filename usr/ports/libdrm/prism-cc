@@ -216,6 +216,7 @@ link() {
 		$objs \
 		--start-group "$SYSROOT/usr/lib/libc.a" \
 		$archives $resolved "$LIBGCC" --end-group \
+		-rpath-link "$PORTSYS/usr/lib" -rpath-link "$SYSROOT/usr/lib" \
 		"$CRTEND" "$SYSROOT/usr/lib/crtn.o" $ldflags; then
 		rc=0
 	else

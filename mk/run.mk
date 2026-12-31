@@ -16,7 +16,7 @@ run-uefi: $B/$(NAME).img $(DATA_IMG)
 # KVM : BIOS
 run-kvm: $B/$(NAME).img $(DATA_IMG)
 	@test -e /dev/kvm || { echo "KVM unavailable: /dev/kvm not found"; exit 1; }
-	$(QEMU) -enable-kvm $(QEMUFLAGS) $(QEMU_DISPLAY_FLAGS) \
+	$(QEMU) -enable-kvm -cpu qemu64,+rdrand $(QEMUFLAGS) $(QEMU_DISPLAY_FLAGS) \
                 $(call qemu_boot_drive,$<) \
                 -serial stdio
 
@@ -27,7 +27,7 @@ run-uefi-kvm: $B/$(NAME).img $(DATA_IMG)
 	@test -f "$(OVMF_CODE)" || { echo "OVMF_CODE file not found: $(OVMF_CODE)"; exit 1; }
 	@test -f "$(OVMF_VARS)" || { echo "OVMF_VARS file not found: $(OVMF_VARS)"; exit 1; }
 	cp -f $(OVMF_VARS) $B/OVMF_VARS_KVM.fd
-	$(QEMU) -enable-kvm $(QEMUFLAGS) $(QEMU_DISPLAY_FLAGS) \
+	$(QEMU) -enable-kvm -cpu qemu64,+rdrand $(QEMUFLAGS) $(QEMU_DISPLAY_FLAGS) \
                 -drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
                 -drive if=pflash,format=raw,file=$B/OVMF_VARS_KVM.fd \
                 $(call qemu_boot_drive,$<) \

@@ -165,6 +165,7 @@ do_app() {
 		--build="$BUILD" --host="$TARGET" --prefix=/usr \
 		--disable-dependency-tracking \
 		--without-xft \
+		--with-appdefaultdir=/usr/share/X11/app-defaults \
 		> "$WORK/$p-configure.log" 2>&1 \
 		|| { tail -n 40 "$WORK/$p-configure.log" >&2; die "$p configure failed (log: $WORK/$p-configure.log)"; }
 	say "$p" "make -j$JOBS"

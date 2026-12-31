@@ -3,15 +3,21 @@
 # Copyright (c) 2026 noxio-dev
 #
 # rust-ld -- prism-rustc-ld on PrismOS itself: the linker rustc calls there.
-# rustc's ld command line, between the start files and libc of a static PIE.
+# rustc's ld command line, between the start files and libc of a static PIE, or
+# of a shared library (a procedural macro) or, with -C link-arg=-dynamic, a
+# program (rustc) on libc.so.
 G=$(echo /usr/lib/gcc/x86_64-prismos/*)
 R=/usr/lib/rustlib/x86_64-unknown-prismos
 n=$#
+shared=
+dynamic=
 while [ "$n" -gt 0 ]; do
 	a=$1
 	shift
 	n=$((n - 1))
 	case $a in
+	-shared) shared=1 ;;
+	-dynamic) dynamic=1 ;;
 	-lc | -lm | -lrt | -lpthread | -ldl | -lutil | -lgcc_s) ;;      # all in libc.a
 	-pie | -static | -no-dynamic-linker | -Bdynamic | relro | now) ;;
 	-z)
@@ -24,6 +30,22 @@ while [ "$n" -gt 0 ]; do
 	*) set -- "$@" "$a" ;;
 	esac
 done
+if [ -n "$shared" ]; then
+	# -Bsymbolic: rustc has a std with the same names, whose unwinder does not
+	# know this library's frames
+	exec ld -m elf_x86_64 -shared -Bsymbolic -z now -z separate-code \
+		-z max-page-size=4096 -z noexecstack -z norelro \
+		/usr/lib/crti.o "$G/crtbeginS.o" \
+		-L "$G" -L /usr/lib --start-group "$@" "$G/libgcc.a" --end-group \
+		-Bdynamic /usr/lib/libc.so "$G/crtendS.o" /usr/lib/crtn.o
+fi
+if [ -n "$dynamic" ]; then
+	exec ld -m elf_x86_64 -pie --dynamic-linker /lib/ld.so -z now -z separate-code \
+		-z max-page-size=4096 -z noexecstack -z norelro -e _start \
+		/usr/lib/Scrt1.o /usr/lib/crti.o "$G/crtbeginS.o" \
+		-L "$G" -L /usr/lib --start-group "$@" "$G/libgcc.a" --end-group \
+		-Bdynamic /usr/lib/libc.so "$G/crtendS.o" /usr/lib/crtn.o
+fi
 exec ld -m elf_x86_64 -pie --no-dynamic-linker -z separate-code \
 	-z max-page-size=4096 -z noexecstack -z norelro -e _start \
 	/usr/lib/Scrt1.o /usr/lib/crti.o "$G/crtbeginS.o" "$R/init.o" \

@@ -35,9 +35,19 @@ diff -ruN a/hw/xfree86/common/xf86str.h b/hw/xfree86/common/xf86str.h
  #undef BUS_PCI
  #undef BUS_SBUS
 diff -ruN a/hw/xfree86/drivers/modesetting/driver.c b/hw/xfree86/drivers/modesetting/driver.c
---- a/hw/xfree86/drivers/modesetting/driver.c	2024-04-03 20:50:12.000000000 +0000
-+++ b/hw/xfree86/drivers/modesetting/driver.c	2026-12-14 18:26:25.582089122 +0000
-@@ -99,6 +99,17 @@
+--- a/hw/xfree86/drivers/modesetting/driver.c	2026-12-30 05:16:24.519814955 +0100
++++ b/hw/xfree86/drivers/modesetting/driver.c	2026-12-30 05:16:24.552875867 +0100
+@@ -42,7 +42,9 @@
+ #include "xf86Priv.h"
+ #include "xf86_OSproc.h"
+ #include "compiler.h"
++#ifdef XSERVER_LIBPCIACCESS	/* it includes <pciaccess.h> */
+ #include "xf86Pci.h"
++#endif
+ #include "mipointer.h"
+ #include "mipointrst.h"
+ #include "micmap.h"
+@@ -99,6 +101,17 @@
  
      {0, 0, 0},
  };
@@ -55,6 +65,22 @@ diff -ruN a/hw/xfree86/drivers/modesetting/driver.c b/hw/xfree86/drivers/modeset
  #endif
  
  #ifndef XSERVER_PLATFORM_BUS
+@@ -291,6 +304,7 @@
+     return FALSE;
+ }
+ 
++#ifdef XSERVER_LIBPCIACCESS
+ static char *
+ ms_DRICreatePCIBusID(const struct pci_device *dev)
+ {
+@@ -333,6 +347,7 @@
+     free(devid);
+     return ret;
+ }
++#endif
+ 
+ static const OptionInfoRec *
+ AvailableOptions(int chipid, int busid)
 diff -ruN a/hw/xfree86/os-support/linux/lnx_video.c b/hw/xfree86/os-support/linux/lnx_video.c
 --- a/hw/xfree86/os-support/linux/lnx_video.c	2024-04-03 20:50:12.000000000 +0000
 +++ b/hw/xfree86/os-support/linux/lnx_video.c	2026-12-14 18:26:25.581302245 +0000

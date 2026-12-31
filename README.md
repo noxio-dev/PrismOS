@@ -44,13 +44,14 @@ itself.
 | 4.5 | dev image (the sysroot embedded in the boot image: `make dev`) | done |
 | 5.1 | native binutils: `as` and `ld` run on PrismOS and assemble / link a program (`make selfhosttest`, `make devtest`) | done |
 | 5.2 | native gcc (`gcc`, `g++`, `cc1`, `cc1plus`) compiling and running C and C++ on PrismOS | done |
-| 5.3 – 5.6 | Self-hosting: build tools, userspace and kernel rebuilt natively, full bootstrap | todo |
+| 5.3 – 5.6 | Self-hosting: build tools, userspace and kernel rebuilt natively, full bootstrap (`make bootstraptest`); `rustdoc` is not ported | done |
 | 6.1 – 6.3 | Virtual memory: VMAs, lazy allocation, demand paging, per-process memory accounting | done |
 | 6.4 – 6.7 | Swap partition, page reclaim, OOM killer, in-kernel tests | done |
 | – | Network: TCP/IP (IPv4, IPv6), DHCP, DNS, sockets, curl with HTTPS | done |
 | – | git: commits, merges, submodules, clones over HTTPS (`make git`, `make gittest`) | done |
 | – | Xorg desktop: DRM/KMS, evdev, twm, xterm, glxgears, keyboard layouts (`setxkbmap`) | done |
 | – | XFCE desktop: GTK3, xfwm4, panel, menu, settings (`make xfce`) | done |
+| – | Package manager: `prkg` installs `.prkg` files, from a file or a directory of packages ([docs](docs/PRKG.md), `make prkgtest`) | host tests pass, and on PrismOS (`make selfprkgtest`) with packages compiled there; no network |
 | – | Desktop programs: desktop icons, terminal, file manager, code and text editors, task manager, picture viewer (`make xfce-apps`) | done |
 | – | XFCE, the rest: session manager, notifications, a trash that can be opened | todo |
 | – | Loadable kernel modules, network drivers loaded for the card present: virtio-net, Intel e1000, Realtek r8169 ([docs/MODULES.md](docs/MODULES.md), `make moduletest`) | done |

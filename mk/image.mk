@@ -49,7 +49,7 @@ FORCE:
 
 $B/root.stamp: $B/kernel $(KMODS) sys/modules/include/prismos/module.h $(wildcard sys/boot/lua/*.lua) $(wildcard sys/boot/conf/*) \
 	$(HELLO_DYN) $(DLTEST) $(DLPLUG_SO) $B/pkgs.stamp $B/binutils.stamp $B/busybox.stamp $B/nano.stamp $B/htop.stamp $B/btop.stamp $B/cxx.stamp $B/userland.stamp $B/bash.stamp $B/gcc-native.stamp $B/cpython.stamp \
-	$(DOOM_WAD) $B/root.wad $(ROOTFS_FILES) $B/linux-rootfs.stamp tools/gcc-specs.sh tools/rcrt1.S
+	$(DOOM_WAD) $B/root.wad $(ROOTFS_FILES) $B/linux-rootfs.stamp tools/gcc-specs.sh tools/rcrt1.S tools/prkg.py
 	rm -rf $B/root
 	mkdir -p $B/root/boot/lua $B/root/boot/defaults $B/root/boot/kernel \
                  $B/root/dev $B/root/etc $B/root/proc $B/root/sys $B/root/tmp \
@@ -154,6 +154,8 @@ $B/root.stamp: $B/kernel $(KMODS) sys/modules/include/prismos/module.h $(wildcar
 	cp $B/cpython-out/python3 $B/root/usr/bin/python3
 	ln -sf python3 $B/root/usr/bin/python
 	cp -a $B/cpython-out/usr/lib/. $B/root/usr/lib/
+	# The package manager, in Python (docs/PRKG.md).
+	cp tools/prkg.py $B/root/usr/bin/prkg
 
 	# Phase 5.2: native GCC compiler, drivers, libraries and headers.
 	mkdir -p $B/root/usr
@@ -431,11 +433,12 @@ DEV_ROOT_SIZE ?= 2048
 DEVROOT_SCRIPT := usr/ports/toolchain/devroot.sh
 
 devroot: $B/root-dev.stamp
-$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $B/imgtools.stamp $B/meson.stamp $B/perl.stamp $B/devtools.stamp $(DEVROOT_SCRIPT) tools/gcc-specs.sh tools/rcrt1.S $(wildcard $B/rustc-prismos/dist/usr/bin/*)
+$B/root-dev.stamp: $B/root.stamp $B/cxx.stamp $B/gcc-native.stamp $B/imgtools.stamp $B/meson.stamp $B/cmake.stamp $B/perl.stamp $B/devtools.stamp $(DEVROOT_SCRIPT) tools/gcc-specs.sh tools/rcrt1.S $(wildcard $B/rustc-prismos/dist/usr/bin/*)
 	sh $(DEVROOT_SCRIPT) $(abspath $(TOOLCHAIN)) $(abspath $B/root) $(abspath $B/root-dev) $(abspath $B/gcc-native-out) \
                 $(abspath $B/rustc-prismos/dist) $(abspath $B/imgtools-out) $(abspath $B/meson-out) \
                 $(abspath $B/perl-out/root)
 	cp -a $B/devtools-out/. $B/root-dev/
+	cp -a $B/cmake-out/. $B/root-dev/
 	touch $@
 
 dev: $B/$(NAME)-dev.img
@@ -448,7 +451,7 @@ run-dev: $B/$(NAME)-dev.img $(DATA_IMG)
 	$(QEMU) $(QEMUFLAGS) $(QEMU_DISPLAY_FLAGS) $(call qemu_boot_drive,$<) -serial stdio
 
 run-dev-kvm: $B/$(NAME)-dev.img $(DATA_IMG)
-	$(QEMU) $(QEMUFLAGS) $(QEMU_DISPLAY_FLAGS) -enable-kvm $(call qemu_boot_drive,$<) -serial stdio
+	$(QEMU) $(QEMUFLAGS) $(QEMU_DISPLAY_FLAGS) -enable-kvm -cpu qemu64,+rdrand $(call qemu_boot_drive,$<) -serial stdio
 	
 devtest: $B/$(NAME)-dev.img
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/dev_test.py $< "$(QEMU)"
@@ -493,7 +496,7 @@ selfloadertest: $B/$(NAME)-dev.img $B/kernel
 
 # PrismOS makes a disk image with its own tools (usr/ports/imgtools); it is
 # checked and booted here, and so is the live ISO.  FULL=1: with the Alpine tree.
-selfimagetest: $B/$(NAME)-dev.img $B/kernel
+selfimagetest: $B/$(NAME)-dev.img $B/kernel $B/boot0vbr.bin
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) FULL=$(FULL) $(PYTHON) -u tests/image_on_prismos_test.py $< "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
 
 # All in one go: PrismOS builds its kernel, its modules and its loader from the
@@ -511,22 +514,40 @@ selflibctest: $B/$(NAME)-dev.img $B/kernel
 selfbasetest: $B/$(NAME)-dev.img $B/kernel
 	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/base_on_prismos_test.py $< "$(QEMU)"
 
-# The same for nano, htop, btop, Python, binutils, Perl, OpenSSL, OpenSSH, curl, git
-# and the tools of usr/ports/devtools.
+# The same for nano, htop, btop, Python, binutils, Perl, OpenSSL, OpenSSH, curl, git,
+# the tools of usr/ports/devtools, Meson, Ninja, CMake and the image tools.
 selftoolstest: $B/$(NAME)-dev.img $B/kernel
-	PARTS="terminal btop python binutils perl network devtools" DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/base_on_prismos_test.py $< "$(QEMU)"
+	PARTS="terminal btop python binutils perl network devtools meson cmake imgtools proofs" DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/base_on_prismos_test.py $< "$(QEMU)"
 
 # GCC, then libgcc and libstdc++ with the compiler just built.  An hour or
 # more on one processor.
 selfgcctest: $B/$(NAME)-dev.img $B/kernel
 	PARTS=gcc TEST_TIMEOUT=10800 DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/base_on_prismos_test.py $< "$(QEMU)"
 
+# LLVM's libraries, then rustc and cargo on them.  Hours on one processor.
+selfrusttest: $B/$(NAME)-dev.img $B/kernel
+	PARTS="llvm rust" TEST_TIMEOUT=28800 DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/base_on_prismos_test.py $< "$(QEMU)"
+
 # The graphical ports: X, GLib and GTK, the desktop.  Hours, on four machines at
 # a time.  PARTS="xbase xlibs" builds only those, on the last result of the others.
 selfgfxtest: $B/$(NAME)-dev.img $B/kernel
 	PARTS="$(or $(PARTS),xbase xlibs xserver gtk desktop)" TEST_TIMEOUT=10800 DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/base_on_prismos_test.py $< "$(QEMU)"
 
-.PHONY: run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest selfbuildtest selflibctest selfbasetest selftoolstest selfgcctest selfgfxtest roottest
+# The whole of it: what the tests above left replaces all that Linux compiled in
+# the dev image, and that system builds everything again, up to a disk image that
+# boots.  Hours.  STAGES="parts image" takes it up again after the C library.
+bootstraptest: $B/$(NAME)-dev.img $B/kernel
+	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) $(PYTHON) -u tests/bootstrap_test.py $< "$(QEMU)" "$(OVMF_CODE)" "$(OVMF_VARS)"
+
+# What is compiled as .prkg packages, in build/prkgs with its index.  FROM=build/selfbase: all that PrismOS compiled.  KEY=file signs it, for a web server.
+prkgs:
+	$(PYTHON) tools/mkprkgs.py --from $(or $(FROM),$B) --release $(or $(RELEASE),1) $(if $(KEY),--key "$(KEY)") $(PRKGS)
+
+# prkg in the guest: its own packages, then Meson and Ninja.  ALL=build/prkgs: every package there, and a reboot on them.
+selfprkgtest: $B/$(NAME)-dev.img $B/kernel
+	DEV_ROOT_SIZE=$(DEV_ROOT_SIZE) ALL=$(ALL) $(PYTHON) -u tests/prkg_on_prismos_test.py $< "$(QEMU)"
+
+.PHONY: bootstraptest selfprkgtest prkgs run-dev devtest gittest rusttest bigmaptest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest selfbuildtest selflibctest selfbasetest selftoolstest selfgcctest selfrusttest selfgfxtest roottest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);
