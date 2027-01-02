@@ -19,6 +19,11 @@
 //   commit (type 2): the same header with the same sequence.
 //   data block: the block image itself; a block starting with the jbd2
 //     magic is stored zeroed in its first word and flagged ESCAPE.
+//   revoke (type 5): blocks that no transaction up to this one may write.
+//
+// Linux turns checksums on (CSUM_V3: longer tags, a crc32c in every block) as
+// soon as it mounts a metadata_csum volume read-write.  Such a log is read and
+// verified; once it is empty the flag goes, and we write without them.
 //
 // Writer discipline (the "minimal jbd2" the phase 1.5 checklist asks for):
 // one transaction per operation, written descriptor + data + commit with a
@@ -28,11 +33,12 @@
 // operation or keeps it whole; the journal then protects the metadata
 // until it is checkpointed.
 
+use super::crc::crc32c;
 use super::disk::*;
 use super::extent::{map_block, ExtTree};
 use super::Ext4;
 use crate::fs::vfs::{FsError, FsResult};
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -41,6 +47,7 @@ const SB_V1: u32 = 3;
 const SB_V2: u32 = 4;
 const T_DESCRIPTOR: u32 = 1;
 const T_COMMIT: u32 = 2;
+const T_REVOKE: u32 = 5;
 
 const F_ESCAPE: u32 = 1;
 const F_SAME_UUID: u32 = 2;
@@ -49,7 +56,11 @@ const F_LAST_TAG: u32 = 8;
 // jbd2 feature_incompat bits we understand (in the v2 superblock).
 const JBD2_INCOMPAT_REVOKE: u32 = 0x1;
 const JBD2_INCOMPAT_64BIT: u32 = 0x2;
-const JBD2_INCOMPAT_UNSUPPORTED: u32 = !(JBD2_INCOMPAT_REVOKE | JBD2_INCOMPAT_64BIT);
+const JBD2_INCOMPAT_CSUM_V3: u32 = 0x10;
+const JBD2_INCOMPAT_UNSUPPORTED: u32 = !(JBD2_INCOMPAT_REVOKE | JBD2_INCOMPAT_64BIT | JBD2_INCOMPAT_CSUM_V3);
+const CSUM_CRC32C: u8 = 4;
+/// The journal superblock proper, what its checksum covers.
+const JSB_SIZE: usize = 1024;
 
 // ---- big-endian helpers: the whole jbd2 on-disk format is __be32 ----
 
@@ -61,6 +72,20 @@ fn be32(b: &[u8], o: usize) -> u32 {
 #[inline]
 fn put_be32(b: &mut [u8], o: usize, v: u32) {
     b[o..o + 4].copy_from_slice(&v.to_be_bytes());
+}
+
+/// The crc32c of `b` with its big-endian word at `at` taken as zero.
+fn csum_but(seed: u32, b: &[u8], at: usize) -> u32 {
+    crc32c(crc32c(crc32c(seed, &b[..at]), &[0; 4]), &b[at + 4..])
+}
+
+/// One block of a transaction found in the log.
+struct Tag {
+    block: u64,
+    escape: bool,
+    csum: u32,
+    /// Where its image is in the log.
+    at: u64,
 }
 
 /// The journal of a mounted volume.  `head` is the next free log position
@@ -80,6 +105,8 @@ pub(super) struct Journal {
     /// The file-system blocks with an image in the pending log.
     pub(super) logged: BTreeSet<u64>,
     tag_size: usize,
+    /// The log carries checksums (CSUM_V3), with this seed.
+    csum: Option<u32>,
     uuid: [u8; 16],
     /// The original journal superblock image: updates are read-modify-write
     /// so the uuid / features / nr_users fields survive (e2fsck checks them).
@@ -132,6 +159,7 @@ impl Journal {
         if be32(&jsb, 0xC) != fs.bs as u32 || be32(&jsb, 0x10) != len as u32 {
             return Some(Err(FsError::Unsupported));
         }
+        let mut csum = None;
         let mut tag_size = 8usize; // blocknr, checksum16 (unused), flags16
         if btype == SB_V2 {
             let incompat = be32(&jsb, 0x28);
@@ -140,6 +168,15 @@ impl Journal {
             }
             if incompat & JBD2_INCOMPAT_64BIT != 0 {
                 tag_size += 4;
+            }
+            if incompat & JBD2_INCOMPAT_CSUM_V3 != 0 {
+                if jsb[0x50] != CSUM_CRC32C {
+                    return Some(Err(FsError::Unsupported));
+                }
+                if be32(&jsb, 0xFC) != csum_but(!0, &jsb[..JSB_SIZE], 0xFC) {
+                    return Some(Err(FsError::Corrupt));
+                }
+                csum = Some(crc32c(!0, &jsb[0x30..0x40]));
             }
         }
         let start = be32(&jsb, 0x1C) as u64;
@@ -153,7 +190,22 @@ impl Journal {
         // Clean journal: s_sequence is the next sequence to write; dirty:
         // the first one to replay (replay() advances next_seq itself).
         let next_seq = if start == 0 { seq.max(1) } else { seq.max(1) };
-        Some(Ok(Journal { ino, tree, len, head: start.max(1), next_seq, first_seq: seq.max(1), start, logged: BTreeSet::new(), tag_size, uuid, sb_img }))
+        let mut j = Journal { ino, tree, len, head: start.max(1), next_seq, first_seq: seq.max(1), start, logged: BTreeSet::new(), tag_size, csum, uuid, sb_img };
+        if start == 0 {
+            j.drop_csum();
+        }
+        Some(Ok(j))
+    }
+
+    /// The log is empty: what follows is written without checksums.  On the
+    /// disk that is true from the next `write_sb`, which comes first.
+    fn drop_csum(&mut self) {
+        if self.csum.take().is_some() {
+            let incompat = be32(&self.sb_img, 0x28) & !JBD2_INCOMPAT_CSUM_V3;
+            put_be32(&mut self.sb_img, 0x28, incompat);
+            self.sb_img[0x50] = 0;
+            put_be32(&mut self.sb_img, 0xFC, 0);
+        }
     }
 
     fn pblk_of(&self, _fs: &Ext4, lblk: u64) -> FsResult<u64> {
@@ -230,89 +282,119 @@ impl Journal {
     /// Replay every committed transaction from `s_start`.  Returns the
     /// number of transactions applied.  Uncommitted tails are skipped.
     pub(super) fn replay(&mut self, fs: &mut Ext4) -> FsResult<u32> {
-        let bs = fs.bs;
         if self.start == 0 {
             return Ok(0);
         }
-        let mut pos = self.start;
-        let mut seq = self.next_seq;
-        let mut done = 0u32;
-        let mut hdr = vec![0u8; bs];
-        for _ in 0..65536 {
-            // Descriptor?
-            self.read_log(fs, pos, &mut hdr)?;
-            if be32(&hdr, 0) != JBD2_MAGIC || be32(&hdr, 4) != T_DESCRIPTOR || be32(&hdr, 8) != seq {
-                break;
+        // First the whole log: a block revoked by a transaction is not to be
+        // written by that one nor by those before it.
+        let mut txns: Vec<(u32, Vec<Tag>)> = Vec::new();
+        let mut revoked: BTreeMap<u64, u32> = BTreeMap::new(); // block -> index
+        let (mut pos, mut seq, mut seen) = (self.start, self.next_seq, 0u64);
+        while let Some((tags, revokes, next, blocks)) = self.read_txn(fs, pos, seq, self.len - 1 - seen)? {
+            for b in revokes {
+                revoked.insert(b, txns.len() as u32);
             }
-            // Parse the tag list.  Tag = blocknr BE32, reserved csum BE16,
-            // flags BE16 (+ blocknr_high BE32 with the 64bit feature); the
-            // file-system uuid (16 bytes) follows every tag without
-            // SAME_UUID.
-            let mut tags: Vec<(u64, bool)> = Vec::new(); // (fs block, escape)
-            let mut off = 12usize;
-            loop {
-                if off + self.tag_size + 16 > bs {
-                    break; // no room for another tag
-                }
-                let blocknr = be32(&hdr, off) as u64 | if self.tag_size > 8 {
-                    (be32(&hdr, off + 8) as u64) << 32
-                } else {
-                    0
-                };
-                let flags = u16::from_be_bytes([hdr[off + 6], hdr[off + 7]]) as u32;
-                off += self.tag_size;
-                if flags & F_SAME_UUID == 0 {
-                    off += 16; // the uuid follows
-                }
-                tags.push((blocknr, flags & F_ESCAPE != 0));
-                if flags & F_LAST_TAG != 0 {
-                    break;
-                }
-            }
-            if tags.is_empty() {
-                break;
-            }
-            // Read the data blocks, then look for the commit that follows.
-            let mut data: Vec<Vec<u8>> = Vec::new();
-            let mut cur = step(pos, self.len);
-            for _ in 0..tags.len() {
-                let mut b = vec![0u8; bs];
-                self.read_log(fs, cur, &mut b)?;
-                data.push(b);
-                cur = step(cur, self.len);
-            }
-            // Commit block with the same sequence?
-            self.read_log(fs, cur, &mut hdr)?;
-            let commit_ok = be32(&hdr, 0) == JBD2_MAGIC && be32(&hdr, 4) == T_COMMIT && be32(&hdr, 8) == seq;
-            if !commit_ok {
-                break; // uncommitted tail: stop before applying anything
-            }
-            // Apply: write every tagged block back to the file system.
-            for (i, (blocknr, escape)) in tags.iter().enumerate() {
-                let mut b = data[i].clone();
-                if *escape {
-                    put32(&mut b, 0, JBD2_MAGIC); // restore the escaped word
-                }
-                if *blocknr >= fs.g.blocks {
+            txns.push((seq, tags));
+            seen += blocks;
+            pos = next;
+            seq = seq.wrapping_add(1);
+        }
+        for (i, (seq, tags)) in txns.iter().enumerate() {
+            for t in tags {
+                if t.block >= fs.g.blocks {
                     return Err(FsError::Corrupt);
                 }
-                fs.cache_insert(*blocknr, b, true, false);
+                if revoked.get(&t.block).is_some_and(|&r| i as u32 <= r) {
+                    continue;
+                }
+                let mut b = vec![0u8; fs.bs];
+                self.read_log(fs, t.at, &mut b)?;
+                if let Some(seed) = self.csum {
+                    if crc32c(crc32c(seed, &seq.to_be_bytes()), &b) != t.csum {
+                        return Err(FsError::Corrupt);
+                    }
+                }
+                if t.escape {
+                    put_be32(&mut b, 0, JBD2_MAGIC); // restore the escaped word
+                }
+                fs.cache_insert(t.block, b, true, false);
             }
-            done += 1;
-            seq += 1;
-            pos = step(cur, self.len);
         }
-        if done > 0 {
+        if !txns.is_empty() {
             self.head = pos;
             self.next_seq = seq;
         }
-        Ok(done)
+        Ok(txns.len() as u32)
+    }
+
+    /// The transaction `seq` at `pos`, at most `room` blocks long: its blocks,
+    /// those it revokes, the position after it and its length.  None when it
+    /// is not there whole, down to its commit block.
+    #[allow(clippy::type_complexity)]
+    fn read_txn(&self, fs: &Ext4, mut pos: u64, seq: u32, room: u64) -> FsResult<Option<(Vec<Tag>, Vec<u64>, u64, u64)>> {
+        let bs = fs.bs;
+        let (mut tags, mut revokes) = (Vec::new(), Vec::new());
+        let mut hdr = vec![0u8; bs];
+        let mut used = 0u64;
+        while used < room {
+            self.read_log(fs, pos, &mut hdr)?;
+            if be32(&hdr, 0) != JBD2_MAGIC || be32(&hdr, 8) != seq {
+                return Ok(None);
+            }
+            pos = step(pos, self.len);
+            used += 1;
+            // The checksum: the last word of a block, but of a commit block.
+            let kind = be32(&hdr, 4);
+            let mut end = bs;
+            if let Some(seed) = self.csum {
+                let at = if kind == T_COMMIT { 16 } else { bs - 4 };
+                if be32(&hdr, at) != csum_but(seed, &hdr, at) {
+                    return Ok(None); // cut while it was written
+                }
+                end = bs - 4;
+            }
+            match kind {
+                T_COMMIT => return Ok(Some((tags, revokes, pos, used))),
+                T_REVOKE => {
+                    let size = if self.tag_size > 8 { 8 } else { 4 };
+                    let stop = (be32(&hdr, 12) as usize).min(end);
+                    for e in hdr[..stop].get(16..).unwrap_or(&[]).chunks_exact(size) {
+                        let high = if size == 8 { be32(e, 0) as u64 } else { 0 };
+                        revokes.push(high << 32 | be32(e, size - 4) as u64);
+                    }
+                }
+                T_DESCRIPTOR => {
+                    // Tag = blocknr BE32, reserved BE16, flags BE16 (+ high
+                    // word with 64bit); with checksums blocknr, flags, high,
+                    // checksum, 32 bits each.  The uuid (16 bytes) follows
+                    // every tag without SAME_UUID.
+                    let size = if self.csum.is_some() { 16 } else { self.tag_size };
+                    let mut off = 12usize;
+                    while off + size <= end {
+                        let word = be32(&hdr, off + 4);
+                        let flags = if self.csum.is_some() { word } else { word & 0xFFFF };
+                        let high = if self.tag_size > 8 { be32(&hdr, off + 8) as u64 } else { 0 };
+                        let csum = if self.csum.is_some() { be32(&hdr, off + 12) } else { 0 };
+                        tags.push(Tag { block: high << 32 | be32(&hdr, off) as u64, escape: flags & F_ESCAPE != 0, csum, at: pos });
+                        pos = step(pos, self.len);
+                        used += 1;
+                        off += size + if flags & F_SAME_UUID == 0 { 16 } else { 0 };
+                        if flags & F_LAST_TAG != 0 {
+                            break;
+                        }
+                    }
+                }
+                _ => return Ok(None),
+            }
+        }
+        Ok(None)
     }
 
     /// Mark everything checkpointed: s_start back to 0.
     pub(super) fn checkpoint_done(&mut self, fs: &Ext4) -> FsResult<()> {
         self.start = 0;
         self.head = 1;
+        self.drop_csum();
         self.write_sb(fs)?;
         fs.dev.flush().map_err(FsError::from)?;
         self.logged.clear();
@@ -361,11 +443,11 @@ impl Journal {
             let n = (blocks.len() - idx).min(tags_per_desc);
             for k in 0..n {
                 let (blocknr, data) = &blocks[idx + k];
-                let escaped = le32(data, 0) == JBD2_MAGIC;
+                let escaped = be32(data, 0) == JBD2_MAGIC;
                 // Exactly the kernel's scheme (jbd2/commit.c): the first
                 // tag of a descriptor carries no SAME_UUID and the
                 // file-system uuid follows it; later tags are SAME_UUID;
-                // the final tag also carries LAST_TAG.
+                // the final tag of each also carries LAST_TAG.
                 let mut flags = 0u32;
                 if escaped {
                     flags |= F_ESCAPE;
@@ -373,7 +455,7 @@ impl Journal {
                 if k > 0 {
                     flags |= F_SAME_UUID;
                 }
-                if k + 1 == n && idx + n == blocks.len() {
+                if k + 1 == n {
                     flags |= F_LAST_TAG;
                 }
                 put_be32(&mut desc, off, *blocknr as u32);
@@ -398,7 +480,7 @@ impl Journal {
                 let data = &blocks[idx + k].1;
                 let at = log.len();
                 log.extend_from_slice(data);
-                if le32(data, 0) == JBD2_MAGIC {
+                if be32(data, 0) == JBD2_MAGIC {
                     // Escaped: the stored image is zeroed in its first word.
                     put32(&mut log, at, 0);
                 }

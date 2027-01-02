@@ -695,6 +695,57 @@ def run_csum_detect(tmp):
         return False, "corrupted superblock checksum not detected:\n" + log
     return True, ""
 
+def run_linux_journal(tmp):
+    """What Linux leaves: a journal with checksums (it turns them on at its
+    first mount), empty or not.  debugfs writes it; e2fsck's replay of a copy
+    says what ours must give."""
+    probs = []
+    for bs, csum in (1024, True), (4096, True), (1024, False), (4096, False):
+        base = os.path.join(tmp, "lj%d%d.img" % (bs, csum))
+        with open(base, "wb") as f:
+            f.truncate(64 * 1024 * 1024)
+        sh(["mke2fs", "-q", "-F", "-t", "ext4", "-b", str(bs)] + (["-O", "^metadata_csum"] if not csum else []) + [base])
+        n = 400     # more than one descriptor holds
+        run_script(base, ["gen /f 1:%d" % (n * bs), "sync"], tmp, "lj0")
+        blk = [int(b) for b in sh(["debugfs", "-R", "blocks /f", base]).stdout.split()]
+        def debugfs(img, *cmds):
+            sh(["debugfs", "-w", "-f", "/dev/stdin", img], input="\n".join(cmds) + "\n")
+        new = os.path.join(tmp, "lj.new")
+        with open(new, "wb") as f:      # every other block needs the escape
+            for i in range(n):
+                f.write((b"\xc0\x3b\x39\x98" if i % 2 else b"new!") + bytes([i % 251]) * (bs - 4))
+        listed = ",".join(map(str, blk[:n]))
+        tag = "%d%s" % (bs, " with checksums" if csum else "")
+        clean = base + ".clean"
+        shutil.copyfile(base, clean)
+        debugfs(clean, "jo" + (" -c -v 3" if csum else ""), "jc")
+        out, rc = run_script(clean, ["write /w works", "sync", "write /x too", "crash"], tmp, "lj1")
+        if rc or "ro=false" not in out:
+            probs.append(tag + " empty: " + out[-300:])
+        out, rc = run_script(clean, ["cat /w", "cat /x"], tmp, "lj1")
+        if "works" not in out or "too" not in out or not fsck(clean)[0]:
+            probs.append(tag + " empty, written, cut: " + out[-300:])
+        dirty = base + ".dirty"
+        shutil.copyfile(base, dirty)
+        debugfs(dirty, "jo" + (" -c -v 3" if csum else ""), "jw -b %s %s" % (listed, new),
+                "jw -r %d,%d" % (blk[0], blk[7]), "jw -b %d %s" % (blk[7], new), "jc")
+        shutil.copyfile(dirty, dirty + ".e2")
+        sh(["e2fsck", "-fy", dirty + ".e2"])
+        got = []
+        out, rc = run_script(dirty, ["size /f"], tmp, "lj2")
+        for img in dirty, dirty + ".e2":
+            sh(["debugfs", "-R", "dump /f %s.f" % img, img])
+            with open(img + ".f", "rb") as f:
+                got.append(f.read())
+        if rc or "ro=false" not in out:
+            probs.append(tag + " dirty: " + out[-300:])
+        if got[0] != got[1] or got[0][bs:bs + 4] != b"\xc0\x3b\x39\x98" or got[0][:4] == b"new!":
+            probs.append(tag + " dirty: not what e2fsck restores")
+        if not fsck(dirty)[0]:
+            probs.append(tag + " dirty: e2fsck unhappy")
+    return not probs, "\n".join(probs)
+
+
 def main():
     keep = "-k" in sys.argv
     for tool in ("mke2fs", "e2fsck", "debugfs", "cargo"):
@@ -721,6 +772,7 @@ def main():
                      ("persistence across mounts", run_persistence),
                      ("journal crash + replay (phase 1.5)", run_journal_crash),
                      ("journal replay by e2fsck (phase 1.5)", run_journal_crash_e2fsck_replay),
+                     ("journal left by Linux, with checksums", run_linux_journal),
                      ("removed while open", run_orphans),
                      ("power cut at any write", run_power_cut),
                      ("fallocate preallocation (phase 1.5)", run_fallocate),

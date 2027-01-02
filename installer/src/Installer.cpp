@@ -287,9 +287,11 @@ SourceInfo Installer::loadSource() const
                            + src.espDir);
     for (const auto& de : fs::recursive_directory_iterator(src.rootDir, ec)) {
         if (ec) break;
-        if (de.is_regular_file(ec)) {
+        /* Not `ec`, which ends the walk: a link to nowhere is an error here. */
+        std::error_code one;
+        if (!de.is_symlink(one) && de.is_regular_file(one)) {
             src.rootFiles += 1;
-            src.rootTreeBytes += uint64_t(de.file_size(ec));
+            src.rootTreeBytes += uint64_t(de.file_size(one));
         }
     }
     if (src.rootFiles == 0)

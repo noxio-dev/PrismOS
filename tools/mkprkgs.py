@@ -153,8 +153,9 @@ PACKAGES = {
 # With `base`, a system that starts and can install the rest.
 BASE = ("bash binutils busybox coreutils curl diffutils findutils gcc-libs kernel libc loader ncurses "
         "prismos-programs python").split()
-# what a program opens by itself, without naming it: fontconfig, for Java's text
-OPENS = {"openjdk17": ("glib",)}
+# what a program needs without naming it: fontconfig for Java's text, and a kernel that
+# reserves memory as the JVM does
+OPENS = {"openjdk17": ("glib", "kernel>=0.6.7-2")}
 # directories that stay empty, which the programs write in
 DIRS = {"glib": ("var/lib/dbus", "var/cache/fontconfig", "usr/share/fonts"), "xserver": ("var/lib/xkb", "var/log"),
         "base": ("dev", "proc", "sys", "tmp", "root", "var/empty", "var/run", "var/log", "home/live")}

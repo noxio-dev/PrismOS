@@ -153,6 +153,7 @@ pub struct Ext4 {
     spb: u64,
     g: Geo,
     ro: bool,
+    ro_why: &'static str,
     sb_raw: Vec<u8>,
     free_blocks: u64,
     free_inodes: u32,
@@ -311,6 +312,7 @@ impl Ext4 {
             spb,
             g: geo,
             ro: true,
+            ro_why: "",
             sb_raw: sb,
             free_blocks: 0,
             free_inodes: 0,
@@ -420,8 +422,24 @@ impl Ext4 {
                 fs.ro = base_ro || dirty;
             }
         }
+        if fs.ro && !force_ro {
+            fs.ro_why = if state & 2 != 0 {
+                "it has errors, run e2fsck on it"
+            } else if base_ro {
+                "it uses features this driver cannot write"
+            } else if fs.jrn.is_some() {
+                "its journal could not be replayed, run e2fsck on it"
+            } else {
+                "its journal is damaged or of an unknown kind"
+            };
+        }
         fs.reap_orphans();
         Ok(fs)
+    }
+
+    /// Why a volume that was to be writable is not ("" when it is).
+    pub fn why_read_only(&self) -> &'static str {
+        self.ro_why
     }
 
     /// Hand the device back (after `sync`).

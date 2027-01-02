@@ -15,6 +15,7 @@ Phase 1 — kernel foundations
   - [x] ext4 write path: file reads, writes and `mmap` fills go through 64 KiB chunks (`fd::bulk_buf`); a journal transaction logs only the blocks changed since the last commit; a program's writes are committed within 1 s (`fsys::background_commit`, from the scheduler's idle loop and the tick), or at once by `fsync`, `sync` or any metadata operation.  A power cut can lose that last second, not the consistency of the volume (`make fstest` cuts the power at many points of a workload)
   - [x] ext4: a journal replay no longer puts an old directory block over file data that reused it (the log is checkpointed after such a write).  Not yet: jbd2 revoke records, which would close the window left inside the write itself
   - [x] AHCI: interrupt-driven completion and NCQ instead of polling (MSI, FPDMA reads, per-slot bounce buffers)
+  - [x] ext4: a volume that Linux mounted stays writable. Linux turns on journal checksums (CSUM_V3) at its first mount; the driver refused them, the root was read-only and X did not start (Acer, after `tools/update.sh`). It now verifies and replays such a log, revoked blocks and long transactions included, and the boot says why a volume is read-only. Not yet: a volume unplugged while Linux had it mounted (orphan file) needs `e2fsck`
   - [x] ext4: a large directory without an index gets one when it is full, whatever its names (some lost entries, then gave EIO)
   - [x] boot from the ext4 volume (loader ext4 driver) instead of the FAT32 ESP only (BIOS loader; UEFI still needs a FAT32 ESP)
   - [x] three-partition layout: minimal ESP (UEFI stub only), BIOS boot partition, ext4 root read by both the loader and the kernel
@@ -216,6 +217,9 @@ Beyond (nice to have)
   - [x] first try on a real RTL8168H: loaded, but no frame passed. Found: PCI bridges were never given the bus master bit, and DHCP waited up to 32 s after a link that came up late (`make latelinktest`)
   - [x] second try: the link comes up at 1000 Mb/s and router advertisements give an IPv6 address
   - [x] third try: an IPv4 lease, but no answer to ping. Suspect: the card's address filter, which the driver read but never wrote
+  - [x] fourth try: few frames get through. First suspect: the small processor inside the 8168H that sorts what is received; the driver now starts it again, removes patches left by another system and sets the card's memory up
+  - [x] fifth try: that was not it. The ring gets every frame the card counts, but 95 % of them start with zeros, in memory as in the cache: not a cache matter
+  - [x] sixth try: the settings Realtek gives this chip for its PCI Express link (EPHY) and the sleep of its own memory (PFM) were missing; they are set now. Buffers are marked before the card gets them, so the report tells a frame that came late from one that never came
   - [ ] ping and a transfer on a real RTL8168
   - [ ] display driver interface (modes, video memory, command submission) with `virtio-gpu` as its first driver
   - [ ] much later: Wi-Fi (firmware, WPA) and real GPUs (Intel; NVIDIA needs its signed firmware, memory and command management, and Mesa on top). The kernel is GPL-3.0-or-later: GPL-2.0-only Linux code cannot be copied in, BSD and MIT code can

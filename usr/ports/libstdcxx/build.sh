@@ -172,8 +172,9 @@ do_gcc() {
         export PATH="$PREFIX/bin:$PATH"
         # A configure made by an older version of this script is stale:
         # start the build directory over rather than patch it up.
-        if [ -f "$OBJ/Makefile" ] && [ "$PORT/build.sh" -nt "$OBJ/Makefile" ]; then
-                say gcc "build.sh changed since the last configure -- reconfiguring from scratch"
+        if [ -f "$OBJ/Makefile" ] && { [ "$PORT/build.sh" -nt "$OBJ/Makefile" ] \
+                        || [ "$MARK" -nt "$OBJ/Makefile" ]; }; then
+                say gcc "build.sh or the source tree changed since the last configure -- reconfiguring from scratch"
                 rm -rf "$OBJ"
         fi
         mkdir -p "$OBJ"

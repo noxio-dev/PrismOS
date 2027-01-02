@@ -4,8 +4,8 @@
  * r8169.kmod: Realtek RTL8111 / RTL8168 gigabit cards (PCI Express) and the
  * older RTL8139C+ (QEMU's `rtl8139`), which has the same descriptors.
  *
- * Written from the register layout Realtek's data sheets describe; no code of
- * Linux's driver, whose licence (GPL-2.0-only) does not allow it here.
+ * Written from the register layout Realtek's data sheets describe.  No code of
+ * Linux's driver is here: its licence (GPL-2.0-only) does not allow it.
  *
  * One receive and one transmit ring, a 2 KiB buffer per entry, no offload.  The
  * 8168 raises an MSI; it is masked until everything received has been read, so a
@@ -13,7 +13,9 @@
  *
  * The chips from the 8168G on ("G+" below) differ: a gate stops reception, the
  * PHY is reached through another register, and the firmware may leave the card in
- * its wake-on-LAN state.
+ * its wake-on-LAN state.  A small processor inside sorts what is received for that
+ * state, so it is started again.  Which registers that takes was read in Realtek's
+ * driver for FreeBSD and checked against Linux's; the code is ours.
  */
 #include <prismos/module.h>
 
@@ -37,13 +39,20 @@ enum {
 	R_TCR = 0x40,
 	R_RCR = 0x44,
 	R_CFG9346 = 0x50, /* 8 */
+	R_CFG2 = 0x53,	  /* 8 */
+	R_CFG3 = 0x54,	  /* 8 */
+	R_CFG5 = 0x56,	  /* 8 */
 	R_MSR = 0x58,	  /* 8, 8139C+ */
 	R_PHYAR = 0x60,	  /* the PHY, before the 8168G */
 	R_BMCR39 = 0x62,  /* 16, 8139C+ */
 	R_PHYSTAT = 0x6C, /* 8 */
 	R_PMCH = 0x6F,	  /* 8: PHY power */
+	R_ERIDR = 0x70,	  /* 8168E and later: more registers, the value */
+	R_ERIAR = 0x74,	  /* and the address */
+	R_EPHYAR = 0x80,  /* the card's end of the PCI Express link */
 	R_MACOCP = 0xB0,  /* G+: registers inside the MAC */
 	R_PHYOCP = 0xB8,  /* G+: the PHY */
+	R_DLLPR = 0xD0,	  /* 8, G+: power saving */
 	R_MCU = 0xD3,	  /* 8, G+ */
 	R_TPPOLL39 = 0xD9,
 	R_RMS = 0xDA,	  /* 16: longest frame received */
@@ -52,6 +61,7 @@ enum {
 	R_RDSAR = 0xE4,	  /* receive ring, 64 bits */
 	R_MTPS = 0xEC,	  /* 8: longest frame sent, in 128 bytes */
 	R_MISC = 0xF0,	  /* G+ */
+	R_MISC1 = 0xF2,	  /* 8, G+ */
 };
 
 #define DTCCR_DUMP 0x08
@@ -70,6 +80,10 @@ enum {
 #define TCR_AUTO_FIFO (1u << 7)
 #define XID_EVL 0x2C800000u /* 8168E-VL */
 #define XID_G 0x4C000000u   /* 8168G */
+#define XID_H 0x54000000u   /* 8168H */
+#define ERI_ALL (0xFu << 12) /* the four bytes */
+#define ERI_FILTER 0xDC
+#define FILTER_RUN 0x01 /* the processor that sorts what is received */
 #define RCR_AAP 0x01 /* every frame */
 #define RCR_APM 0x02 /* frames to us, multicast, broadcast */
 #define RCR_AM 0x04
@@ -79,12 +93,18 @@ enum {
 #define RCR_NO_THRESHOLD (7u << 13)
 #define RCR_G (3u << 14 | 1u << 11) /* interrupt batching, no early receive */
 #define CFG_UNLOCK 0xC0
+#define CFG2_CLKREQ 0x80 /* the card may stop the link's clock */
+#define CFG5_ASPM 0x01	 /* or put the link to sleep */
+#define CFG3_L23 0x02	 /* or cut it */
+#define DLLPR_PFM 0x40	 /* the card's own memory sleeps between frames */
+#define DLLPR_TX_PS 0x80
+#define MISC1_PFM_D3 0x40
 #define PHYSTAT_LINK 0x02
 #define MSR_NO_LINK 0x04
-#define CPCR_TXENB 0x0001 /* 8139C+; set on the 8168 too */
+#define CPCR_TXENB 0x0001 /* these three: 8139C+ */
 #define CPCR_RXENB 0x0002
 #define CPCR_MRW 0x0008
-#define CPCR_NO_STATS 0x0080
+#define CPCR_NORMAL 0x2000 /* 8168: the only bit it needs; 2 to 4 are for debugging */
 #define MCU_OOB 0x80 /* the wake-on-LAN state */
 #define MCU_TX_EMPTY 0x20
 #define MCU_RX_EMPTY 0x10
@@ -142,6 +162,12 @@ struct nic {
 	uint8_t msi;
 	volatile uint8_t masked; /* interrupts wait for recv to find nothing */
 	uint8_t link;
+	uint32_t got_us, got_group, got_other, got_bad, bad_st; /* what recv saw */
+	/* Frames whose start was not there when the card said so: come since, or
+	 * never; those that start with zeros; and the last of the latter two. */
+	uint32_t late, late_us, never, zero, odd_slot, odd_st, odd_at;
+	uint8_t odd[16], odd_there[16];
+	uint16_t devctl;	/* PCI Express device control, as found */
 	uint8_t to_us;	/* a frame for our own address came in */
 	uint8_t open;	/* the card's address filter is off */
 	uint64_t since; /* when the link last changed */
@@ -156,6 +182,65 @@ static uint32_t rd32(struct nic *n, uint32_t r) { return km_read32(n->regs + r);
 static void wr8(struct nic *n, uint32_t r, uint8_t v) { km_write8(n->regs + r, v); }
 static void wr16(struct nic *n, uint32_t r, uint16_t v) { km_write16(n->regs + r, v); }
 static void wr32(struct nic *n, uint32_t r, uint32_t v) { km_write32(n->regs + r, v); }
+
+/* Out of the processor's cache, so that what is read or sent is what memory has
+ * (PCI Express cards only: they may be allowed to go behind the cache). */
+static void uncache(struct nic *n, const void *p, size_t len)
+{
+	if (n->c39)
+		return;
+	km_mb();
+	for (uintptr_t a = (uintptr_t)p & ~63ul; a < (uintptr_t)p + len; a += 64)
+		__asm__ volatile("clflush (%0)" : : "r"(a) : "memory");
+	km_mb();
+}
+
+/* What a buffer starts with until the card writes to it.  No frame does. */
+static const uint8_t unwritten[16] = { 0xA4, 0x5B, 0xA4, 0x5B, 0xA4, 0x5B, 0xA4, 0x5B,
+				       0xA4, 0x5B, 0xA4, 0x5B, 0xA4, 0x5B, 0xA4, 0x5B };
+
+static void mark(struct nic *n, uint32_t slot)
+{
+	uint8_t *f = n->rx_buf + slot * BUF_SIZE;
+
+	memcpy(f, unwritten, 16);
+	uncache(n, f, 16);
+}
+
+/* Is the frame there?  Wait a little for its start, and note what is odd. */
+static void look(struct nic *n, const uint8_t *f, uint32_t st, size_t len)
+{
+	static const uint8_t zeros[16];
+	uint64_t t0 = km_now_us(), t = t0;
+	size_t at = 16;
+
+	uncache(n, f, len);
+	while (!memcmp(f, unwritten, 16) && t - t0 < 200) {
+		km_udelay(5);
+		uncache(n, f, 16);
+		t = km_now_us();
+	}
+	if (!memcmp(f, unwritten, 16))
+		n->never++;
+	else if (!memcmp(f, zeros, 16))
+		n->zero++;
+	else {
+		if (t != t0) {
+			n->late++;
+			n->late_us = (uint32_t)(t - t0);
+		}
+		return;
+	}
+	while (at < len && !f[at])
+		at++;
+	n->odd_slot = n->rx_next;
+	n->odd_st = st;
+	n->odd_at = (uint32_t)at;
+	memcpy(n->odd, f, 16);
+	memset(n->odd_there, 0, 16);
+	if (at < len)
+		memcpy(n->odd_there, f + at, 16);
+}
 
 /* ---- registers behind a register ------------------------------------------ */
 
@@ -179,6 +264,40 @@ static uint32_t mac_ocp_read(struct nic *n, uint32_t addr)
 static void mac_ocp_write(struct nic *n, uint32_t addr, uint32_t v)
 {
 	wr32(n, R_MACOCP, 1u << 31 | addr << 15 | (v & 0xFFFF));
+}
+
+static void mac_ocp_set(struct nic *n, uint32_t addr, uint32_t clear, uint32_t set)
+{
+	mac_ocp_write(n, addr, (mac_ocp_read(n, addr) & ~clear) | set);
+}
+
+static uint32_t eri_read(struct nic *n, uint32_t addr)
+{
+	wr32(n, R_ERIAR, ERI_ALL | addr);
+	wait31(n, R_ERIAR, 1);
+	return rd32(n, R_ERIDR);
+}
+
+static void eri_write(struct nic *n, uint32_t addr, uint32_t v)
+{
+	wr32(n, R_ERIDR, v);
+	wr32(n, R_ERIAR, 1u << 31 | ERI_ALL | addr);
+	wait31(n, R_ERIAR, 0);
+}
+
+static void eri_set(struct nic *n, uint32_t addr, uint32_t clear, uint32_t set)
+{
+	eri_write(n, addr, (eri_read(n, addr) & ~clear) | set);
+}
+
+static void ephy_set(struct nic *n, uint32_t reg, uint32_t clear, uint32_t set)
+{
+	wr32(n, R_EPHYAR, reg << 16);
+	if (wait31(n, R_EPHYAR, 1))
+		return;
+	wr32(n, R_EPHYAR, 1u << 31 | reg << 16 | (rd32(n, R_EPHYAR) & 0xFFFF & ~clear) | set);
+	wait31(n, R_EPHYAR, 0);
+	km_udelay(10);
 }
 
 static int phy_read(struct nic *n, uint32_t reg)
@@ -234,14 +353,77 @@ static int reset(struct nic *n)
 	return 0;
 }
 
+/* G+: start the processor that sorts what is received again. */
+static void restart_filter(struct nic *n)
+{
+	eri_set(n, ERI_FILTER, FILTER_RUN, 0);
+	eri_set(n, ERI_FILTER, 0, FILTER_RUN);
+}
+
 /* G+: leave the state in which the card looks for wake-up frames by itself. */
 static void leave_oob(struct nic *n)
 {
+	restart_filter(n);
 	wr8(n, R_MCU, rd8(n, R_MCU) & (uint8_t)~MCU_OOB);
-	mac_ocp_write(n, 0xE8DE, mac_ocp_read(n, 0xE8DE) & ~(1u << 14));
+	mac_ocp_set(n, 0xE8DE, 1u << 14, 0);
 	wait_mcu(n, MCU_LIST_READY);
-	mac_ocp_write(n, 0xE8DE, mac_ocp_read(n, 0xE8DE) | 1u << 15);
+	mac_ocp_set(n, 0xE8DE, 0, 1u << 15);
 	wait_mcu(n, MCU_LIST_READY);
+}
+
+/* G+: what a firmware or another system changed in the processor that sorts the
+ * frames, and how the card shares its own memory.  The gate is still closed. */
+static void set_up_inside(struct nic *n)
+{
+	wr8(n, R_CFG9346, CFG_UNLOCK);
+	wr8(n, R_CFG5, rd8(n, R_CFG5) & (uint8_t)~CFG5_ASPM);
+	wr8(n, R_CFG2, rd8(n, R_CFG2) & (uint8_t)~CFG2_CLKREQ);
+	wr8(n, R_CFG3, rd8(n, R_CFG3) & (uint8_t)~CFG3_L23);
+	wr8(n, R_CFG9346, 0);
+	if (n->xid >= XID_H) {
+		ephy_set(n, 0x1E, 0x0800, 0x0001);
+		ephy_set(n, 0x1D, 0, 0x0800);
+		ephy_set(n, 0x05, 0xFFFF, 0x2089);
+		ephy_set(n, 0x06, 0xFFFF, 0x5881);
+		ephy_set(n, 0x04, 0xFFFF, 0x854A);
+		ephy_set(n, 0x01, 0xFFFF, 0x068B);
+	}
+
+	if (n->xid >= XID_H)
+		mac_ocp_write(n, 0xFC38, 0);
+	for (uint32_t at = 0xFC28; at <= 0xFC36; at += 2) /* no patch in use */
+		mac_ocp_write(n, at, 0);
+	km_msleep(3);
+	mac_ocp_write(n, 0xFC26, 0);
+
+	eri_set(n, 0xD4, 0, 0x1F80);
+	eri_write(n, 0xC8, 0x00080002); /* the receive memory, */
+	eri_set(n, 0xCC, 0xFFFF, 0x38); /* when to ask the other side to pause, */
+	eri_set(n, 0xD0, 0xFFFF, 0x48); /* and to go on */
+	eri_write(n, 0xE8, 0x00100006); /* the transmit memory */
+	eri_set(n, 0x2FC, 0x07, 0x01);
+	restart_filter(n); /* without the patches, with this memory */
+	if (n->xid >= XID_H)
+		eri_set(n, ERI_FILTER, 0, 0x1C);
+	eri_set(n, 0x5F0, 0xFFFF, 0x4F87);
+	wr8(n, R_DLLPR, rd8(n, R_DLLPR) & (uint8_t)~(DLLPR_PFM | DLLPR_TX_PS));
+	wr8(n, R_MISC1, rd8(n, R_MISC1) & (uint8_t)~MISC1_PFM_D3);
+	eri_set(n, 0xC0, 0xFFFF, 0);
+	eri_set(n, 0xB8, 0xFFFF, 0);
+	eri_set(n, 0x1B0, 1u << 12 | 3, 0); /* no sleep between frames (EEE) */
+	if (n->xid < XID_H)
+		return;
+	mac_ocp_set(n, 0xE056, 0x00F0, 0);
+	wr32(n, R_PHYOCP, 0xC426u << 15); /* a clock of the PHY, counted */
+	if (!wait31(n, R_PHYOCP, 1) && (rd32(n, R_PHYOCP) & 0x3FFF))
+		mac_ocp_set(n, 0xD412, 0x0FFF, 16000000 / (rd32(n, R_PHYOCP) & 0x3FFF) & 0x0FFF);
+	mac_ocp_set(n, 0xE052, 0x6000, 0x8008);
+	mac_ocp_set(n, 0xE0D6, 0x01FF, 0x017F);
+	mac_ocp_set(n, 0xD420, 0x0FFF, 0x047F);
+	mac_ocp_set(n, 0xE63E, 0x000F, 1);
+	mac_ocp_set(n, 0xE63E, 1, 0);
+	mac_ocp_write(n, 0xC094, 0);
+	mac_ocp_write(n, 0xC09E, 0);
 }
 
 /* Offer every speed.  A link the firmware already made that way is kept: a new
@@ -272,8 +454,10 @@ static void phy_start(struct nic *n)
 	phy_write(n, MII_BMCR, BMCR_ANEG | BMCR_ANEG_RESTART);
 }
 
-/* The link's power saving (ASPM) makes some boards lose frames. */
-static void aspm_off(const struct km_pci_dev *dev)
+/* The link's power saving (ASPM) makes some boards lose frames.  And every write
+ * of the card must go through the caches (no "no snoop"), in order (no "relaxed
+ * ordering"): both are on after a reset. */
+static void pcie_setup(struct nic *n, const struct km_pci_dev *dev)
 {
 	uint8_t at;
 
@@ -284,7 +468,10 @@ static void aspm_off(const struct km_pci_dev *dev)
 		uint32_t cap = km_pci_read32(dev, at);
 		if ((cap & 0xFF) == 0x10) {
 			/* the upper half, the status, only takes ones */
-			uint32_t ctl = km_pci_read32(dev, at + 0x10) & 0xFFFF;
+			uint32_t ctl = km_pci_read32(dev, at + 0x08) & 0xFFFF;
+			n->devctl = (uint16_t)ctl;
+			km_pci_write32(dev, at + 0x08, ctl & ~(1u << 11 | 1u << 4));
+			ctl = km_pci_read32(dev, at + 0x10) & 0xFFFF;
 			km_pci_write32(dev, at + 0x10, ctl & ~3u);
 			return;
 		}
@@ -299,8 +486,10 @@ static int start(struct nic *n)
 
 	if (reset(n))
 		return -KM_EIO;
-	if (n->gplus)
+	if (n->gplus) {
 		leave_oob(n);
+		set_up_inside(n);
+	}
 	for (int i = 0; i < 6; i++)
 		any |= n->net.mac[i] = rd8(n, R_IDR + i);
 	if (!any || (n->net.mac[0] & 1)) {
@@ -319,6 +508,9 @@ static int start(struct nic *n)
 		n->rx[i].addr = n->rx_buf_bus + i * BUF_SIZE;
 		n->rx[i].opts1 = D_OWN | (i == RX_COUNT - 1 ? D_EOR : 0) | BUF_SIZE;
 	}
+	uncache(n, n->rx_buf, RX_COUNT * BUF_SIZE);
+	for (uint32_t i = 0; i < RX_COUNT; i++)
+		mark(n, i);
 	for (uint32_t i = 0; i < TX_COUNT; i++)
 		n->tx[i].addr = n->tx_buf_bus + i * BUF_SIZE;
 	km_mb();
@@ -330,7 +522,7 @@ static int start(struct nic *n)
 	wr32(n, R_IDR, n->net.mac[0] | (uint32_t)n->net.mac[1] << 8 | (uint32_t)n->net.mac[2] << 16 |
 			       (uint32_t)n->net.mac[3] << 24);
 	/* First of all: it says how the rest is understood. */
-	wr16(n, R_CPCR, n->c39 ? CPCR_MRW | CPCR_TXENB | CPCR_RXENB : CPCR_MRW | CPCR_NO_STATS | CPCR_TXENB);
+	wr16(n, R_CPCR, n->c39 ? CPCR_MRW | CPCR_TXENB | CPCR_RXENB : CPCR_NORMAL);
 	if (!n->c39) {
 		wr16(n, R_INTRMIT, 0);
 		wr16(n, R_RMS, MAX_FRAME + 4 + 1);
@@ -387,6 +579,7 @@ static int r8169_send(void *data, const void *frame, size_t len)
 		memset(buf + len, 0, MIN_FRAME - len);
 		len = MIN_FRAME;
 	}
+	uncache(n, buf, len);
 	d->opts2 = 0;
 	km_mb();
 	d->opts1 = D_OWN | D_FS | D_LS | (n->tx_next == TX_COUNT - 1 ? D_EOR : 0) | (uint32_t)len;
@@ -406,19 +599,40 @@ static const char *speed(struct nic *n)
 	return s & 0x10 ? "1000 Mb/s" : s & 0x08 ? "100 Mb/s" : s & 0x04 ? "10 Mb/s" : "up";
 }
 
+static void print16(const char *what, const uint8_t *b)
+{
+	km_printf("r8169: %s %02x%02x%02x%02x%02x%02x %02x%02x%02x%02x%02x%02x %02x%02x %02x%02x", what, b[0], b[1], b[2],
+		  b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+}
+
 /* Nobody answers: what does the card say?  Its own counters tell a frame that
  * went out on the wire from one it only took from memory. */
 static void r8169_report(void *data)
 {
 	struct nic *n = data;
 	volatile struct tally *t = n->tally;
-	uint32_t waiting = 0;
+	uint32_t waiting = 0, touched = 0;
 
 	for (uint32_t i = 0; i < TX_COUNT; i++)
 		waiting += n->tx[i].opts1 >> 31;
 	km_printf("r8169: link %s, cr %02x isr %04x imr %04x tcr %08x rcr %08x mcu %02x misc %08x",
 		  speed(n), rd8(n, R_CR), rd16(n, R_ISR), rd16(n, R_IMR), rd32(n, R_TCR), rd32(n, R_RCR),
 		  n->gplus ? rd8(n, R_MCU) : 0, n->gplus ? rd32(n, R_MISC) : 0);
+	/* short lines: they are read on a photograph of the screen */
+	km_printf("r8169: seen: %u for us, %u to groups, %u for others, %u bad (%08x)",
+		  n->got_us, n->got_group, n->got_other, n->got_bad, n->bad_st);
+	for (uint32_t i = 0; i < RX_COUNT; i++) {
+		uncache(n, n->rx_buf + i * BUF_SIZE, 16);
+		touched += (n->rx[i].opts1 >> 31) && memcmp(n->rx_buf + i * BUF_SIZE, unwritten, 16);
+	}
+	km_printf("r8169: starts: %u late (%u us), %u never came, %u zero; %u free buffers written",
+		  n->late, n->late_us, n->never, n->zero, touched);
+	km_printf("r8169: odd: slot %u st %08x, other bytes at %u", n->odd_slot, n->odd_st, n->odd_at);
+	print16("start", n->odd);
+	print16("there", n->odd_there);
+	km_printf("r8169: devctl %04x cpcr %04x filter %08x ring %08x buffers %08x",
+		  n->devctl, rd16(n, R_CPCR), n->gplus ? eri_read(n, ERI_FILTER) : 0,
+		  (uint32_t)n->rx_bus, (uint32_t)n->rx_buf_bus);
 	wr32(n, R_DTCCR + 4, (uint32_t)(n->tally_bus >> 32));
 	wr32(n, R_DTCCR, (uint32_t)n->tally_bus | DTCCR_DUMP);
 	for (int i = 0; rd32(n, R_DTCCR) & DTCCR_DUMP; i++) {
@@ -428,7 +642,9 @@ static void r8169_report(void *data)
 		}
 		km_udelay(10);
 	}
-	km_mb();
+	km_msleep(2);
+	uncache(n, (const void *)n->tally, sizeof(struct tally));
+	km_printf("r8169: counters: %u %u %u", (uint32_t)t->tx_ok, (uint32_t)t->rx_ok, (uint32_t)t->rx_unicast);
 	km_printf("r8169: the card sent %u (%u failed, %u waiting), received %u for us, %u broadcast, %u multicast, %u bad, %u missed",
 		  (uint32_t)t->tx_ok, (uint32_t)t->tx_err + t->tx_abort + t->tx_underrun, waiting,
 		  (uint32_t)t->rx_unicast, (uint32_t)t->rx_broadcast, t->rx_multicast, t->rx_err, t->rx_missed);
@@ -486,17 +702,25 @@ static long r8169_recv(void *data, void *buf, size_t size)
 	km_mb();
 	len = (long)(st & (n->c39 ? D_LEN39 : D_LEN)) - 4; /* its checksum */
 	if ((st & (D_FS | D_LS)) != (D_FS | D_LS) || (st & (n->c39 ? D_ERR39 : D_ERR)) ||
-	    len <= 0 || (size_t)len > size || len > BUF_SIZE - 4)
+	    len <= 0 || (size_t)len > size || len > BUF_SIZE - 4) {
 		len = -KM_EIO;
-	else {
+		n->got_bad++;
+		n->bad_st = st;
+	} else {
 		const uint8_t *f = n->rx_buf + n->rx_next * BUF_SIZE;
+		look(n, f, st, (size_t)len);
 		memcpy(buf, f, (size_t)len);
-		if (!n->to_us && !memcmp(f, n->net.mac, 6)) {
-			n->to_us = 1;
-			if (n->open)
+		if (!memcmp(f, n->net.mac, 6)) {
+			n->got_us++;
+			if (!n->to_us && n->open)
 				km_printf("r8169: frames for our address now");
-		}
+			n->to_us = 1;
+		} else if (f[0] & 1)
+			n->got_group++;
+		else
+			n->got_other++;
 	}
+	mark(n, n->rx_next);
 	d->opts2 = 0;
 	km_mb();
 	d->opts1 = D_OWN | (n->rx_next == RX_COUNT - 1 ? D_EOR : 0) | BUF_SIZE;
@@ -560,7 +784,7 @@ static int r8169_probe(const struct km_pci_dev *dev, void **data)
 	n->xid = n->c39 ? 0 : rd32(n, R_TCR) & TCR_XID;
 	n->gplus = n->xid >= XID_G;
 	if (!n->c39)
-		aspm_off(dev);
+		pcie_setup(n, dev);
 	rc = start(n);
 	if (rc == 0) {
 		const uint8_t *m = n->net.mac;

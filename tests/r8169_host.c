@@ -32,7 +32,7 @@ static int allocs, rx_kicks, registered;
 static void (*handler)(void *);
 static void *handler_data, *drv_data;
 static const struct km_pci_driver *drv;
-static uint32_t lnkctl = 0x1011u << 16 | 0x0043;
+static uint32_t lnkctl = 0x1011u << 16 | 0x0043, devctl = 0x5810; /* no snoop, relaxed order */
 static int no_msi;
 
 static char last_log[256];
@@ -64,6 +64,7 @@ uint32_t km_pci_read32(const struct km_pci_dev *d, uint8_t off)
 	case 0x34: return 0x40;
 	case 0x40: return 0x00005001;	       /* power management, then */
 	case 0x50: return 0x00027010;	       /* PCI Express */
+	case 0x58: return devctl;
 	case 0x60: return lnkctl;
 	}
 	return 0;
@@ -71,6 +72,7 @@ uint32_t km_pci_read32(const struct km_pci_dev *d, uint8_t off)
 void km_pci_write32(const struct km_pci_dev *d, uint8_t off, uint32_t v)
 {
 	(void)d;
+	if (off == 0x58) { assert(!(v >> 16)); devctl = v; return; }
 	assert(off == 0x60);
 	lnkctl = (lnkctl & 0xFFFF0000) | (v & 0xFFFF);
 }
@@ -105,10 +107,16 @@ void km_pci_unregister(const struct km_pci_driver *d) { (void)d; }
 static struct {
 	uint8_t cr, cfg, mcu, pmch, tppoll_lost;
 	uint16_t imr, isr, cpcr, rms;
-	uint32_t tcr, rcr, misc, macocp, phyocp, e8de;
+	uint32_t tcr, rcr, misc, macocp, phyocp;
 	uint64_t txring, rxring, tally;
 	uint16_t phy[32];
 	uint8_t filter[8], broken;
+	uint32_t eri[0x600 / 4], eridr, eriar, patch[16], ocp[0x8000];
+	int sorter; /* 0: stuck in the wake-on-LAN state; 1: stopped; 2: started again */
+	uint8_t cfg2, cfg3, cfg5, dllpr, misc1;
+	uint16_t ephy[32];
+	uint32_t ephyar;
+	int lose; /* frames are not written */
 	int link, line; /* line: what the MSI was raised for is still there */
 	uint32_t txi, rxi;
 	int interrupts, tx_frames, aneg;
@@ -121,7 +129,10 @@ static void power_on(void)
 	memset(&c, 0, sizeof(c));
 	c.tcr = 0x54100000;		/* 8168H */
 	c.mcu = 0x80 | 0x32;		/* the firmware left it in wake-on-LAN mode */
-	c.e8de = 0x4000;
+	c.ocp[0xE8DE / 2] = 0x4000;
+	c.cfg2 = 0xBD; c.cfg3 = 0x62; c.cfg5 = 0x03; c.dllpr = c.misc1 = 0xC0;	/* power saving on */
+	c.eri[0xDC / 4] = 0x01;		/* running, still on wake-up frames */
+	for (int i = 0; i < 16; i++) c.patch[i] = 0x8000;	/* another system's */
 	c.misc = 0x00080000;		/* gate closed */
 	c.phy[0] = 0x1800;		/* powered down */
 	c.phy[4] = 0x0061;		/* 10 Mb/s only, as for wake-on-LAN */
@@ -163,6 +174,14 @@ static int receive(const uint8_t *f, uint32_t len, uint32_t err)
 	struct desc *r = (struct desc *)c.rxring;
 	if (!(c.cr & CR_RE) || (c.misc & 0x00080000) || (c.mcu & 0x80) || !(c.rcr & RCR_AB))
 		return 0;
+	/* what sorts them was never started again, or is patched: ours are lost */
+	if (!memcmp(f, mac, 6)) {
+		if (c.sorter != 2)
+			return 0;
+		for (int i = 3; i <= 12; i++) /* FC26 to FC38 */
+			if (c.patch[i])
+				return 0;
+	}
 	/* the filter: empty after a reset, whatever the registers read */
 	if (!memcmp(f, mac, 6) && !(c.rcr & RCR_AAP) && (c.broken || memcmp(c.filter, mac, 6)))
 		return 0;
@@ -173,7 +192,8 @@ static int receive(const uint8_t *f, uint32_t len, uint32_t err)
 	}
 	uint32_t o = r[c.rxi].opts1;
 	assert(len + 4 <= c.rms && len + 4 <= (o & D_LEN));
-	memcpy((void *)r[c.rxi].addr, f, len);
+	if (!(devctl & 0x810) && !c.lose) /* else what was there before */
+		memcpy((void *)r[c.rxi].addr, f, len);
 	memset((uint8_t *)r[c.rxi].addr + len, 0xCC, 4);
 	r[c.rxi].opts1 = (o & D_EOR) | D_FS | D_LS | err | (len + 4);
 	c.rxi = o & D_EOR ? 0 : c.rxi + 1;
@@ -194,11 +214,20 @@ static uint32_t reg_read(uint32_t r, int size)
 	case R_IMR: return c.imr;
 	case R_TCR: return c.tcr;
 	case R_RCR: return c.rcr;
+	case R_CPCR: return c.cpcr;
 	case R_PHYSTAT: return c.link ? 0x13 : 0;
 	case R_PMCH: return c.pmch;
 	case R_MCU: return c.mcu;
 	case R_MISC: return c.misc;
 	case R_MACOCP: return c.macocp;
+	case R_CFG2: return c.cfg2;
+	case R_CFG5: return c.cfg5;
+	case R_CFG3: return c.cfg3;
+	case R_DLLPR: return c.dllpr;
+	case R_MISC1: return c.misc1;
+	case R_EPHYAR: return c.ephyar;
+	case R_ERIDR: return c.eridr;
+	case R_ERIAR: return c.eriar;
 	case R_PHYOCP: return c.phyocp;
 	}
 	fprintf(stderr, "read of register %02x\n", r);
@@ -251,13 +280,45 @@ static void reg_write(uint32_t r, int size, uint32_t v)
 		if (c.tppoll_lost) c.tppoll_lost--;
 		else transmit();
 		return;
-	case R_MACOCP:
-		assert((v & 0x7FFF0000) >> 15 == 0xE8DE);
-		if (v >> 31) c.e8de = v & 0xFFFF;
-		c.macocp = c.e8de;
+	case R_CFG2: assert(size == 1 && c.cfg == 0xC0); c.cfg2 = v; return;
+	case R_CFG5: assert(size == 1 && c.cfg == 0xC0); c.cfg5 = v; return;
+	case R_CFG3: assert(size == 1 && c.cfg == 0xC0); c.cfg3 = v; return;
+	case R_DLLPR: assert(size == 1 && !on); c.dllpr = v; return;
+	case R_MISC1: assert(size == 1 && !on); c.misc1 = v; return;
+	case R_EPHYAR:
+		if (v >> 31) c.ephy[v >> 16 & 31] = v & 0xFFFF;
+		c.ephyar = v >> 31 ? v & 0x7FFFFFFF : 1u << 31 | v | c.ephy[v >> 16 & 31];
 		return;
+	case R_ERIDR: c.eridr = v; return;
+	case R_ERIAR: {
+		uint32_t a = v & 0xFFF;
+		assert((v & 0x7FFFF000) == 0xF000 && a < 0x600 && !(a & 3) && !(on && v >> 31));
+		if (v >> 31) {
+			if (a == 0xDC && !(c.eridr & 1)) c.sorter = 1;
+			else if (a == 0xDC && c.sorter == 1) c.sorter = 2;
+			c.eri[a / 4] = c.eridr;
+		} else
+			c.eridr = c.eri[a / 4];
+		c.eriar = (v & 0x7FFFFFFF) | (v >> 31 ? 0 : 1u << 31);
+		return;
+	}
+	case R_MACOCP:
+	{
+		uint32_t a = (v & 0x7FFF0000) >> 15;
+		if (a >= 0xFC20) {
+			assert(v >> 31 && !on);
+			c.patch[(a - 0xFC20) / 2] = v & 0xFFFF;
+			return;
+		}
+		assert(a == 0xE8DE || a == 0xE056 || a == 0xE052 || a == 0xE0D6 || a == 0xE63E ||
+		       a == 0xC094 || a == 0xC09E || a == 0xD412 || a == 0xD420);
+		if (v >> 31) c.ocp[a / 2] = v & 0xFFFF;
+		c.macocp = c.ocp[a / 2];
+		return;
+	}
 	case R_PHYOCP: {
 		uint32_t a = (v & 0x7FFF0000) >> 15, i = (a - 0xA400) / 2;
+		if (v == 0xC426u << 15) { c.phyocp = 1u << 31 | 0x1388; return; }
 		assert(a >= 0xA400 && i < 32);
 		if (v >> 31) {
 			c.phy[i] = v & 0xFFFF;
@@ -314,7 +375,12 @@ int main(void)
 	load();
 	assert(nic->net.mac[5] == 0x55 && !(lnkctl & 3) && (lnkctl & 0x40));
 	assert(c.aneg == 1 && !(c.phy[0] & 0x0800) && (c.phy[9] & 0x200) && (c.phy[4] & 0x1E0) == 0x1E0);
-	assert(c.e8de & 0x8000);
+	assert((c.ocp[0xE8DE / 2] & 0xC000) == 0x8000);
+	assert(c.eri[0xC8 / 4] == 0x00080002 && c.eri[0xE8 / 4] == 0x00100006 && c.eri[0xDC / 4] == 0x1D);
+	assert(c.cpcr == 0x2000 && devctl == 0x5000);
+	assert(!(c.cfg3 & 2) && !(c.dllpr & 0xC0) && !(c.misc1 & 0x40) && c.ephy[5] == 0x2089 && c.ephy[1] == 0x068B);
+	assert(c.ocp[0xD412 / 2] == (3200 & 0xFFF) && c.eri[0x5F0 / 4] == 0x4F87);
+	assert(!(c.cfg2 & 0x80) && !(c.cfg5 & 1) && c.sorter == 2);
 
 	assert(nic->net.send(nic, frame(60, 1), 60) == -KM_ENETDOWN);
 	c.link = 1;
@@ -355,6 +421,8 @@ int main(void)
 	assert(nic->net.recv(nic, buf, sizeof(buf)) == 0 && (c.rcr & RCR_AAP));
 	assert(receive(us, 60, 0) && nic->net.recv(nic, buf, sizeof(buf)) == 60);
 	assert(strstr(last_log, "for our address now"));
+	nic->net.report(nic);
+	assert(nic->got_us == 1);
 	unload();
 	power_on();
 	c.link = 1;
@@ -367,7 +435,16 @@ int main(void)
 		if (i % 3 == 0) assert(nic->net.recv(nic, buf, sizeof(buf)) == 0);
 	}
 	assert(nic->net.recv(nic, buf, sizeof(buf)) == 0);
+	assert(!nic->late && !nic->never && !nic->zero);
 	puts("PASS 1000 frames received");
+	c.lose = 1;
+	assert(receive(us, 60, 0) && nic->net.recv(nic, buf, sizeof(buf)) == 60);
+	c.lose = 0;
+	assert(nic->never == 1 && receive(us, 60, 0));
+	nic->net.report(nic);
+	assert(nic->net.recv(nic, buf, sizeof(buf)) == 60 && !memcmp(buf, us, 60) && nic->never == 1);
+	while (nic->masked) assert(nic->net.recv(nic, buf, sizeof(buf)) == 0);
+	puts("PASS a frame that memory does not get is noted");
 
 	int before = c.interrupts, kicks = rx_kicks;
 	for (uint32_t i = 0; i < 200; i++) assert(receive(frame(500, i), 500, 0));

@@ -99,8 +99,9 @@ ones: a module can do anything the kernel can.
 
 ## Limits
 
-* `r8169` has not met a real RTL8168 yet: QEMU has none. The rings are checked on
-  its 8139C+, the rest against a software 8168H (`make r8169test`).
+* `r8169` does not work yet on the one real RTL8168H it met (`docs/ROADMAP.md`).
+  QEMU has none: the rings are checked on its 8139C+, the rest against a software
+  8168H (`make r8169test`).
 * What QEMU does not show: a real bridge stops the DMA of the devices behind it
   until its own bus master bit is set. `km_pci_enable` sets it on the way up.
   `make latelinktest` has a card behind one, its cable plugged after the boot.

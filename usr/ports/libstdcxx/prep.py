@@ -119,8 +119,10 @@ def prep_crossconfig(text):
 # label part: that is how a label is told from an assignment or a string.
 LABEL = re.compile(
     r"^(?P<ind>[ \t]*)(?P<labels>[^\s=()#'\"$`;&][^=()'\"$`;&]*?)\)(?P<rest>[ \t]*(?:[^\n]*))$")
-# a bare `linux*` token: not `*linux*`, not `uclinux*`, not `-linux*`
-TOKEN = re.compile(r"(?<![\w*\-])linux\*")
+# a bare `linux*` token: not `*linux*`, not `uclinux*`, not `-linux*`, and not
+# `linux*oldld*`, libtool's label for a Linux without shared libraries: a bare
+# `linux*` put there turns them off on every Linux host
+TOKEN = re.compile(r"(?<![\w*\-])linux\*(?![\w*])")
 
 
 def prep_libtool(text):
@@ -210,6 +212,10 @@ linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
   lt_cv_deplibs_check_method=pass_all
   ;;
 esac
+# No shared lib support for Linux oldld, aout, or coff.
+linux*oldld* | linux*aout* | linux*coff*)
+  dynamic_linker=no
+  ;;
 # This must be glibc/ELF.
 linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
   version_type=linux # correct to gnu/linux during the next big refactor
@@ -255,6 +261,8 @@ def selftest():
     expect("*linux*) not_a_label=1" in c and "prismos" not in
            [l for l in c.split("\n") if "not_a_label" in l][0],
            "a `*linux*` pattern is not a label of ours")
+    expect("\nlinux*oldld* | linux*aout* | linux*coff*)\n" in c,
+           "libtool: the label of a Linux without shared libraries is left alone")
     expect("uclinux*) neither=1" in c, "a bare `uclinux*` is left alone")
     expect('case $lt_cv_nm in *linux*) x=1;; esac' in c
            and 'echo "linux* | x)"' in c, "strings and nested patterns are left alone")

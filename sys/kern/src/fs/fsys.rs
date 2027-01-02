@@ -274,6 +274,9 @@ pub fn find(spec: &str) -> Option<Found> {
 pub fn mount(f: &Found, path: &str, read_only: bool) -> Result<(), FsError> {
     let dev = open_dev(f).ok_or(FsError::Io)?;
     let fs = if read_only { Ext4::mount_ro(dev)? } else { Ext4::mount(dev)? };
+    if !fs.why_read_only().is_empty() {
+        crate::kprintln!("WARNING: {} is mounted read-only: {}.", path, fs.why_read_only());
+    }
     vfs().mount(path, Box::new(fs))
 }
 

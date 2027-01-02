@@ -579,11 +579,15 @@ prkgimage:
 	$(PYTHON) -u tools/prkgimage.py -o $(PRKGS_IMG)
 $(PRKGS_IMG):
 	$(PYTHON) -u tools/prkgimage.py -o $@
+# The same system for prism-installer: --source build/install.  Without it the installer takes
+# build/, whose root/ is what was last compiled here.
+installsource:
+	$(PYTHON) -u tools/prkgimage.py --installer $B/install
 run-prkgs: $(PRKGS_IMG) $(DATA_IMG)
 	$(QEMU) $(QEMUFLAGS) $(QEMU_DISPLAY_FLAGS) $(if $(wildcard /dev/kvm),-enable-kvm -cpu qemu64$(comma)+rdrand) \
 		$(call qemu_boot_drive,$<) -serial stdio
 
-.PHONY: prkgimage run-prkgs kernelupdatetest fromprkgstest bootstraptest selfprkgtest prkgs run-dev devtest gittest rusttest bigmaptest jvmneedstest javatest selfjdktest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest selfbuildtest selflibctest selfbasetest selftoolstest selfgcctest selfrusttest selfgfxtest roottest
+.PHONY: prkgimage installsource run-prkgs kernelupdatetest fromprkgstest bootstraptest selfprkgtest prkgs run-dev devtest gittest rusttest bigmaptest jvmneedstest javatest selfjdktest llvmtest rustctest cargotest selfkerneltest selfloadertest selfimagetest selfbuildtest selflibctest selfbasetest selftoolstest selfgcctest selfrusttest selfgfxtest roottest
 
 # ---- ext4 data disk (AHCI port 1) -----------------------------------------------
 # Created once and kept between runs (so what you write in the shell survives);

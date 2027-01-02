@@ -7,9 +7,11 @@ downloads them, checks their signed list, and fills a directory; mkimage.py of
 the package `loader` makes the disk.
 
     tools/prkgimage.py [-o build/prismos-prkgs.img] [package...]
+    tools/prkgimage.py --installer build/install [package...]
 
 Without a name, every package of the repository; `base` is what starts.  The
 directory (--tree) is kept: the next time, only what is new is downloaded.
+With --installer, no image: a directory for `prism-installer --source`.
 Needs Python, mke2fs, mkfs.fat and mtools, like the images made from source.
 """
 import argparse
@@ -71,20 +73,39 @@ def image(root, out, free=2048):
         os.replace(new, out)                    # whole, or the one before
 
 
+def installer(root, out):
+    """What prism-installer writes to a disk: the loaders, the ESP and the system."""
+    boot = os.path.join(root, "usr/lib/prismos/boot")
+    if not os.path.exists(os.path.join(boot, "loader.efi")):
+        sys.exit("prkgimage: no package `loader` in %s: add `base`" % root)
+    os.makedirs(os.path.join(out, "esp/EFI/BOOT"), exist_ok=True)
+    for name in "boot0.bin", "boot1.bin", "loader.bin":
+        shutil.copy(os.path.join(boot, name), out)
+    shutil.copy(os.path.join(boot, "loader.efi"), os.path.join(out, "esp/EFI/BOOT/BOOTX64.EFI"))
+    link = os.path.join(out, "root")
+    if os.path.islink(link):
+        os.unlink(link)
+    os.symlink(os.path.relpath(root, out), link)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("packages", nargs="*", metavar="package")
     ap.add_argument("-o", dest="out", default=os.path.join(REPO, "build", "prismos-prkgs.img"))
     ap.add_argument("--tree", default=os.path.join(REPO, "build", "prkgs-root"))
     ap.add_argument("--repo", help='another repository: "DIRECTORY" or "https://... PUBLIC_KEY"')
+    ap.add_argument("--installer", metavar="DIR", help="make the source directory of prism-installer")
     ap.add_argument("--free", type=int, default=2048, help="MiB left on the disk (%(default)s)")
     o = ap.parse_args()
     try:
         fill(o.tree, o.packages, o.repo)
-        image(o.tree, o.out, o.free)
+        if o.installer:
+            installer(o.tree, o.installer)
+        else:
+            image(o.tree, o.out, o.free)
     except subprocess.CalledProcessError as e:
         sys.exit(e.returncode)                  # it said why
-    print("%s: %d packages" % (o.out, len(os.listdir(os.path.join(o.tree, "var/lib/prkg/installed")))))
+    print("%s: %d packages" % (o.installer or o.out, len(os.listdir(os.path.join(o.tree, "var/lib/prkg/installed")))))
 
 
 if __name__ == "__main__":
